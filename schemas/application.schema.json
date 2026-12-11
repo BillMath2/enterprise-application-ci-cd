@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "One managed application",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "key",
+    "purpose",
+    "businessOwner",
+    "technicalOwner",
+    "lifecycle",
+    "createdFrom",
+    "environments"
+  ],
+  "properties": {
+    "key": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,62}$"
+    },
+    "purpose": {
+      "type": "string",
+      "minLength": 5
+    },
+    "businessOwner": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]+$",
+      "description": "A team, never a person or an email address. This repository is public."
+    },
+    "technicalOwner": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]+$",
+      "description": "A team, never a person or an email address. This repository is public."
+    },
+    "lifecycle": {
+      "enum": [
+        "active",
+        "retiring",
+        "retired"
+      ]
+    },
+    "createdFrom": {
+      "enum": [
+        "registration",
+        "gallery",
+        "nonGallery"
+      ]
+    },
+    "signOn": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode"
+      ],
+      "properties": {
+        "mode": {
+          "enum": [
+            "oidc",
+            "saml"
+          ]
+        }
+      }
+    },
+    "roles": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "graphPermissions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "value",
+          "type",
+          "justification",
+          "reviewBy"
+        ],
+        "properties": {
+          "value": {
+            "type": "string",
+            "minLength": 1
+          },
+          "type": {
+            "enum": [
+              "application",
+              "delegated"
+            ]
+          },
+          "justification": {
+            "type": "string",
+            "minLength": 10
+          },
+          "reviewBy": {
+            "type": "string",
+            "format": "date"
+          }
+        }
+      }
+    },
+    "environments": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dev",
+        "test",
+        "prod"
+      ],
+      "properties": {
+        "dev": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {
+            "redirectUris": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "uniqueItems": true
+            }
+          }
+        },
+        "test": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {
+            "redirectUris": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "uniqueItems": true
+            }
+          }
+        },
+        "prod": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {
+            "redirectUris": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "uniqueItems": true
+            }
+          }
+        }
+      }
+    }
+  }
+}

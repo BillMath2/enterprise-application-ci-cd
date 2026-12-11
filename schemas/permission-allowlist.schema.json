@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Graph permissions the pipeline may grant",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "permissions"
+  ],
+  "properties": {
+    "permissions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "value",
+          "type",
+          "tier"
+        ],
+        "properties": {
+          "value": {
+            "type": "string",
+            "minLength": 1
+          },
+          "type": {
+            "enum": [
+              "any",
+              "application",
+              "delegated"
+            ]
+          },
+          "tier": {
+            "enum": [
+              "blocked",
+              "sensitive",
+              "standard"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,70 @@
+name: CI
+
+# These checks never sign in to a tenant. Do not add "id-token: write", secrets,
+# path filters, or "pull_request_target" to this file. A test enforces that.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHONPATH: src
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - run: pip install --require-hashes -r requirements-dev.txt
+      - name: Formatting
+        run: ruff format --check .
+      - name: Code problems
+        run: ruff check .
+      - name: Tests
+        run: pytest
+      - name: Manifests
+        run: python -m entra_iac validate
+
+  tenant-ids:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - run: pip install --require-hashes -r requirements-dev.txt
+      - name: Each domain matches its tenant ID
+        run: python -m entra_iac check-tenants
+
+  # The only required check on main. It always runs, because GitHub counts a skipped job as a pass.
+  ci:
+    if: always()
+    needs: [checks, tenant-ids]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Every other job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = "success" ] || exit 1
+          done

@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
+.pytest_tmp/
+.ruff_cache/
+
+# Terraform state and plans can hold sensitive values. Never commit them.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+
+# Local settings and credentials
+.env
+.env.*
+*.pem
+*.pfx
+*.key
+.claude/settings.local.json

@@ -1,0 +1,6 @@
+{
+  "environment": "dev",
+  "tenantId": "bae113fe-c5a7-4575-8bc6-83b53fc19e4d",
+  "customDomain": "dev.barndogcorp.com",
+  "initialDomain": "barndogcorpdev.onmicrosoft.com"
+}

@@ -1,0 +1,698 @@
+# Microsoft Entra Identity as Code — Implementation Plan
+
+Final plan, December 10, 2026. It implements the architecture in [GitHub CI/CD Architecture for Microsoft Entra Identity Automation](github-cicd-entra-environments.md) and takes precedence wherever the two differ.
+
+## 1. Plan at a glance
+
+This project manages Microsoft Entra ID from files in one GitHub repository: applications, permissions, single sign-on, provisioning, Conditional Access, access packages, and AI agent identities. Every change is planned, applied, and verified in Dev, then Test, then Prod, with approval where it matters.
+
+**Three tenants, one per environment**
+
+| Environment | Tenant domain | Tenant ID | Used for |
+| --- | --- | --- | --- |
+| Dev | `dev.barndogcorp.com` | `bae113fe-c5a7-4575-8bc6-83b53fc19e4d` | First deployment of every change, and lockout and failure drills |
+| Test | `test.barndogcorp.com` | `221d9498-364a-45f5-9eca-8bb5c5f517c1` | The same release as Prod, and rehearsal of tenant-wide changes |
+| Prod | `barndogcorp.com` | `93981eba-ea10-4b66-a2c6-1fb824b6645f` | Simulated production, with approval before every change |
+
+**One pipeline**
+
+```text
+Pull request    offline checks only, no access to any tenant
+Merge to main   Dev -> Test -> Prod, using the same commit throughout
+
+Inside each environment:
+
+  plan -> deploy -> agent -> consent -> policy -> verify
+
+  plan      read-only     works out every change and checks the guardrails
+  deploy    write         applications, single sign-on, provisioning, access packages
+  agent     write         AI agent identities, from Phase 10
+  consent   write         permission grants
+  policy    write         Conditional Access
+  verify    read-only     always runs; the next environment starts only if it passes
+```
+
+Only one release can be in a tenant at a time.
+
+**Separate identities.** Each job signs in as a different identity, split by how much damage it could do. See [Identities and approvals](#identities-and-approvals).
+
+**Two tools.** Terraform manages the Entra objects its `azuread` provider handles well. Python covers guardrails, the gaps in the provider, and tests of real behavior. See [Terraform and Python](#terraform-and-python).
+
+**Eleven phases, three releases**
+
+| Phase | What you can show at the end | Days | New license |
+| --- | --- | --- | --- |
+| 0. Foundation | One minimal application deployed to all three tenants through the gated pipeline | 9–13 | None |
+| 1. App registration | Applications created and updated from reviewed files | 3–4 | None |
+| 2. Enterprise applications | Custom and gallery applications, closed until access is granted | 2–3 | None |
+| 3. Graph permissions | Permission requests checked, approved, granted, and revoked | 4–6 | None |
+| 4. SAML and OIDC | Real sign-in through both protocols, and a certificate rollover | 5–8 | None |
+| 5. SCIM provisioning | Accounts created, updated, and disabled in a target system | 5–8 | P1 |
+| 6. Conditional Access | Tested policies replacing security defaults, and a recovery drill | 6–8 | None |
+| 7. Access packages | Access requested, approved, reviewed, and expired | 5–8 | P2 |
+| 8. Drift detection | Changes made outside the pipeline found and reported | 3–5 | None |
+| 9. Decommissioning | An application retired safely, then restored | 3–5 | None |
+| 10. AI agent identity | An agent with a sponsor, narrow access, and an off switch | 5–7 | None; paid features are optional |
+| **Total** | | **50–75** | |
+
+Licenses add up. Keep the ones bought for earlier phases while their features are in use.
+
+Release 1 is phases 0–4 (23–34 days), release 2 is phases 5–7 (16–24 days), and release 3 is phases 8–10 (11–17 days). Estimates assume one experienced engineer and include verifying each phase in all three tenants. They exclude buying licenses, the one-week policy observation in Phase 6, and the quarantine period in Phase 9. Re-estimate after Phase 0.
+
+## 2. Decisions
+
+### Settled
+
+| Decision | Choice | Reason |
+| --- | --- | --- |
+| Tenants | Three existing tenants, with Prod on the root domain | One tenant per environment makes Test real evidence, and the root domain mirrors what a company would do |
+| Use of the tenants | Lab use only, with synthetic data | The project replaces security defaults, applies Conditional Access to every user, and runs an identity equivalent to a Global Administrator. Keep real users, mail, and workloads out of all three. Prod already holds an earlier lab, which stays; see [Tenants and domains](#tenants-and-domains). |
+| Repository | Public | On GitHub Free, Pro, and Team, required reviewers work only on public repositories. Logs, artifacts, domain names, tenant IDs, and manifests are therefore public. [GitHub environments](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) |
+| Reviewer | One engineer, in solo mode | No second reviewer is available yet |
+| Tooling | Terraform and Python | Terraform already provides state, planning, import, and drift comparison |
+| Order | Phases 0 to 10, in sequence | Each phase relies on the ones before it |
+
+**Solo mode.** The engineer is the required reviewer, “prevent self-review” is off, and administrators cannot bypass the Prod environments. GitHub does not let authors approve their own pull requests, so `main` requires a pull request and passing checks but no approving review. Describe this as a deliberate pause, not independent review. [Pull request approvals](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/reviewing-changes-in-pull-requests/approving-a-pull-request-with-required-reviews)
+
+**Two-person mode.** When a second person joins, turn on “prevent self-review” and require a CODEOWNERS approval on `main`. Nothing else changes.
+
+### Needed before Phase 0
+
+| Item | Detail |
+| --- | --- |
+| An Azure subscription in each tenant | Confirmed December 11, 2026. Each holds its tenant's Terraform state and, later, its test endpoints. A subscription can belong to only one tenant. [How subscriptions relate to tenants](https://learn.microsoft.com/en-us/entra/fundamentals/how-subscriptions-associated-directory) |
+| Initial domains | Dev is `barndogcorpdev.onmicrosoft.com` and Test is `barndogcorptest.onmicrosoft.com`. The Prod name is deliberately kept out of this public repository. |
+| Local tools | Pinned versions of Terraform, the Azure CLI, the GitHub CLI, and Python |
+
+## 3. Design
+
+### Tenants and domains
+
+Each environment has its own tenant, Azure subscription, pipeline identities, GitHub environments, and Terraform state. They share only the code.
+
+`dev` and `test` are subdomains of `barndogcorp.com`, each verified in its own tenant with a DNS TXT record. Microsoft supports verifying a subdomain in a different tenant from its root domain, but any one name can be verified in only one tenant. [Manage custom domains](https://learn.microsoft.com/en-us/entra/identity/users/domains-manage)
+
+- **Identify tenants by tenant ID, not by domain.** CI fails if a domain and tenant ID do not belong together, or if two environments share an ID. A tenant's public OpenID configuration shows its ID, so the check needs no credentials.
+- **Synthetic users sign in with the custom domain,** such as `user@test.barndogcorp.com`, so every screenshot shows its environment.
+- **Emergency accounts use the `.onmicrosoft.com` domain,** so a DNS problem cannot lock out an administrator.
+- **Set unique values per environment.** [Identifier URIs](https://learn.microsoft.com/en-us/graph/api/resources/application?view=graph-rest-1.0) must be unique across all of Entra ID. Redirect URIs, SAML entity IDs, and SCIM endpoints also differ.
+- **Leave everything else alone.** The pipeline changes only objects it manages. Anything already in a tenant is recorded in Phase 0 and stays untouched.
+
+**Prod already has a lab in it.** An on-premises Active Directory syncs users into the Prod tenant, and a few applications and Azure resources were there first. They stay, because a synced directory is closer to what a company has. Four rules follow:
+
+- **The pipeline never changes them.** The IDs of existing applications, service principals, and groups are in `policies/protected-objects.json`. Users are never managed by the pipeline, so they are blocked as a type and their IDs are not published.
+- **The sync is part of Prod's trust boundary.** Whoever controls the Active Directory or the sync server controls the synced accounts. No synced account may hold an admin role, approve a release, or serve as an emergency account. [Protecting against on-premises attacks](https://learn.microsoft.com/en-us/entra/architecture/protect-m365-from-on-premises-attacks)
+- **The sync tool replaces its own certificate,** which lasts 90 days by default. Exempt its application from the Phase 1 certificate limits, and have the Phase 8 scan treat each replacement as expected. [How the sync signs in](https://learn.microsoft.com/en-us/entra/identity/hybrid/connect/authenticate-application-id)
+- **Dev and Test have no sync,** so they cannot show how a change affects synced users. Check at least one synced account in Prod before enforcing any Phase 6 policy.
+
+### Identities and approvals
+
+Split identities by how much damage each could do, not by product. A new identity is justified only when new authority would widen what an existing one can reach. (`idac` is short for identity as code.)
+
+| Identity | GitHub environment | Added in | Does | Authority |
+| --- | --- | --- | --- | --- |
+| `idac-read` | `{env}-read` | Phase 0 | Plans, verification, drift | Read-only Graph permissions, added as phases need them: `Application.Read.All`, `Policy.Read.All`, `Directory.Read.All` (Phase 3), `Synchronization.Read.All` (Phase 5), `AuditLog.Read.All` (Phase 5), `EntitlementManagement.Read.All` (Phase 7) |
+| `idac-deploy` | `{env}` | Phase 0 | Applications, single sign-on, SCIM, access packages | `Application.ReadWrite.OwnedBy`; `Policy.Read.All` from Phase 4; *Access package manager* on one catalog from Phase 7 |
+| `idac-consent` | `{env}-consent` | Phase 3 | Grants and revocations | `AppRoleAssignment.ReadWrite.All`, `DelegatedPermissionGrant.ReadWrite.All`, `Application.Read.All` |
+| `idac-policy` | `{env}-policy` | Phase 6 | Conditional Access | `Policy.Read.All`, `Policy.ReadWrite.ConditionalAccess` |
+| `idac-agent` | `{env}-agent` | Phase 10 | AI agent blueprints and identities | `AgentIdentityBlueprint.Create` and `AgentIdentityBlueprint.Read.All`; `AgentIdentityBlueprintPrincipal.Create` and `AgentIdentityBlueprintPrincipal.Read.All`; `AgentIdentity.ReadWrite.All` |
+
+That is four identities per tenant through Phase 9 and five at the end: twelve, then fifteen in total. Access packages belong to `idac-deploy` on one condition: its catalog holds only synthetic applications that identity already owns, and never groups, sites, directory roles, API permissions, or pipeline identities.
+
+Four rules protect this split:
+
+- **`idac-consent` is equivalent to a Global Administrator.** Microsoft warns that `AppRoleAssignment.ReadWrite.All` lets an application grant more privileges to itself, other applications, or any user. Its approval and short job reduce exposure; they do not contain it if it is compromised. [Permissions reference](https://learn.microsoft.com/en-us/graph/permissions-reference)
+- **An application's owner can act as that application,** because owners can add credentials. `idac-deploy` owns the managed applications, and `idac-agent` owns the agent blueprints. Neither may own a highly privileged application. Record accountable people in the manifest, never as Entra owners. An agent's sponsor is a separate relationship and not an owner.
+- **The pipeline cannot change its own identities.** An administrator creates them, their trusts, and their permissions in the bootstrap. Guardrails block any change to them.
+- **Some work stays with an administrator:** catalogs, claims-mapping policies, the app management policy, security defaults, and emergency accounts. Each needs authority the pipeline should not hold.
+
+| GitHub environment | Allowed branch | Approval |
+| --- | --- | --- |
+| All `{env}-read` | `main` only | None |
+| All Dev environments | `main` only | None; Dev is disposable |
+| `test` | `main` only | None |
+| `test-consent`, `test-policy`, `test-agent` | `main` only | Required, as a rehearsal for Prod |
+| All Prod write environments | `main` only | Required, with no administrator bypass |
+
+`dev-policy` also requires approval during the Phase 6 cutover.
+
+### Terraform and Python
+
+Each resource type has exactly one writer.
+
+| Writer | Responsible for | Reason |
+| --- | --- | --- |
+| Terraform | Applications, service principals, app roles, SAML settings and signing certificates, Conditional Access policies, named locations, access packages and their policies | The `azuread` provider covers these |
+| Python | Permission grants | For delegated grants the provider asks for [`Directory.ReadWrite.All`](https://registry.terraform.io/providers/hashicorp/azuread/latest/docs/resources/service_principal_delegated_permission_grant), while Graph needs only `DelegatedPermissionGrant.ReadWrite.All`. One adapter for both grant types also keeps the allowlist check next to the write. |
+| Python | SCIM jobs, credentials, and mappings | The provider asks for [`Application.ReadWrite.All`](https://registry.terraform.io/providers/hashicorp/azuread/latest/docs/resources/synchronization_job), while Graph documents `Application.ReadWrite.OwnedBy`. It also keeps vendor credentials out of Terraform state. |
+| Python | Application roles inside access packages, and which packages exclude each other | The provider accepts only the group roles [`Member` and `Owner`](https://registry.terraform.io/providers/hashicorp/azuread/latest/docs/resources/access_package_resource_package_association) |
+| Python | AI agent objects | The provider has no Agent ID resources |
+| Python | Guardrails, plan comparison, behavior tests, drift scanning, retirement checks | These are rules and process, not configuration |
+
+Rules for Terraform:
+
+1. **Removals must be declared.** Applications come from manifests, so deleting a file would otherwise delete the application, and `prevent_destroy` does not help once the configuration is gone. The guardrail rejects any delete or replace unless the same pull request lists it in `policies/approved-removals.json` with the environment, Terraform stack, resource address, object ID, exact action, reason, and expiry date. The expiry is checked again when the change is applied. Applications and service principals can never be removed this way, only through the retirement steps in [Phase 9](#phase-9--application-decommissioning). [Lifecycle behavior](https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle)
+2. **Set owners explicitly** from the environment manifest. Do not use the provider's “current client” lookup: plans run as `idac-read`, which would then be recorded as the owner.
+3. **Keep secrets out of state.** Do not use the provider's password or synchronization-secret resources.
+4. **Supply credentials through environment variables.** Plan files contain the configuration, the state, and any variables passed in. [Automating Terraform](https://developer.hashicorp.com/terraform/tutorials/automation/automate-terraform)
+5. **Pin the provider.** Parts of it call Graph beta endpoints internally, including the application and assignment-policy resources. Record which resources do, and test upgrades in Dev. Python adapters use Graph v1.0 unless an exception is recorded.
+
+### Pipeline
+
+**Sign-in.** Jobs use GitHub OIDC federation, so there is no stored deployment secret. Each identity trusts one GitHub environment. Repositories created after July 15, 2026 use a subject that includes permanent owner and repository IDs:
+
+```text
+repo:<owner>@<owner_id>/<repo>@<repo_id>:environment:<environment>
+```
+
+The published examples show this format for branches, so print the claim from a test job and register exactly what it contains. Before signing in, each job checks that the tenant and client IDs in its GitHub environment match the environment manifest. [GitHub OIDC reference](https://docs.github.com/en/actions/reference/security/oidc), [Immutable subjects in Entra](https://learn.microsoft.com/en-us/entra/workload-id/workload-identities-github-immutable-subjects)
+
+**Pull requests.** They run formatting, schema, unit, and guardrail tests, including Terraform tests against a mock provider. They have no tenant credentials and no `id-token: write`. Never use `pull_request_target`.
+
+**Guardrails.** The same checks run on the files in CI and again on every plan. They reject a mismatched tenant, an undeclared removal, a blocked or unlisted permission, a client secret, a change to a protected or unmanaged object, a possible duplicate, and a Conditional Access policy without the emergency exclusion.
+
+**Promotion.** Each environment is one call to the same reusable workflow. The next one starts only when the last one reports that it was verified:
+
+```yaml
+jobs:
+  dev:
+    uses: ./.github/workflows/deploy-environment.yml
+    with: { environment: dev }
+    permissions: { contents: read, id-token: write }
+    concurrency: { group: entra-dev, cancel-in-progress: false, queue: max }
+
+  test:
+    needs: dev
+    if: needs.dev.outputs.verified == 'true'
+    uses: ./.github/workflows/deploy-environment.yml
+    with: { environment: test }
+    permissions: { contents: read, id-token: write }
+    concurrency: { group: entra-test, cancel-in-progress: false, queue: max }
+
+  prod:
+    needs: test
+    if: needs.test.outputs.verified == 'true'
+    uses: ./.github/workflows/deploy-environment.yml
+    with: { environment: prod }
+    permissions: { contents: read, id-token: write }
+    concurrency: { group: entra-prod, cancel-in-progress: false, queue: max }
+```
+
+Every call needs its own `permissions` line. The default token is read-only, and a called workflow cannot raise its caller's permissions. Without `id-token: write`, no job can sign in.
+
+**One release at a time per tenant.** The `concurrency` lines lock a tenant from `plan` through `verify`, including while a release waits for approval. Without that, one release's grants could land on top of another release's applications. `queue: max` matters because GitHub otherwise cancels a waiting release when another joins the queue. To let an urgent release through, reject the one that is waiting. Set this only on the calling job, not inside the reusable workflow. [Concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency), [Reusable workflow keywords](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations)
+
+**Inside an environment.** Write jobs run only when the plan contains changes for them. GitHub skips a job when an earlier job it needs was skipped, so every write job needs an explicit condition. For example, an unchanged `consent` must not stop a changed `policy`:
+
+```yaml
+policy:
+  needs: [plan, deploy, agent, consent]
+  if: >-
+    !cancelled() && needs.plan.outputs.policy_changes == 'true' &&
+    !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+```
+
+`verify` uses `if: always()`. It passes only if `plan` succeeded and each write job either succeeded, or was skipped and the plan shows no changes for it. A failed, cancelled, or skipped verification leaves `verified` empty and stops the release.
+
+**From plan to change**
+
+1. `plan` runs as `idac-read`. It works out the Terraform and Python changes, applies the guardrails, stores the full plans privately, prints a sanitized summary, and outputs a digest of each write job's changes and the time the plan was made. The summary lists each resource, the action, and which fields change. Changes refer to objects by logical key, so a grant can be planned for an application that does not exist yet.
+2. Where approval is required, the reviewer reads the plan and confirms the manual checks it lists, such as sign-in tests in Test. The approval comment links the evidence.
+3. The write job refuses a stale release. It reads every commit that has started changing this tenant, including failed attempts, and stops unless each one is this commit or an ancestor of it. Then it records its own start.
+4. It rejects the plan from step 1 if that plan is more than 24 hours old. Then it saves a fresh plan to a file, compares its changes with the digest from step 1, and applies that exact file only if they match. Otherwise it stops and needs a new plan and approval.
+5. `verify` runs as `idac-read`. A second plan must show no changes, and the automated behavior tests must pass. An empty plan alone is not proof that sign-in, access, or provisioning works.
+
+**Rollback.** Revert the commit and let the revert go through the same pipeline. The one exception is a retired application, which cannot come back by a revert; see [Phase 9](#phase-9--application-decommissioning). In an emergency an administrator fixes the tenant by hand, then the repository is corrected to match. Changes across Entra objects are not a transaction, so a failed run can leave part of a change in place; the next plan shows what remains.
+
+**Public logs.** Send Terraform and adapter output to a file and print only the sanitized summary. Never turn on debug logging. Redact tokens, credentials, personal data, and vendor responses.
+
+### State and evidence
+
+Each tenant has one storage account in its own subscription. Pipeline identities reach it with the same federated sign-in they use for Graph, so no separate storage identities are needed. [Azure state backend](https://developer.hashicorp.com/terraform/language/backend/azurerm)
+
+| Container | Written by | Read by |
+| --- | --- | --- |
+| `state-bootstrap` | Administrator | Administrator |
+| `state-deploy` | `idac-deploy` | `idac-read`; `idac-policy`, to look up application IDs |
+| `state-policy` | `idac-policy` | `idac-read` |
+| `evidence` | All pipeline identities | All pipeline identities and the reviewer |
+
+State containers use versioning and soft delete, with a tested restore. The `evidence` container holds full plans, deployment records, and adapter journals. A container-level retention policy, which only an administrator can change, lets records be added but not altered or deleted until they expire. Every file name includes the run, attempt, job, and step, so no identity ever needs to overwrite one. [Container-level retention](https://learn.microsoft.com/en-us/azure/storage/blobs/immutable-container-level-worm-policies)
+
+### Demonstration applications
+
+One small sample web app carries most of the story. It needs two applications in Entra, because Microsoft does not support provisioning for an ordinary app registration and recommends a second, non-gallery application for it. [Provisioning limits](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/known-issues)
+
+| Application | What it is | Created from | Used in |
+| --- | --- | --- | --- |
+| `service-desk` | Sign-in for the sample web app: OIDC, two roles, and one Graph permission | An app registration | Phases 0–4, 7, and 9 |
+| `service-desk-scim` | Provisioning into the same web app | The non-gallery template | Phases 2, 5, 7, and 9 |
+| `saml-demo` | Microsoft Entra SAML Toolkit | The application gallery | Phases 2 and 4 |
+| `ai-agent` | A small agent with one test tool | An Agent ID blueprint | Phase 10 |
+
+Host the sample app and the agent in each tenant's own subscription, for example on Azure Container Apps, which has a free monthly allowance. Deploy them with a simple script; they are test fixtures, not part of this pipeline.
+
+They sign in through a user-assigned managed identity that their Entra application trusts, so they need no client secret. This works only when both are in the same tenant, which is another reason for one subscription per tenant. [Managed identity as a credential](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-config-app-trust-managed-identity)
+
+### Repository layout
+
+```text
+.github/workflows/       ci.yml, release.yml, deploy-environment.yml, drift.yml
+bootstrap/               run by an administrator: storage, identities, trusts,
+                         groups, catalogs, claims policies, GitHub environments
+environments/            dev.json, test.json, prod.json
+applications/            service-desk.json, service-desk-scim.json,
+                         saml-demo.json, ai-agent.json
+policies/                permission-allowlist.json, approved-removals.json,
+                         protected-objects.json, conditional-access/
+governance/              access-packages/
+schemas/                 one schema for each kind of manifest
+terraform/modules/       application, enterprise-app, conditional-access, access-package
+terraform/stacks/        deploy/, policy/
+src/entra_iac/           Graph client, guardrails, plan comparison, adapters, scanner
+samples/                 service-desk/, agent/
+tests/                   unit/, guardrail/, integration/, security/
+docs/                    decisions/, threat-model.md, runbooks/, demo-guide.md
+```
+
+Manifests are the single source of what should exist. Terraform and Python read the same files. An environment manifest looks like this:
+
+```json
+{
+  "environment": "test",
+  "tenantId": "221d9498-364a-45f5-9eca-8bb5c5f517c1",
+  "customDomain": "test.barndogcorp.com",
+  "initialDomain": "barndogcorptest.onmicrosoft.com",
+  "deployObjectId": "<service principal object ID of idac-deploy>",
+  "clientIds": {
+    "read": "<client ID of idac-read>",
+    "deploy": "<client ID of idac-deploy>"
+  }
+}
+```
+
+Later phases add the other client IDs. The Prod manifest leaves out `initialDomain`. An application manifest starts small, and each phase adds what it needs:
+
+```json
+{
+  "key": "service-desk",
+  "purpose": "Sample service desk web app",
+  "businessOwner": "it-operations",
+  "technicalOwner": "identity-team",
+  "lifecycle": "active",
+  "createdFrom": "registration",
+  "signOn": { "mode": "oidc" },
+  "roles": ["Agent", "Administrator"],
+  "graphPermissions": [
+    {
+      "value": "User.Read.All",
+      "type": "application",
+      "justification": "Look up the requester",
+      "reviewBy": "2027-06-30"
+    }
+  ],
+  "environments": {
+    "dev": { "redirectUris": ["https://<dev address>/signin-oidc"] },
+    "test": { "redirectUris": ["https://<test address>/signin-oidc"] },
+    "prod": { "redirectUris": ["https://<prod address>/signin-oidc"] }
+  }
+}
+```
+
+The logical `key` is stable across tenants; object IDs are not. Display names are not unique, so never use them to identify an object. Keep application object ID, application client ID, and service principal object ID as separate fields everywhere.
+
+## 4. Phases
+
+Work through the phases in order. Two different tests apply:
+
+- **A release is promoted** when `verify` passes and any required approval is given.
+- **A phase is accepted** when its “Done when” list is met in all three tenants. Fault-injection and lockout drills stay in Dev, and their evidence is reviewed before Prod.
+
+### Phase 0 — Foundation and first working path
+
+**Result:** one minimal application, the first version of `service-desk`, reaches all three tenants through the full pipeline. Build this as a thin path through every stage before adding depth, because the controls cannot be tested without something real to deploy.
+
+**Build: tenants and accounts**
+
+- **Done December 11, 2026:** each tenant is a workforce tenant with its own active Azure subscription, its custom domain is verified and primary, and no other tenant governs it. Repeat these checks if a tenant is ever replaced, because external tenants do not support the features phases 5 and 7 need. [Feature comparison](https://learn.microsoft.com/en-us/entra/external-id/customers/concept-supported-features-customers)
+- **Done December 11, 2026:** record what already exists in each tenant and put it on the protected list. Dev and Test are empty apart from their administrators. Prod has the synced users, the sync application, and other applications.
+- Set up four emergency access accounts: two in Prod, and one each in Dev and Test. Microsoft recommends at least two per tenant; having one in Dev and Test is an accepted lab exception. Give them passkeys (FIDO2) that differ from the daily administrator's sign-in method. Passkeys also satisfy Microsoft's mandatory MFA requirement. [Emergency access guidance](https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/security-emergency-access) **Done December 11, 2026:** the engineer signed in to all four with a passkey.
+- Turn on MFA, a transfer lock, and automatic renewal for the domain registrar and DNS accounts. Whoever controls that DNS zone can redirect any sign-in or test endpoint hosted under it, and can claim the domain elsewhere if it is ever removed from these tenants. **Done December 11, 2026:** one account covers both the registrar and DNS, and all three settings are on.
+- Protect the GitHub account just as carefully. In solo mode it controls all three tenants. **Done:** two-factor authentication is on.
+
+**Build: repository**
+
+- Add the layout, schemas, lock files, CODEOWNERS, architecture decisions, and a short threat model covering workflow compromise, privilege escalation, changes crossing environments, and administrator lockout.
+- Block force pushes to `main`, and protect it with one required check that uses `if: always()` and fails unless every other CI job passed. Requiring the jobs directly is not enough, because a job skipped by a condition counts as a success. Avoid path filters on that workflow, because they leave the check pending. [Required checks](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks)
+- Require approval for workflow runs from all external contributors. Allow only selected actions, pinned to commit SHAs. Make the default token read-only. Turn on secret scanning with push protection. [Actions settings](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository)
+
+**Build: bootstrap and pipeline**
+
+- Write a bootstrap that an administrator runs once per tenant. A small script creates the storage; Terraform then creates `idac-read`, `idac-deploy`, their trusts and permissions, the emergency exclusion group, and the pilot group; a second script creates the GitHub environments. Get Dev working first, then run it unchanged for Test and Prod.
+- Build the reusable workflow, guardrails, plan comparison, sanitized summary, tenant lock, and stale-release check.
+- Build the Python Graph client with paging, bounded polling, `Retry-After` handling, and redaction. After an unclear timeout it looks for the object before trying to create it again.
+- Deploy the first version of `service-desk`: one app registration, with nothing else attached.
+
+**Done when**
+
+- One commit reaches Dev, Test, and Prod. A second run finds no changes, skips the write jobs, and still passes.
+- The same bootstrap set up all three tenants, with differences only in the environment manifests.
+- Sign-in works with no stored secret. A job using the wrong repository, branch, environment, or tenant is refused, and pull requests cannot get a token.
+- The Prod write job cannot start before approval.
+- These are all rejected: a plan that changed after approval, a plan older than 24 hours, a stale release, and an undeclared delete or replace.
+- A failed, cancelled, or skipped verification in Dev or Test stops the release.
+- Three releases queued for one tenant all run in order, one at a time, and none is cancelled, even while one waits for approval.
+- `idac-read` cannot change state or any tenant object, and no pipeline identity can alter or delete an existing evidence record.
+- An interrupted run is completed without creating a duplicate, and an earlier state version is restored on a fresh runner.
+- An emergency account has signed in to each tenant, and the tests are recorded. (Passed December 11, 2026.)
+- Public logs contain nothing beyond the sanitized summaries.
+- Codex has reviewed everything built in this phase and signed off. Phase 1 does not start before that.
+
+**Evidence:** architecture and trust diagrams, threat model, permission register, one full release run, and a recorded approval.
+
+### Phase 1 — Automated application registration
+
+**Build:** grow `service-desk` into a full manifest and module, with import of existing applications. Start with single-tenant applications, validated redirect URIs, and no passwords. Write the logical key into the application's notes, and set `prevent_duplicate_names`.
+
+Adopting an application that `idac-deploy` does not own is an administrator action. The identity must own both the application and its service principal. [Create application](https://learn.microsoft.com/en-us/graph/api/application-post-applications?view=graph-rest-1.0), [Update application](https://learn.microsoft.com/en-us/graph/api/application-update?view=graph-rest-1.0)
+
+**Duplicate check.** Before any create, the guardrail searches the tenant for an unmanaged object with the same logical key. If it finds one, the run stops until that object is imported or removed. This applies to every resource type in later phases, because most Entra objects allow duplicate names.
+
+**Tenant guardrail.** An administrator configures the app management policy in each tenant to block new client secrets and limit certificate lifetimes. Entra then enforces the rule even if CI is bypassed. Its restrictions cover passwords, keys, and identifier URIs but not federated credentials, so the ownership rules still matter. Test it against the Phase 4 signing certificates and exempt individual applications where necessary, including Prod's sync application. [App management policies](https://learn.microsoft.com/en-us/graph/api/resources/applicationauthenticationmethodpolicy?view=graph-rest-1.0)
+
+**Done when**
+
+- A manifest creates exactly one application, a second run changes nothing, and an approved edit changes only the managed fields.
+- Bad redirect URIs, conflicting logical keys, and wrong tenant mappings fail in CI.
+- `idac-deploy` cannot modify an application it does not own, or add credentials to a privileged one.
+- Entra itself refuses a new client secret.
+
+**Evidence:** a reviewed manifest, sanitized plan, the resulting registration, and the refused attempts.
+
+### Phase 2 — Enterprise application creation
+
+**Build:** the service principal for `service-desk`, and a module for applications created from a template: `saml-demo` from the gallery, and `service-desk-scim` from the non-gallery template (`8adf8e6e-67b2-4cf2-a259-e3dc5476c621`). The registration defines an application; the enterprise application is its service principal in one tenant. Require assignment by default, so new applications are closed until access is granted. [Create service principal](https://learn.microsoft.com/en-us/graph/api/serviceprincipal-post-serviceprincipals?view=graph-rest-1.0)
+
+For template applications, use `azuread_application` with `template_id`, plus `azuread_service_principal` with `use_existing`. One call creates the pair, so never create either half separately. [Instantiate template](https://learn.microsoft.com/en-us/graph/api/applicationtemplate-instantiate?view=graph-rest-1.0)
+
+**Interrupted creation.** The provider first names a template application `TERRAFORM_INSTANTIATE_<uuid>` and renames it afterwards, so a search by name misses an orphan. The duplicate check also looks for that prefix. The prefix is only a clue: the run stops until an administrator identifies the pair and either imports it or removes it.
+
+**Test users.** Until Phase 7, an administrator assigns the few synthetic users by hand. Do not use `idac-consent` for routine assignments.
+
+**Done when**
+
+- Each application has exactly one service principal in each tenant, with the right owner and assignment required.
+- A second run creates nothing new.
+- A run interrupted before the final name is written leads to one application, not two.
+
+**Evidence:** a diagram of applications and service principals, and an inventory showing different Dev, Test, and Prod IDs for the same logical application.
+
+### Phase 3 — Microsoft Graph permission configuration
+
+**Build:** `idac-consent`, a permission allowlist, and a Python adapter for grants. Every request records the API, permission, type, justification, and review date. Start the sample web app here as a small service that calls Graph as `service-desk` and reports whether it was allowed. From this phase `idac-read` also needs `Directory.Read.All`, the least privilege that can list delegated grants. [List delegated grants](https://learn.microsoft.com/en-us/graph/api/oauth2permissiongrant-list?view=graph-rest-1.0)
+
+Treat these as three separate things: permissions an application asks for (`requiredResourceAccess`), application permissions it has been granted (app role assignments), and delegated permissions it has been granted (`oauth2PermissionGrants`). Removing a permission from a manifest proposes a revocation; only reading the grant back proves it. [Application grants](https://learn.microsoft.com/en-us/graph/api/serviceprincipal-post-approleassignedto?view=graph-rest-1.0), [Delegated grants](https://learn.microsoft.com/en-us/graph/api/oauth2permissiongrant-post?view=graph-rest-1.0)
+
+| Tier | Examples | Rule |
+| --- | --- | --- |
+| Blocked | `RoleManagement.ReadWrite.Directory`, `AppRoleAssignment.ReadWrite.All`, `Application.ReadWrite.All`, `Directory.ReadWrite.All` | The pipeline never grants these |
+| Sensitive | `User.Read.All`, `Mail.Read`, `Group.ReadWrite.All` | Justification and review date required; approved on the consent job in Test and Prod |
+| Standard | `User.Read`, `openid`, `profile` | Normal pull request checks |
+| Not listed | Anything else | Blocked until someone classifies it |
+
+The allowlist is enforced by code that `idac-consent` itself runs, so it does not stop a compromised job. Phase 8 therefore reports any grant that has no matching approval.
+
+**Try a narrower identity.** A custom directory role tied to an app consent policy could replace `AppRoleAssignment.ReadWrite.All`. Microsoft documents this for application permissions in general, but not whether it covers Microsoft Graph app roles or works for a service principal. It needs P1, so test it in Phase 6. [Custom consent roles](https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/custom-consent-permissions)
+
+**Done when**
+
+- An application is refused a protected operation before consent, succeeds after approved consent, and is still refused anything it was not granted.
+- A request for a blocked or unlisted permission fails in CI, and the consent job also refuses it if CI is bypassed.
+- A revoked grant is gone when read back, and a call made with a new token is refused. Judge this by the call, not by decoding the token. Tokens already issued can keep working until they expire.
+- A failed read of any grant makes the plan incomplete and stops the release.
+
+**Evidence:** a permission request, the approval, the resulting grants, allowed and refused API calls, and a revocation runbook.
+
+### Phase 4 — SAML and OIDC configuration
+
+**Build:** one working application for each protocol.
+
+- **OIDC:** add sign-in to the sample web app, using authorization code flow with PKCE and a supported library. Configure redirects, single-tenant authority, logout, claims, and roles. The application checks issuer, audience, nonce, state, and authorization. [Authorization code flow](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow)
+- **SAML:** `saml-demo`, the Microsoft Entra SAML Toolkit. Configure entity ID, reply URL, claims, and signing certificate, and document the vendor-side steps. [SAML configuration](https://learn.microsoft.com/en-us/graph/application-saml-sso-configure-api), [SAML Toolkit](https://learn.microsoft.com/en-us/entra/identity/saas-apps/saml-toolkit-tutorial)
+
+**Certificate rollover.** Add a second certificate, confirm the application trusts it, switch the active certificate, test sign-in, and only then remove the old one through a declared removal. Never replace the only active certificate in one step. Warn at 60, 30, and 7 days before expiry.
+
+**Claims policies.** Creating one needs `Policy.ReadWrite.ApplicationConfiguration`, which can also change the Phase 1 app management policy. An administrator therefore creates claims policies in the bootstrap, and `idac-deploy` only assigns them. Graph documents `Application.ReadWrite.OwnedBy` with `Policy.Read.All` for that. The Terraform provider asks for more, so prove the narrower permissions or assign the policy with Python. [Create claims policy](https://learn.microsoft.com/en-us/graph/api/claimsmappingpolicy-post-claimsmappingpolicies?view=graph-rest-1.0), [Assign claims policy](https://learn.microsoft.com/en-us/graph/api/serviceprincipal-post-claimsmappingpolicies?view=graph-rest-1.0), [Update app management policy](https://learn.microsoft.com/en-us/graph/api/tenantappmanagementpolicy-update?view=graph-rest-1.0)
+
+**Done when**
+
+- Assigned users sign in through both protocols with the expected claims and roles, and unassigned users are refused.
+- A wrong redirect, issuer, audience, or role is refused.
+- A certificate rollover completes without a failed sign-in, and the recovery steps are tested.
+
+Interactive sign-in stays a recorded manual check, because automating it would mean weakening MFA.
+
+**Evidence:** sequence diagrams, sanitized sign-in traces, pass and fail results, and a rollover runbook.
+
+### Phase 5 — SCIM provisioning configuration
+
+**Licenses start here.** Provisioning logs need P1 or P2, and this phase cannot be diagnosed well without them. Microsoft lists automated user provisioning to SaaS applications in Free, but the documentation reviewed does not confirm that for a custom SCIM endpoint. [Entra licensing](https://learn.microsoft.com/en-us/entra/fundamentals/licensing)
+
+**Build:** a small SCIM 2.0 endpoint in the sample web app, and a Python adapter for `service-desk-scim`. The adapter finds the provisioning template, creates the job without starting it, tests and saves the credentials, sets mappings and scope, turns on accidental-deletion protection, and then starts the job for a few synthetic users. [Create job](https://learn.microsoft.com/en-us/graph/api/synchronization-synchronization-post-jobs?view=graph-rest-1.0), [Start job](https://learn.microsoft.com/en-us/graph/api/synchronization-synchronizationjob-start?view=graph-rest-1.0), [Set credentials](https://learn.microsoft.com/en-us/graph/api/synchronization-serviceprincipal-put-synchronization?view=graph-rest-1.0)
+
+Each environment has its own endpoint, data, and credential, so a Dev run cannot change Prod accounts.
+
+The endpoint credential is the only secret this project holds. Keep it as a GitHub environment secret. Pass it to the reusable workflow explicitly, mark it `required`, and have the job check that it is not empty, because GitHub can otherwise supply an empty value without an error. [Reusable workflow secrets](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)
+
+**Done when**
+
+- Creating, updating, removing, and re-adding a user each reach the target system without creating duplicates, and out-of-scope users never appear.
+- Wrong credentials stop the job before it starts, and a spike in deletions triggers protection instead of mass removal.
+- Results are checked in the target system. A successful Graph call is not enough.
+- A credential rotation and a paused job are both recovered.
+
+**Evidence:** attribute mapping, lifecycle results, target account state, and an operations runbook.
+
+### Phase 6 — Conditional Access policies
+
+A mistake here can lock everyone out of a tenant. New tenants start with security defaults on, and those must be turned off before Conditional Access policies can be enforced. Prepare the full baseline first, so no account loses MFA in between. [Security defaults](https://learn.microsoft.com/en-us/entra/fundamentals/security-defaults)
+
+**Prepare**
+
+- Create `idac-policy` and its Terraform stack.
+- Turn on the sign-in methods the policies require. Have every administrator register and test a phishing-resistant method first, because enforcing that policy too early can lock administrators out. [Administrator MFA](https://learn.microsoft.com/en-us/entra/identity/conditional-access/policy-admin-phish-resistant-mfa)
+- Check that every user the policies cover can complete MFA, including the synced users in Prod, and that the emergency exclusion group holds exactly that tenant's emergency accounts.
+
+**Roll out, in Dev, then Test, then Prod**
+
+1. Create four policies in report-only mode: MFA for all users, phishing-resistant MFA for administrators, block legacy authentication, and block device code flow. Microsoft allows policies to be created while security defaults are on, but not turned on. [Switching to Conditional Access](https://learn.microsoft.com/en-us/microsoft-365/admin/security-and-compliance/set-up-multi-factor-authentication?view=o365-worldwide)
+2. Run the What If API against a fixed set of sign-in scenarios, and review real sign-ins. [What If API](https://learn.microsoft.com/en-us/graph/api/conditionalaccessroot-evaluate?view=graph-rest-1.0)
+3. Replace security defaults with the four policies, using a release that changes nothing else. For this release, require approval on `dev-policy` too. In each tenant, wait until the `policy` job is asking for approval, turn security defaults off, approve at once, and watch `verify`. If enforcement fails, follow the recovery runbook immediately. Time the gap.
+4. Add a policy for `service-desk`, moving it from report-only to a pilot group to everyone through separate releases.
+
+**Observation.** Microsoft recommends at least a week in report-only before enforcing a policy. Find out in Dev first whether report-only policies collect results while security defaults are still on. [Plan a rollout](https://learn.microsoft.com/en-us/entra/identity/conditional-access/plan-conditional-access), [Report-only behavior](https://learn.microsoft.com/en-us/entra/identity/conditional-access/concept-conditional-access-report-only)
+
+- **If they do,** each policy gets seven days in report-only in Prod, with representative activity, before it is enforced.
+- **If they do not,** record an exception for the first four policies. Validate them with What If and by enforcing them in Dev and Test, turn them on at the Prod cutover, and watch them for seven days before accepting this phase. Every later policy still gets its seven days in report-only first.
+
+Dev and Test use shorter periods once the full set of scenarios passes; record that as a lab exception. Elapsed time alone never passes the gate. Phase 7 work may begin in Dev during the Prod week.
+
+**Microsoft-managed policies.** Once security defaults are off, Microsoft can add its own policies to licensed tenants. They start in report-only, Microsoft can turn them on after 30 days or sooner, and they cannot be deleted or renamed. After each cutover, list them, exclude the emergency accounts, and deliberately set each one to on or off. [Microsoft-managed policies](https://learn.microsoft.com/en-us/entra/identity/conditional-access/managed-policies)
+
+**Policy rules.** A policy can never be created already enabled, and every policy must exclude the emergency group. A policy can target only an application that an earlier release created, because `policy` is planned before `deploy` runs. `idac-policy` has tenant-wide reach even when a policy targets a small group, and the same permissions can change security defaults. [Create policy](https://learn.microsoft.com/en-us/graph/api/conditionalaccessroot-post-policies?view=graph-rest-1.0), [Update security defaults](https://learn.microsoft.com/en-us/graph/api/identitysecuritydefaultsenforcementpolicy-update?view=graph-rest-1.0)
+
+**Do not count on going back.** Security defaults cannot be turned on while any Conditional Access policy exists, even one that is off or in report-only. Microsoft-managed policies cannot be deleted, so once they appear there may be no way back. [Returning to security defaults](https://learn.microsoft.com/en-us/microsoft-365/admin/security-and-compliance/set-up-multi-factor-authentication?view=o365-worldwide)
+
+- Find out in Dev whether security defaults can be restored after a cutover, before touching Test or Prod.
+- If a cutover goes wrong, fix the policies, using an emergency account if needed. Treat a return to security defaults as a bonus, not the plan.
+- When licenses end, policies stay enforced but can only be viewed or deleted, not edited. Before a trial or subscription lapses, leave a baseline you can live with: the four policies on, the emergency accounts excluded, and every Microsoft-managed policy set on purpose.
+
+**Done when**
+
+- The four policies are enforced in all three tenants, and no account lost MFA for longer than the rehearsed window.
+- Allowed, challenged, blocked, and excluded sign-ins behave as expected, and match the What If results.
+- A policy without the emergency exclusion fails in CI.
+- A lockout drill in Dev is completed and timed, and a second administrator account can disable a policy using the runbook.
+- Every Microsoft-managed policy has a recorded decision, and the Dev test of restoring security defaults is recorded.
+
+**Evidence:** policy files, sign-in results, staged approvals, and the recovery drill.
+
+### Phase 7 — Identity governance and access packages
+
+**Licenses:** P2 covers access packages, access reviews, and separation of duties. Automatic assignment and lifecycle workflows need Entra ID Governance and are not required here. [Governance licensing](https://learn.microsoft.com/en-us/entra/id-governance/licensing-fundamentals)
+
+**Build:** two access packages, “Service desk agent” and “Service desk administrator.” Each grants the matching role on both `service-desk`, for sign-in, and `service-desk-scim`, for the account. Give them rules for who can request, who approves, when access expires, and how often it is reviewed. Make them incompatible, so nobody can hold both. Terraform manages the packages and their policies; Python adds the application roles and the incompatibility rule. Then remove the manual assignments from Phase 2.
+
+**An administrator prepares the catalog.** Adding an application to a catalog with application permissions also requires `Application.ReadWrite.All`, which this pipeline never holds. In each tenant, an administrator creates the catalog, adds both applications, and gives `idac-deploy` the *Access package manager* role on that catalog. [Add catalog resources](https://learn.microsoft.com/en-us/graph/api/entitlementmanagement-post-resourcerequests?view=graph-rest-1.0)
+
+Graph documents that role for app-only calls that create packages, add resource roles, and create assignment policies. The Terraform provider lists only the much broader `EntitlementManagement.ReadWrite.All`, so prove the narrow role in Dev first. If it does not work, move packages to Python instead of widening the permission. [Create access package](https://learn.microsoft.com/en-us/graph/api/entitlementmanagement-post-accesspackages?view=graph-rest-1.0), [Add resource roles](https://learn.microsoft.com/en-us/graph/api/accesspackage-post-resourcerolescopes?view=graph-rest-1.0), [Create assignment policy](https://learn.microsoft.com/en-us/graph/api/entitlementmanagement-post-assignmentpolicies?view=graph-rest-1.0)
+
+**Done when**
+
+- An eligible user requests access, is approved, signs in, and loses access at expiry with no manual step.
+- A denied request grants nothing, an ineligible user cannot request, and a review can remove access.
+- A user holding one package is refused the other.
+- `idac-deploy` cannot add an application to the catalog or change another catalog.
+- When access ends, the account in the sample web app is disabled.
+
+**Evidence:** a trace from request to expiry, approval decisions, a review outcome, and proof of the resulting access.
+
+### Phase 8 — Configuration drift detection
+
+**Build:** a scan that runs on a schedule and after each release, using `idac-read` in each tenant. It has two parts:
+
+- **Managed objects:** a read-only plan for the deploy and policy stacks and every Python adapter. Only the administrator can read the bootstrap state, so the administrator checks that stack separately.
+- **Everything the pipeline does not manage:** unknown applications, and credentials, federated credentials, owners, and grants added by hand, including on the pipeline's own identities. Terraform does not report a credential that was never in its configuration, and that is one of the most important changes to catch.
+
+Report each finding with severity, owner, evidence, and, from the audit log, who made the change. Open one GitHub issue per finding without sensitive details, and close it when the drift is gone. Allow exceptions only with an expiry date. Track Microsoft-managed policies as known external objects, and alert if their state changes.
+
+Report fields that cannot be read back, especially secrets, as unverifiable rather than equal. Ignore differences in ordering, defaults, generated IDs, and timestamps.
+
+If a release is running in a tenant, the scan says so instead of reporting its changes as drift.
+
+Never correct Test or Prod automatically. A person either redeploys the approved configuration or opens a pull request to accept the change.
+
+GitHub turns off scheduled workflows in public repositories after 60 days without activity, so alert on a missing scan as well as a failed one. [Scheduled workflows](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)
+
+**Done when**
+
+- The next scan finds a changed redirect URI, an excessive grant, a credential added by hand, and an edited Conditional Access policy, and names who made each change.
+- Harmless differences are not reported.
+- A failed or partial scan is reported as incomplete, never as clean.
+- A fix goes through the normal pipeline, and the finding closes.
+
+**Evidence:** a drift report with one critical and one harmless finding, an exception with an expiry date, and a completed fix.
+
+### Phase 9 — Application decommissioning
+
+**Build:** retirement as two ordinary releases, driven by the `lifecycle` value in the manifest. There is no separate workflow, so a retirement goes through Dev, Test, and Prod with the same approvals as any other change. Other releases cannot undo it, because the manifest itself says what state the application should be in.
+
+| `lifecycle` | What the release does | How to undo it |
+| --- | --- | --- |
+| `active` | Normal operation | Not applicable |
+| `retiring` | Turns off sign-in, stops new package requests, ends existing assignments, revokes grants, and removes the application from Conditional Access policies. Provisioning keeps running until the target accounts are disabled | Set it back to `active`. Grants need approval again, and users request access again |
+| `retired` | Soft-deletes the application and its service principal, and deletes the empty access packages. The manifest stays as a record | Restore within 30 days, as described below |
+
+**Before `retiring`,** check grants, assignments, access packages, certificates, outside users of the application, and recent sign-ins. No recorded activity is not enough reason to delete.
+
+**During `retiring`,** the normal job order does the work: `deploy` turns off sign-in and ends access, `consent` revokes grants, and `policy` removes the Conditional Access references. A policy that targets only this application is deleted as a declared removal in the same pull request. Hiding a package is not enough, because a direct link still works; turn off new requests and settle any that are pending.
+
+**Before `retired`,** the guardrail checks in each tenant that the quarantine period has passed, the target accounts are confirmed disabled, and no grants, assignments, pending requests, or Conditional Access policies still refer to the application. The length of the quarantine is a setting. Its clock starts in each tenant when `verify` passes the `retiring` release. Unrelated releases do not reset it, and returning to `active` ends it.
+
+Merge this second change only once the period has passed in Prod; any earlier, the plan refuses it. Limit each release to one retirement; linked applications count as one.
+
+**Coming back from `retired`.** An administrator first restores the original application and service principal in all three tenants. One release then sets `lifecycle` back to `active` and lists their original object IDs, and Terraform imports them. CI refuses any other way out of `retired`, including a plain revert, and the guardrail refuses a plan that would create the application instead of importing it. Otherwise Terraform would build a new application with new IDs. [Terraform import blocks](https://developer.hashicorp.com/terraform/language/block/import)
+
+The pipeline then recreates packages and grants from the manifests. Microsoft brings back the provisioning settings itself, which can take from 40 minutes to a day, so the adapter waits for them instead of creating a second job. Conditional Access policies start again in report-only, and users request access again.
+
+Use `service-desk` and `service-desk-scim` together as the test case, because between them they have sign-in, grants, packages, and provisioning to unwind. Turn off sign-in only on `service-desk`, so that provisioning can finish. Restore both at the end, so the demonstration keeps working.
+
+**Done when**
+
+- Both applications go through both steps in all three tenants, and the target accounts are disabled before anything is deleted.
+- These are all refused: going straight from `active` to `retired`, retiring too early, leaving `retired` by a plain revert, deleting the manifest file instead, and deleting a protected or unowned object.
+- An unrelated release in between neither restores nor recreates anything.
+- Both applications are restored within 30 days with their original IDs and are working again. Graph restores an application and its service principal separately, and it cannot restore access packages. [Restore deleted items](https://learn.microsoft.com/en-us/graph/api/directory-deleteditems-restore?view=graph-rest-1.0), [Recovery limits](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/delete-recover-faq)
+
+**Evidence:** the approved request, dependency report, proof that accounts were disabled, and the restore drill. State plainly what cannot be recovered, such as credential values. A Git revert is not a full rollback.
+
+### Phase 10 — AI agent identity and access governance
+
+**Build:** one AI agent with its own Microsoft Entra Agent ID, managed by `idac-agent` through a Python adapter. Create a blueprint, its principal, and one agent identity, using federated credentials instead of secrets. Agent ID is available to all Entra customers and has Graph v1.0 endpoints. [Agent ID licensing](https://learn.microsoft.com/en-us/entra/fundamentals/licensing), [Create blueprint](https://learn.microsoft.com/en-us/graph/api/agentidentityblueprint-post?view=graph-rest-1.0), [Create agent identity](https://learn.microsoft.com/en-us/graph/api/agentidentity-post?view=graph-rest-1.0)
+
+- **Manifest:** purpose, human sponsor, technical owner, data classification, allowed tools, review date, and expiry date. CI rejects an agent without a sponsor or an expiry date.
+- **Access:** an agent working on its own against a narrowly scoped test tool. Its identity is separate from the identity that deploys it and the one that grants its permissions.
+- **Enforcement:** the tool checks authorization and asks for approval of sensitive actions. Nothing the model writes can change what it is allowed to do.
+- **Expiry:** the test tool refuses an agent whose review or expiry date has passed, so access ends on time even if no workflow runs. The next approved release then disables the identity.
+- **Off switch:** disabling the agent identity stops it. Tokens already issued can stay valid until they expire, so measure the real delay.
+- **Retirement:** `retiring` disables the agent and revokes its grants. Deleting the agent needs wider permissions, so an administrator does it.
+
+`idac-agent` needs `AgentIdentity.ReadWrite.All` because replacing a sponsor requires it. [Change a sponsor](https://learn.microsoft.com/en-us/graph/api/agentidentity-post-sponsors?view=graph-rest-1.0)
+
+Microsoft's pages disagree about the blueprint's federated credential. The setup guide asks for `AgentIdentityBlueprint.AddRemoveCreds.All`, while the beta API reference lists `AgentIdentityBlueprint.Create`. Test the narrower one against the v1.0 endpoint before adding the other, and record the result. [Blueprint setup](https://learn.microsoft.com/en-us/entra/agent-id/create-blueprint?tabs=microsoft-graph-api), [Beta reference](https://learn.microsoft.com/en-us/graph/api/federatedidentitycredential-post?view=graph-rest-beta)
+
+**Optional paid features.** Access packages, Conditional Access, and lifecycle workflows for agents need Microsoft 365 E7, or Agent 365 with at least Entra ID P1 or Microsoft 365 E3. Without them, CI checks the sponsor and dates, and the test tool enforces them. List the native governance features as not implemented. [Agent governance requirements](https://learn.microsoft.com/en-us/entra/id-governance/agent-id-governance-overview)
+
+**Done when**
+
+- The agent completes its task and is refused an unrelated resource and any attempt to widen its own access.
+- Hostile instructions in its input cannot trigger an unauthorized tool call.
+- Replacing the sponsor and using the off switch both work, and the off switch is timed.
+- Access ends on the expiry date without a merge or a workflow run.
+- Every action can be traced to the agent.
+
+**Evidence:** an agent trust diagram, tool rules, allowed and refused calls, a sponsor change, and a retirement record.
+
+### Optional extensions
+
+These add breadth, not a missing capability. Start them only after Phase 10.
+
+- Guest access to a package. Some actions need the Governance for guests add-on and a linked Azure subscription. [Guest licensing](https://learn.microsoft.com/en-us/entra/id-governance/microsoft-entra-id-governance-licensing-for-guest-users)
+- An agent that acts on behalf of a signed-in user.
+- Tenant Configuration Management monitors for settings outside this repository. They need P1 or P2. [Tenant Configuration Management](https://learn.microsoft.com/en-us/graph/api/resources/unified-tenant-configuration-management-api-overview?view=graph-rest-1.0)
+
+## 5. Licenses and cost
+
+| License | List price per user per month | Needed for |
+| --- | --- | --- |
+| Entra ID Free | $0 | Phases 0–4; Agent ID itself also needs nothing extra |
+| Entra ID P1 | $7 | Provisioning logs, Conditional Access, custom roles, and reading sign-in logs through Graph |
+| Entra ID P2 | $10 | Access packages, access reviews, and separation of duties; includes P1 |
+| Entra ID Governance | $7, on top of P1 or P2 | Optional |
+| Agent 365 | $15, on top of P1 or Microsoft 365 E3 | Optional agent governance |
+
+Prices are for annual commitments as of December 2026; confirm them before buying. [Entra pricing](https://www.microsoft.com/en-us/security/business/microsoft-entra-pricing)
+
+Licenses are bought per tenant. Five synthetic users in each of three tenants is 15 licenses, or $150 per month for P2. To spend less, use a trial where one is offered, check its length first, and start each tenant's trial only when its Phase 5 work begins. Prod already has four P2 licenses. Count every account the policies cover there, including the synced ones.
+
+## 6. Main risks
+
+| Risk | Control |
+| --- | --- |
+| `idac-consent` is misused | Its own approval, `main` only, short job, blocked permissions, and drift alerts for unapproved grants |
+| Conditional Access locks people out | Emergency accounts, forced exclusion, report-only first, rehearsed cutover, recovery drill |
+| Security defaults cannot be restored after the cutover | Tested in Dev first, and a baseline that can safely stay in force |
+| Two releases mix in one tenant | One release at a time per tenant, and a stale-release check |
+| A change reaches the wrong tenant | Tenant ID checked in CI and before every write; each identity exists in one tenant only |
+| Something is deleted by mistake | Declared removals, a limit per run, quarantine, and restore within 30 days |
+| The public repository leaks something | Synthetic data only, sanitized summaries, private plans and state, secret scanning |
+| The DNS account is taken over | MFA, transfer lock, automatic renewal, and emergency accounts that do not depend on the domain |
+| One person writes and approves changes | Labeled as solo mode, with two-person settings ready to turn on |
+
+## 7. Things to prove during the build
+
+The documentation does not settle these. Test each one, record the result as a decision, and use the fallback if the answer is no.
+
+| Question | Phase | Fallback |
+| --- | --- | --- |
+| What is the exact OIDC subject for an environment in the new format? | 0 | None needed; register what the test job prints |
+| Can `idac-read` plan with read-only access to state and locking turned off? | 0 | Copy the state to a scratch location before planning |
+| Does the app management policy work with template applications and SAML certificates? | 1, 4 | Exempt those applications |
+| Does `idac-deploy` own both halves of an application it creates from a template, or can it make itself the owner? | 2 | Add read-only `Directory.Read.All`, which Graph lists for adding a service principal owner; otherwise an administrator creates the pair |
+| Can `idac-deploy` assign users to applications it owns? | 2 | Keep assigning test users by hand |
+| Can `idac-deploy` assign an existing claims policy without policy write access? | 4 | Assign it with Python, or in the bootstrap |
+| Does provisioning to a custom SCIM endpoint work without P1? | 5 | Use P1, which this phase needs for logs anyway |
+| Can a custom role tied to a consent policy replace `AppRoleAssignment.ReadWrite.All`? | 6 | Keep the current identity |
+| Do report-only policies collect results while security defaults are on? | 6 | Use the exception described in Phase 6 |
+| Can security defaults be restored once Microsoft-managed policies exist? | 6 | Keep the baseline enforced; it stays in force after licenses end |
+| Can Terraform manage packages with only the catalog role? | 7 | Manage packages with Python |
+| Does `AgentIdentityBlueprint.Create` cover the blueprint's federated credential? | 10 | Add `AgentIdentityBlueprint.AddRemoveCreds.All` |
+
+## 8. First work items
+
+1. Record what already exists in Prod, and put it on the protected list. **Done December 11, 2026.** Access packages could not be read; check them before Phase 7.
+2. Secure the emergency, domain, DNS, and GitHub accounts. **Done December 11, 2026.**
+3. Add the repository layout, schemas, protections, and offline CI.
+4. Bootstrap Dev, and get one read-only job signing in from GitHub.
+5. Deploy the first version of `service-desk` to Dev with the guardrails, plan comparison, and interruption tests.
+6. Run the same bootstrap for Test and Prod, then extend the pipeline through both.
+7. Hand everything to Codex for review, fix what it finds, and get its sign-off. This completes Phase 0.
+
+## 9. When the project is complete
+
+- The same commit has moved through Dev, Test, and Prod for every capability, with no stored deployment secret.
+- Every phase's “Done when” list is met, with evidence and a tested recovery procedure.
+- The README explains the architecture, links each phase to its evidence, and separates what is built from what is planned.
+- A maintained list records manual administrator and vendor steps, fields that cannot be verified, beta and preview APIs, and licensed features that were not implemented.
+
+Keep all evidence synthetic and sanitized.
