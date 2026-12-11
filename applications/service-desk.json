@@ -6,7 +6,9 @@
   "lifecycle": "active",
   "createdFrom": "registration",
   "environments": {
-    "dev": {},
+    "dev": {
+      "adoptObjectId": "393faec5-110b-44ff-98a5-f11880ca9d09"
+    },
     "test": {},
     "prod": {}
   }
