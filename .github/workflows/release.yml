@@ -1,6 +1,6 @@
 name: Release
 
-# Every merge to main goes to Dev. Test and Prod join once they are set up.
+# Every merge to main goes to Dev, then Test, then Prod. Prod's deploy waits for an approval.
 on:
   push:
     branches: [main]
@@ -20,5 +20,35 @@ jobs:
     # One release at a time per tenant, from plan to verify. Others wait their turn.
     concurrency:
       group: entra-dev
+      cancel-in-progress: false
+      queue: max
+
+  # Starts only after the tenant before it was planned, deployed, and verified.
+  test:
+    needs: dev
+    if: needs.dev.outputs.verified == 'true'
+    uses: ./.github/workflows/deploy-environment.yml
+    with:
+      environment: test
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: entra-test
+      cancel-in-progress: false
+      queue: max
+
+  # Starts only after the tenant before it was planned, deployed, and verified.
+  prod:
+    needs: test
+    if: needs.test.outputs.verified == 'true'
+    uses: ./.github/workflows/deploy-environment.yml
+    with:
+      environment: prod
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: entra-prod
       cancel-in-progress: false
       queue: max

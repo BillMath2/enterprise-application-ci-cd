@@ -14,13 +14,13 @@ Use this guide to review everything that was done, or to rebuild it without the 
 | 4 | [What already existed in Prod](#4-what-already-existed-in-prod) | ✅ |
 | 5 | [The repository and its checks](#5-the-repository-and-its-checks) | ✅ |
 | 6 | [GitHub repository settings](#6-github-repository-settings) | ✅ |
-| 7 | [Private storage](#7-private-storage) | ✅ Dev |
-| 8 | [Pipeline identities](#8-pipeline-identities) | ✅ Dev |
-| 9 | [GitHub environments](#9-github-environments) | ✅ Dev |
-| 10 | [The sign-in test](#10-the-sign-in-test) | ✅ Dev |
-| 11 | [The release pipeline](#11-the-release-pipeline) | ✅ Dev |
+| 7 | [Private storage](#7-private-storage) | ✅ |
+| 8 | [Pipeline identities](#8-pipeline-identities) | ✅ |
+| 9 | [GitHub environments](#9-github-environments) | ✅ |
+| 10 | [The sign-in test](#10-the-sign-in-test) | ✅ |
+| 11 | [The release pipeline](#11-the-release-pipeline) | ✅ Dev, ⬜ Test and Prod |
 | 12 | [Drills](#12-drills) | ✅ Dev |
-| 13 | [Test and Prod](#13-test-and-prod) | ⬜ |
+| 13 | [Test and Prod](#13-test-and-prod) | ✅ |
 | 14 | [Problems found, and how they were fixed](#14-problems-found-and-how-they-were-fixed) | Ongoing |
 | 15 | [How to remove it all](#15-how-to-remove-it-all) | Reference |
 
@@ -289,7 +289,7 @@ pytest                    # every rule catches its mistake
 
 ## 9. GitHub environments
 
-**What exists:** `dev-read` and `dev`. Both accept only the `main` branch, and neither needs approval.
+**What exists:** `dev-read` and `dev`. Both accept only the `main` branch, neither needs approval, and administrators cannot bypass their rules. Test and Prod have the same pair (section 13), except that `prod` needs approval.
 
 **Why:** an identity trusts one environment, so limiting the environment limits who can use the identity.
 
@@ -306,6 +306,8 @@ pytest                    # every rule catches its mistake
    | `AZURE_TENANT_ID` | The Dev tenant ID | The Dev tenant ID |
    | `AZURE_CLIENT_ID` | Client ID of `idac-read` | Client ID of `idac-deploy` |
    | `STATE_STORAGE_ACCOUNT` | `stidacdevbae113fe` | `stidacdevbae113fe` |
+
+4. Under **Deployment protection rules**, clear **Allow administrators to bypass configured protection rules**. For `prod` only, also select **Required reviewers** and add yourself. Leave **Prevent self-review** off, because you are the only reviewer. Then select **Save protection rules**.
 
 These are variables, not secrets. There are no secrets to store.
 
@@ -326,7 +328,7 @@ These are variables, not secrets. There are no secrets to store.
 
 ## 11. The release pipeline
 
-**What exists:** every merge to `main` starts the **Release** workflow for Dev. The first release created `service-desk` on December 11, 2026, and a second release found nothing to change.
+**What exists:** every merge to `main` starts the **Release** workflow. It runs in Dev, then Test, then Prod, and each tenant starts only after the one before it verified. In Prod, the deploy step waits for your approval. In Dev, the first release created `service-desk` on December 11, 2026, and a second release found nothing to change.
 
 | Step | Signs in as | Does |
 | --- | --- | --- |
@@ -416,7 +418,21 @@ None of them should appear. The only IDs should be the tenant and client IDs alr
 
 ## 13. Test and Prod
 
-⬜ **Not started.** Sections 7 to 10 will be repeated for each, with two differences in Prod: the `prod` environment needs an approval, and administrators cannot bypass it.
+✅ **Set up on December 11, 2026.** Sections 7 to 10 were repeated for each tenant, with `test` or `prod` in place of `dev`. The commands, names and checks are otherwise the same. The storage accounts are listed under [Values used below](#values-used-below).
+
+| Tenant | Setup | Sign-in test |
+| --- | --- | --- |
+| Test | `entra-iac bootstrap test storage`, then `identities`, then `github`, each previewed and then run with `--apply` | 7 of 7 passed, in run 48872090953 |
+| Prod | The same, with `prod` | 7 of 7 passed, in run 48874883894 |
+
+The setup only adds things. Prod's existing users and applications (section 4) were not touched.
+
+**The one difference in Prod:** the `prod` environment needs your approval before the deploy step can start, and administrators cannot bypass it. See section 9, step 4.
+
+**Check:**
+
+- **Settings** > **Environments** lists six environments. Each accepts only `main`, and only `prod` has a required reviewer.
+- The client IDs in `environments/test.json` and `environments/prod.json` match `idac-read` and `idac-deploy` in each tenant.
 
 ## 14. Problems found, and how they were fixed
 
@@ -426,6 +442,7 @@ None of them should appear. The only IDs should be the tenant and client IDs alr
 | The sign-in test failed one check | It tried to delete an application that does not exist, so the answer said nothing about permission | It now tries to write to a real application without changing it |
 | A removal rule missed some applications | Terraform addresses with a name in brackets were read wrongly | Fixed before release. A test found it |
 | The first release stopped at the plan step | Terraform creates a missing state file even when it only plans, and `idac-read` may not write | The administrator's setup creates the first file. See section 7, step 6 |
+| `prod` needed approval, but an administrator could skip it | GitHub lets administrators bypass an environment's rules unless that is turned off, and the setup did not turn it off | The setup now turns it off for every environment, and checks that GitHub kept the setting. Found before Prod was in the release |
 | A drill's duplicate gave an unhelpful message | Terraform found the duplicate first and stopped, before the pipeline's own check, so the log said only that the plan failed | The pipeline now recognizes Terraform's error and points to the runbook. The duplicate was blocked either way |
 
 ## 15. How to remove it all
