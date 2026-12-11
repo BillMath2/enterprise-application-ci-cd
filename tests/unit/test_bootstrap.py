@@ -191,3 +191,14 @@ def test_github_environment_open_to_other_branches_is_refused():
     manifest = {"clientIds": {"read": "r", "deploy": "d"}}
     with pytest.raises(BootstrapError, match="more than the main branch"):
         bootstrap.github(FakeShell(answer), DEV, manifest, "o/r", apply=True)
+
+
+def test_github_environment_that_administrators_can_bypass_is_refused():
+    def answer(tool, args):
+        if args[-1].endswith("deployment-branch-policies"):
+            return {"branch_policies": [{"name": "main"}]}
+        return {"owner": {"id": 7}, "can_admins_bypass": True}
+
+    manifest = {"clientIds": {"read": "r", "deploy": "d"}}
+    with pytest.raises(BootstrapError, match="can still bypass"):
+        bootstrap.github(FakeShell(answer), DEV, manifest, "o/r", apply=True)
