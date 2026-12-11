@@ -31,6 +31,7 @@ We do not trust pull requests, forks, or anything a pull request changes, until 
 | An application is deleted by accident | Removals must be declared, and applications can only be retired | Built for files; plan check still to come |
 | The permission-granting identity is misused | Its own approval, `main` only, and alerts for unapproved grants. None of this contains it once compromised: it is equivalent to a Global Administrator | Phases 3 and 8 |
 | An administrator is locked out | Emergency accounts with tested passkeys that do not depend on the custom domain | Done December 11, 2026 |
+| A stolen password is used to sign in | Security defaults make MFA compulsory in all three tenants until Phase 6 replaces them | On; checked December 11, 2026 |
 | The domain is stolen or redirected | MFA, transfer lock, and automatic renewal | Done December 11, 2026 |
 | The GitHub account is taken over | Two-factor authentication | Done; this account controls every tenant |
 | Something private is published | Sanitized output, private state, and no secrets in files | Partly built |

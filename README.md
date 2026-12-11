@@ -4,6 +4,10 @@ Manage Microsoft Entra ID from files in this repository: applications, permissio
 
 This is a lab. All three tenants hold synthetic data only.
 
+![Architecture: a pull request runs offline checks, then one pipeline deploys to the Dev, Test, and Prod tenants in turn](media/Architecture.png)
+
+The diagram shows the finished design. The status below shows what exists today.
+
 ## Status
 
 **Phase 0 of 10 is in progress.**
