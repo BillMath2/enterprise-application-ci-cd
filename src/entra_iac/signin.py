@@ -32,11 +32,11 @@ def call(method: str, url: str, token: str = "", data: bytes | None = None, **he
         return error.code, error.read()
 
 
-def settings_problem(manifest: dict, env: Mapping[str, str]) -> str | None:
+def settings_problem(manifest: dict, env: Mapping[str, str], identity: str) -> str | None:
     """The GitHub environment and the manifest must agree before anything signs in."""
     if env.get("AZURE_TENANT_ID") != manifest["tenantId"]:
         return "the GitHub environment has a different tenant ID from the manifest"
-    recorded = manifest.get("clientIds", {}).get("read")
+    recorded = manifest.get("clientIds", {}).get(identity)
     if not recorded or env.get("AZURE_CLIENT_ID") != recorded:
         return "the GitHub environment has a different client ID from the manifest"
     return None
@@ -103,7 +103,7 @@ def checks(graph: str, storage: str, env: Mapping[str, str]) -> list[tuple[str, 
 
 
 def run(manifest: dict, env: Mapping[str, str] = os.environ) -> int:
-    if problem := settings_problem(manifest, env):
+    if problem := settings_problem(manifest, env, "read"):
         print(f"FAIL  {problem}")
         return 1
     try:

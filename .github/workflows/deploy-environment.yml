@@ -1,0 +1,93 @@
+name: Deploy one environment
+
+# Called by release.yml, once for each tenant. "verified" is empty unless every check passed.
+on:
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: true
+    outputs:
+      verified:
+        description: '"true" only if this environment was planned, deployed, and verified'
+        value: ${{ jobs.verify.outputs.verified }}
+
+permissions: {}
+
+env:
+  PYTHONPATH: src
+  TARGET: ${{ inputs.environment }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: ${{ inputs.environment }}-read
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      deploy_changes: ${{ steps.plan.outputs.deploy_changes }}
+      deploy_digest: ${{ steps.plan.outputs.deploy_digest }}
+      planned_at: ${{ steps.plan.outputs.planned_at }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - id: plan
+        run: python -m entra_iac pipeline plan "$TARGET"
+        env:
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          STATE_STORAGE_ACCOUNT: ${{ vars.STATE_STORAGE_ACCOUNT }}
+
+  deploy:
+    needs: plan
+    if: needs.plan.outputs.deploy_changes == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # Needed to compare this commit with earlier releases.
+      - uses: ./.github/actions/setup
+      - run: python -m entra_iac pipeline deploy "$TARGET"
+        env:
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          STATE_STORAGE_ACCOUNT: ${{ vars.STATE_STORAGE_ACCOUNT }}
+          DEPLOY_DIGEST: ${{ needs.plan.outputs.deploy_digest }}
+          PLANNED_AT: ${{ needs.plan.outputs.planned_at }}
+
+  # Always runs, because GitHub counts a skipped job as a success.
+  verify:
+    needs: [plan, deploy]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: ${{ inputs.environment }}-read
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      verified: ${{ steps.verify.outputs.verified }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - id: verify
+        run: python -m entra_iac pipeline verify "$TARGET"
+        env:
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          STATE_STORAGE_ACCOUNT: ${{ vars.STATE_STORAGE_ACCOUNT }}
+          PLAN_RESULT: ${{ needs.plan.result }}
+          DEPLOY_RESULT: ${{ needs.deploy.result }}
+          DEPLOY_CHANGES: ${{ needs.plan.outputs.deploy_changes }}

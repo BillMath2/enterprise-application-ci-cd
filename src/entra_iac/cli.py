@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from entra_iac import bootstrap, guardrails, repository, signin, tenants
+from entra_iac import bootstrap, guardrails, pipeline, repository, signin, tenants
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -20,10 +20,13 @@ def main(argv: list[str] | None = None) -> int:
     setup.add_argument("--apply", action="store_true", help="make the changes")
     test = commands.add_parser("signin-test", help="used by GitHub to test its own sign-in")
     test.add_argument("environment", choices=repository.ENVIRONMENTS)
+    flow = commands.add_parser("pipeline", help="used by GitHub to plan, deploy, and verify")
+    flow.add_argument("step", choices=tuple(pipeline.STEPS))
+    flow.add_argument("environment", choices=repository.ENVIRONMENTS)
     args = parser.parse_args(argv)
 
     repo, problems = repository.load(args.root)
-    if args.command == "validate":
+    if args.command in ("validate", "pipeline"):
         problems += guardrails.check(repo)
     else:
         # Never set up a tenant before confirming it is the right one.
@@ -35,6 +38,8 @@ def main(argv: list[str] | None = None) -> int:
     if problems:
         print(f"\n{len(problems)} problem(s) found.")
         return 1
+    if args.command == "pipeline":
+        return pipeline.run(args.root, repo, args.step, args.environment)
     if args.command == "signin-test":
         return signin.run(repo.environments[args.environment])
     if args.command == "bootstrap":

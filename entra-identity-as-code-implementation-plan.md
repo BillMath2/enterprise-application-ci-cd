@@ -665,7 +665,7 @@ The documentation does not settle these. Test each one, record the result as a d
 
 | Question | Phase | Fallback |
 | --- | --- | --- |
-| What is the exact OIDC subject for an environment in the new format? | 0 | GitHub's API now reports the prefix it uses for this repository. The sign-in test confirms the whole value |
+| What is the exact OIDC subject for an environment in the new format? | 0 | **Answered:** GitHub's API reports the prefix for this repository, and the sign-in test confirmed the whole value |
 | Can `idac-read` plan with read-only access to state and locking turned off? | 0 | Copy the state to a scratch location before planning |
 | Does the app management policy work with template applications and SAML certificates? | 1, 4 | Exempt those applications |
 | Does `idac-deploy` own both halves of an application it creates from a template, or can it make itself the owner? | 2 | Add read-only `Directory.Read.All`, which Graph lists for adding a service principal owner; otherwise an administrator creates the pair |
@@ -682,8 +682,8 @@ The documentation does not settle these. Test each one, record the result as a d
 
 1. Record what already exists in Prod, and put it on the protected list. **Done December 11, 2026.** Access packages could not be read; check them before Phase 7.
 2. Secure the emergency, domain, DNS, and GitHub accounts. **Done December 11, 2026.**
-3. Add the repository layout, schemas, protections, and offline CI.
-4. Bootstrap Dev, and get one read-only job signing in from GitHub.
+3. Add the repository layout, schemas, protections, and offline CI. **Done December 11, 2026.**
+4. Bootstrap Dev, and get one read-only job signing in from GitHub. **Done December 11, 2026.**
 5. Deploy the first version of `service-desk` to Dev with the guardrails, plan comparison, and interruption tests.
 6. Run the same bootstrap for Test and Prod, then extend the pipeline through both.
 7. Hand everything to Codex for review, fix what it finds, and get its sign-off. This completes Phase 0.

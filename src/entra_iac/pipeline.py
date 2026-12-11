@@ -1,0 +1,285 @@
+"""Plan, deploy, and verify one environment. GitHub runs this; logs are public.
+
+Detailed output goes to private evidence. Only sanitized lines are printed.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import urllib.parse
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from entra_iac import plan_rules, signin
+from entra_iac.bootstrap import Shell
+from entra_iac.repository import Repository
+
+PLAN_LIFETIME = timedelta(hours=24)
+COMMIT = re.compile(r"^[0-9a-f]{40}$")
+GRAPH = "https://graph.microsoft.com"
+STORAGE = "https://storage.azure.com"
+
+
+class PipelineError(Exception):
+    """A reason to stop. The text is printed, so it must be safe to publish."""
+
+
+class Evidence:
+    """The write-once container. Every name is new, so nothing is ever replaced."""
+
+    def __init__(self, account: str, token: str) -> None:
+        self.base = f"https://{account}.blob.core.windows.net/evidence"
+        self.token = token
+
+    def add(self, name: str, content: dict | str) -> None:
+        text = content if isinstance(content, str) else json.dumps(content, indent=2)
+        status, _ = signin.call(
+            "PUT",
+            f"{self.base}/{urllib.parse.quote(name)}",
+            self.token,
+            text.encode(),
+            x_ms_version="2021-12-02",
+            x_ms_blob_type="BlockBlob",
+        )
+        if status != 201:
+            raise PipelineError(f"could not save evidence (HTTP {status})")
+
+    def names(self, prefix: str) -> list[str]:
+        found, marker = [], ""
+        while True:
+            query = {"restype": "container", "comp": "list", "prefix": prefix, "marker": marker}
+            url = f"{self.base}?{urllib.parse.urlencode(query)}"
+            status, body = signin.call("GET", url, self.token, x_ms_version="2021-12-02")
+            if status != 200:
+                raise PipelineError(f"could not read evidence (HTTP {status})")
+            text = body.decode("utf-8-sig")
+            found += re.findall(r"<Name>([^<]+)</Name>", text)
+            match = re.search(r"<NextMarker>([^<]+)</NextMarker>", text)
+            if not match:
+                return found
+            marker = match.group(1)
+
+
+@dataclass
+class Job:
+    root: Path
+    repo: Repository
+    environment: str
+    identity: str
+    env: Mapping[str, str]
+    shell: Shell = field(default_factory=Shell)
+    now: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+    def __post_init__(self) -> None:
+        self.manifest = self.repo.environments[self.environment]
+        if problem := signin.settings_problem(self.manifest, self.env, self.identity):
+            raise PipelineError(problem)
+        if "deployObjectId" not in self.manifest:
+            raise PipelineError(f"{self.environment} has not been set up yet")
+        self.commit = self.env["GITHUB_SHA"]
+        self.run = f"{self.env['GITHUB_RUN_ID']}-{self.env['GITHUB_RUN_ATTEMPT']}"
+        self.stack = self.root / "terraform" / "stacks" / "deploy"
+
+    def token(self, resource: str) -> str:
+        return signin.exchange(signin.github_token(self.env), self.env, resource)
+
+    @property
+    def evidence(self) -> Evidence:
+        # A new token each time, because a long step can outlive an old one.
+        return Evidence(self.env["STATE_STORAGE_ACCOUNT"], self.token(STORAGE))
+
+    def applications(self) -> list[dict]:
+        token, found = self.token(GRAPH), []
+        url = f"{GRAPH}/v1.0/applications?$select=id,appId,displayName,notes&$top=100"
+        while url:
+            status, body = signin.call("GET", url, token)
+            if status != 200:
+                raise PipelineError(f"could not list applications (HTTP {status})")
+            page = json.loads(body)
+            found += page["value"]
+            url = page.get("@odata.nextLink")
+        return found
+
+    def terraform(self, *args: str) -> str:
+        env = {
+            "ARM_USE_OIDC": "true",
+            "ARM_CLIENT_ID": self.env["AZURE_CLIENT_ID"],
+            "ARM_TENANT_ID": self.env["AZURE_TENANT_ID"],
+            "TF_IN_AUTOMATION": "true",
+            "TF_INPUT": "false",
+            "TF_LOG": "",
+            "TF_VAR_environment": self.environment,
+            "TF_VAR_tenant_id": self.manifest["tenantId"],
+            "TF_VAR_deploy_object_id": self.manifest["deployObjectId"],
+            "TF_VAR_manifests": str((self.root / "applications").resolve()),
+        }
+        result = self.shell.run("terraform", *args, env=env, cwd=self.stack)
+        if result.code != 0:
+            name = f"errors/{self.run}/{self.identity}-{args[0]}.txt"
+            self.evidence.add(name, f"{result.err}\n{result.out}")
+            raise PipelineError(f"terraform {args[0]} failed. Details are in evidence: {name}")
+        return result.out
+
+    def make_plan(self) -> list[dict]:
+        account = self.env["STATE_STORAGE_ACCOUNT"]
+        self.terraform("init", "-no-color", f"-backend-config=storage_account_name={account}")
+        # idac-read may not write to state, and a lock is a write.
+        lock = ["-lock=false"] if self.identity == "read" else ["-lock-timeout=60s"]
+        self.terraform("plan", "-no-color", "-out=current.tfplan", *lock)
+        return plan_rules.changes(json.loads(self.terraform("show", "-json", "current.tfplan")))
+
+    def refuse_unsafe(self, found: list[dict]) -> None:
+        problems = plan_rules.check(
+            found,
+            self.environment,
+            "deploy",
+            self.repo.policies,
+            self.applications() if found else [],
+            self.manifest["deployObjectId"],
+            self.now.date(),
+        )
+        if problems:
+            raise PipelineError("refused: " + "; ".join(problems))
+
+    def refuse_stale(self, evidence: Evidence) -> None:
+        """Every commit that ever started changing this tenant must lead to this one."""
+        for commit in sorted({n.split("/")[1] for n in evidence.names("deployments/")}):
+            if not COMMIT.match(commit):
+                raise PipelineError("a deployment record has an unexpected name")
+            check = self.shell.run(
+                "git", "merge-base", "--is-ancestor", commit, self.commit, cwd=self.root
+            )
+            if check.code != 0:
+                raise PipelineError(f"a newer or unrelated release already started: {commit[:7]}")
+
+
+def write_output(env: Mapping[str, str], values: dict[str, str]) -> None:
+    with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as file:
+        file.writelines(f"{key}={value}\n" for key, value in values.items())
+
+
+def report(env: Mapping[str, str], title: str, lines: list[str]) -> None:
+    for line in lines:
+        print(f"  {line}")
+    if path := env.get("GITHUB_STEP_SUMMARY"):
+        with open(path, "a", encoding="utf-8") as file:
+            file.write(f"### {title}\n\n" + "".join(f"- `{line}`\n" for line in lines) + "\n")
+
+
+def plan(job: Job) -> None:
+    found = job.make_plan()
+    job.refuse_unsafe(found)
+    result = {
+        "commit": job.commit,
+        "environment": job.environment,
+        "plannedAt": job.now.isoformat(),
+        "digest": plan_rules.digest(found),
+        "changes": found,
+    }
+    job.evidence.add(f"plans/{job.run}/deploy.json", result)
+    lines = [plan_rules.summary(c) for c in found] or ["no changes"]
+    report(job.env, f"Plan for {job.environment}", lines)
+    write_output(
+        job.env,
+        {
+            "deploy_changes": "true" if found else "false",
+            "deploy_digest": result["digest"],
+            "planned_at": result["plannedAt"],
+        },
+    )
+
+
+def deploy(job: Job) -> None:
+    planned_at = datetime.fromisoformat(job.env["PLANNED_AT"])
+    if not timedelta(0) <= job.now - planned_at <= PLAN_LIFETIME:
+        raise PipelineError("the plan is more than 24 hours old. Run the plan again")
+    job.refuse_stale(job.evidence)
+    found = job.make_plan()
+    if plan_rules.digest(found) != job.env["DEPLOY_DIGEST"]:
+        raise PipelineError("the tenant or the plan changed after it was made. Run the plan again")
+    job.refuse_unsafe(found)
+    record = f"deployments/{job.commit}/{job.run}"
+    job.evidence.add(f"{record}/started.json", {"at": job.now.isoformat(), "changes": len(found)})
+    job.terraform("apply", "-no-color", "current.tfplan")
+    job.evidence.add(f"{record}/finished.json", {"digest": job.env["DEPLOY_DIGEST"]})
+    report(job.env, f"Deployed to {job.environment}", [plan_rules.summary(c) for c in found])
+
+
+def jobs_problem(env: Mapping[str, str]) -> str | None:
+    """A job may be skipped only when the plan says it had nothing to do."""
+    if env["PLAN_RESULT"] != "success":
+        return f"the plan job ended as: {env['PLAN_RESULT']}"
+    result, wanted = env["DEPLOY_RESULT"], env["DEPLOY_CHANGES"] == "true"
+    if result == "success" or (result == "skipped" and not wanted):
+        return None
+    return f"the deploy job ended as: {result}"
+
+
+def application_problems(app: dict, owners: list[str], trusts: int, deploy_id: str) -> list[str]:
+    problems = []
+    if app["signInAudience"] != "AzureADMyOrg":
+        problems.append("accepts accounts from other tenants")
+    if app["passwordCredentials"] or app["keyCredentials"]:
+        problems.append("has a secret or certificate")
+    if owners != [deploy_id]:
+        problems.append("has an owner other than the pipeline")
+    if trusts:
+        problems.append("trusts an outside identity")
+    return problems
+
+
+def verify(job: Job) -> None:
+    if problem := jobs_problem(job.env):
+        raise PipelineError(problem)
+    if left := job.make_plan():
+        raise PipelineError("changes remain: " + "; ".join(plan_rules.summary(c) for c in left))
+    expected = {
+        key
+        for key, app in job.repo.applications.items()
+        if app["lifecycle"] == "active" and app["createdFrom"] == "registration"
+    }
+    found = job.applications()
+    token, lines, problems = job.token(GRAPH), [], []
+
+    def read(path: str) -> dict:
+        status, body = signin.call("GET", f"{GRAPH}/v1.0/applications/{path}", token)
+        if status != 200:
+            raise PipelineError(f"could not read an application (HTTP {status})")
+        return json.loads(body)
+
+    for key in sorted(expected):
+        matches = [a for a in found if a.get("notes") == plan_rules.KEY_PREFIX + key]
+        if len(matches) != 1:
+            problems.append(f"{key}: expected one application, found {len(matches)}")
+            continue
+        item = matches[0]["id"]
+        wrong = application_problems(
+            read(f"{item}?$select=signInAudience,passwordCredentials,keyCredentials"),
+            [o["id"] for o in read(f"{item}/owners?$select=id")["value"]],
+            len(read(f"{item}/federatedIdentityCredentials")["value"]),
+            job.manifest["deployObjectId"],
+        )
+        problems += [f"{key}: {reason}" for reason in wrong]
+        if not wrong:
+            lines.append(f"{key}: exists once, with no secrets and only the pipeline as owner")
+    if problems:
+        raise PipelineError("; ".join(problems))
+    report(job.env, f"Verified {job.environment}", ["no changes remain", *lines])
+    write_output(job.env, {"verified": "true"})
+
+
+STEPS = {"plan": (plan, "read"), "deploy": (deploy, "deploy"), "verify": (verify, "read")}
+
+
+def run(root: Path, repo: Repository, step: str, environment: str, env=os.environ) -> int:
+    action, identity = STEPS[step]
+    try:
+        action(Job(root, repo, environment, identity, env))
+    except (PipelineError, RuntimeError, OSError) as error:
+        print(f"STOPPED  {error}")
+        return 1
+    return 0
