@@ -10,17 +10,18 @@ The diagram shows the finished design. The status below shows what exists today.
 
 ## Status
 
-**Phase 0 of 10 is in progress.**
+**Phase 0 of 10 is built, and under review.**
 
 | Built | Planned |
 | --- | --- |
-| Manifests for the three tenants and the first application | Promotion to Test, then Prod after approval |
-| Schemas and safety checks, with tests | Failure drills that try to break each control |
-| Pull request checks that never sign in to a tenant | The same setup for Test and Prod |
-| Dev setup: private storage and two identities with no passwords | Everything in phases 1 to 10 |
-| A release pipeline for Dev: plan, deploy, verify | |
+| Manifests for the three tenants and the first application | Everything in phases 1 to 10 |
+| Schemas and safety checks, with tests | |
+| Pull request checks that never sign in to a tenant | |
+| Private storage and two identities with no passwords, in each tenant | |
+| A release pipeline: plan, deploy, verify, through Dev, Test and Prod | |
+| Drills that try to break each control | |
 
-Every merge to `main` is released to Dev. Nothing reaches Test or Prod yet.
+Every merge to `main` starts promotion through Dev, Test and Prod. Each tenant must verify before the next starts. A Prod deployment that changes resources requires the owner's approval; a no-change release skips deployment.
 
 ## What the checks refuse
 

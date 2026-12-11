@@ -126,10 +126,16 @@ def test_a_read_tries_again_when_the_service_is_briefly_down(monkeypatch):
     assert waits == [2.0]
 
 
-def test_waiting_is_limited(monkeypatch):
-    methods, waits = answers(monkeypatch, *[(429, "600")] * signin.TRIES)
+def test_a_longer_wait_than_allowed_stops_instead_of_trying_too_soon(monkeypatch):
+    methods, waits = answers(monkeypatch, (429, "120"))
     assert signin.call("GET", "https://graph.example")[0] == 429
-    assert waits == [signin.LONGEST_WAIT] * (signin.TRIES - 1)
+    assert (methods, waits) == (["GET"], [])
+
+
+def test_tries_are_limited(monkeypatch):
+    methods, waits = answers(monkeypatch, *[(503, None)] * signin.TRIES)
+    assert signin.call("GET", "https://graph.example")[0] == 503
+    assert waits == [2.0, 4.0, 8.0]
 
 
 def test_a_write_is_not_repeated_after_a_timeout(monkeypatch):

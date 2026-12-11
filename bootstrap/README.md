@@ -19,7 +19,7 @@ Run them in this order. Each one is a preview until you add `--apply`.
 
 | Command | Creates |
 | --- | --- |
-| `entra-iac bootstrap dev storage` | A private storage account for Terraform state and evidence. It has no access keys, keeps old versions, and locks evidence for 90 days. |
+| `entra-iac bootstrap dev storage` | A private storage account for Terraform state and evidence. It has no access keys, keeps old versions, and keeps evidence unchangeable for 90 days. That policy is unlocked, so an administrator can remove it at teardown. |
 | `entra-iac bootstrap dev identities` | `idac-read` and `idac-deploy`, with no passwords. Each trusts one GitHub environment in this repository. It also creates the first, empty deployment state, because `idac-read` is not allowed to. |
 | `entra-iac bootstrap dev github` | The `dev-read` and `dev` environments on GitHub, limited to the `main` branch. Prod also needs an approval. |
 
