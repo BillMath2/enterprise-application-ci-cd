@@ -1,0 +1,13 @@
+{
+  "key": "service-desk",
+  "purpose": "Sample service desk web app",
+  "businessOwner": "it-operations",
+  "technicalOwner": "identity-team",
+  "lifecycle": "active",
+  "createdFrom": "registration",
+  "environments": {
+    "dev": {},
+    "test": {},
+    "prod": {}
+  }
+}

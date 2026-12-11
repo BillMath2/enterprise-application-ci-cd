@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Terraform deletes and replacements approved in advance",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "removals"
+  ],
+  "properties": {
+    "removals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "environment",
+          "stack",
+          "address",
+          "objectId",
+          "action",
+          "reason",
+          "expires"
+        ],
+        "properties": {
+          "environment": {
+            "enum": [
+              "dev",
+              "test",
+              "prod"
+            ]
+          },
+          "stack": {
+            "enum": [
+              "deploy",
+              "policy"
+            ]
+          },
+          "address": {
+            "type": "string",
+            "minLength": 3
+          },
+          "objectId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "action": {
+            "enum": [
+              "delete",
+              "replace"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 10
+          },
+          "expires": {
+            "type": "string",
+            "format": "date"
+          }
+        }
+      }
+    }
+  }
+}

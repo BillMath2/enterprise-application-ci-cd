@@ -1,0 +1,14 @@
+{
+  "permissions": [
+    { "value": "AppRoleAssignment.ReadWrite.All", "type": "any", "tier": "blocked" },
+    { "value": "Application.ReadWrite.All", "type": "any", "tier": "blocked" },
+    { "value": "Directory.ReadWrite.All", "type": "any", "tier": "blocked" },
+    { "value": "RoleManagement.ReadWrite.Directory", "type": "any", "tier": "blocked" },
+    { "value": "Group.ReadWrite.All", "type": "any", "tier": "sensitive" },
+    { "value": "Mail.Read", "type": "any", "tier": "sensitive" },
+    { "value": "User.Read.All", "type": "any", "tier": "sensitive" },
+    { "value": "User.Read", "type": "delegated", "tier": "standard" },
+    { "value": "openid", "type": "delegated", "tier": "standard" },
+    { "value": "profile", "type": "delegated", "tier": "standard" }
+  ]
+}

@@ -1,0 +1,168 @@
+"""Rules that a schema cannot express. Each one returns the problems it finds."""
+
+from __future__ import annotations
+
+import re
+from urllib.parse import urlsplit
+
+from entra_iac.repository import ENVIRONMENTS, Problem, Repository
+
+# The ["key"] or [0] part of a Terraform address.
+INDEX = re.compile(r'\["(?:[^"\\]|\\.)*"\]|\[\d+\]')
+
+# Removing one of these deletes a whole application or its service principal.
+APPLICATION_RESOURCES = (
+    "azuread_application",
+    "azuread_service_principal",
+)
+# These share the prefix but are only one part of an application, such as an old certificate.
+CHILD_RESOURCES = (
+    "azuread_application_app_role",
+    "azuread_application_certificate",
+    "azuread_application_federated_identity_credential",
+    "azuread_application_flexible_federated_identity_credential",
+    "azuread_application_identifier_uri",
+    "azuread_application_optional_claims",
+    "azuread_application_owner",
+    "azuread_application_permission_scope",
+    "azuread_application_pre_authorized",
+    "azuread_application_redirect_uris",
+    "azuread_service_principal_certificate",
+    "azuread_service_principal_claims_mapping_policy_assignment",
+    "azuread_service_principal_token_signing_certificate",
+)
+
+
+def check_environments(repo: Repository) -> list[Problem]:
+    problems = []
+    for name in ENVIRONMENTS:
+        if name not in repo.environments:
+            problems.append(Problem(f"environments/{name}.json", "is missing or invalid"))
+    for name, env in repo.environments.items():
+        path = f"environments/{name}.json"
+        if env["environment"] != name:
+            problems.append(Problem(path, f'says it is "{env["environment"]}"'))
+        if name == "prod" and "initialDomain" in env:
+            problems.append(Problem(path, "must not publish Prod's .onmicrosoft.com name"))
+    for field in ("tenantId", "customDomain"):
+        seen: dict[str, str] = {}
+        for name, env in repo.environments.items():
+            if env[field] in seen:
+                problems.append(
+                    Problem(
+                        f"environments/{name}.json", f"has the same {field} as {seen[env[field]]}"
+                    )
+                )
+            seen.setdefault(env[field], name)
+    return problems
+
+
+def redirect_uri_problem(uri: str, environment: str) -> str | None:
+    if "*" in uri:
+        return "must not contain a wildcard"
+    try:
+        parts = urlsplit(uri)
+        host = parts.hostname
+    except ValueError:
+        return "is not a valid address"
+    if not host or "<" in uri:
+        return "is not a complete address"
+    if parts.username or parts.password:
+        return "must not contain a username or password"
+    if parts.fragment:
+        return "must not contain a # fragment"
+    if parts.scheme == "https":
+        return None
+    if parts.scheme == "http" and host == "localhost" and environment == "dev":
+        return None
+    return "must use https (http is allowed only for localhost in dev)"
+
+
+def check_applications(repo: Repository) -> list[Problem]:
+    problems = []
+    for name, app in repo.applications.items():
+        path = f"applications/{name}.json"
+        if app["key"] != name:
+            problems.append(Problem(path, f'key "{app["key"]}" must match the file name'))
+        seen: dict[str, str] = {}
+        for environment, settings in app["environments"].items():
+            for uri in settings.get("redirectUris", []):
+                if reason := redirect_uri_problem(uri, environment):
+                    problems.append(Problem(path, f"{environment} redirect {uri} {reason}"))
+                if uri in seen:
+                    problems.append(
+                        Problem(path, f"{environment} reuses a redirect from {seen[uri]}: {uri}")
+                    )
+                seen.setdefault(uri, environment)
+    return problems
+
+
+def check_permissions(repo: Repository) -> list[Problem]:
+    """Anything blocked, or not on the list at all, is refused."""
+    allowlist = repo.policies.get("permission-allowlist")
+    if allowlist is None:
+        return []  # The unreadable file is already reported.
+    path = "policies/permission-allowlist.json"
+    problems = []
+    tiers: dict[tuple[str, str], str] = {}
+    for entry in allowlist["permissions"]:
+        kinds = ("application", "delegated") if entry["type"] == "any" else (entry["type"],)
+        for kind in kinds:
+            # Graph treats permission names as case-insensitive, so compare them that way.
+            key = (entry["value"].lower(), kind)
+            if key in tiers:
+                problems.append(Problem(path, f"{entry['value']} ({kind}) is listed twice"))
+            tiers[key] = entry["tier"]
+    for name, app in repo.applications.items():
+        for request in app.get("graphPermissions", []):
+            tier = tiers.get((request["value"].lower(), request["type"]))
+            if tier in (None, "blocked"):
+                reason = "is blocked" if tier else "is not on the allowlist"
+                problems.append(
+                    Problem(
+                        f"applications/{name}.json",
+                        f"permission {request['value']} ({request['type']}) {reason}",
+                    )
+                )
+    return problems
+
+
+def check_removals(repo: Repository) -> list[Problem]:
+    """Expiry is not checked here. It is checked when the removal is applied."""
+    removals = repo.policies.get("approved-removals")
+    protected = repo.policies.get("protected-objects")
+    if removals is None or protected is None:
+        return []
+    path = "policies/approved-removals.json"
+    problems = []
+    for entry in removals["removals"]:
+        types = INDEX.sub("", entry["address"]).split(".")
+        if any(t.startswith(APPLICATION_RESOURCES) and t not in CHILD_RESOURCES for t in types):
+            problems.append(
+                Problem(path, f"{entry['address']}: retire applications through their lifecycle")
+            )
+        ids = {item["id"] for item in protected["environments"][entry["environment"]]}
+        if entry["objectId"] in ids:
+            problems.append(Problem(path, f"{entry['address']}: the object is protected"))
+    return problems
+
+
+def check_protected(repo: Repository) -> list[Problem]:
+    protected = repo.policies.get("protected-objects")
+    if protected is None:
+        return []
+    problems = []
+    for environment, items in protected["environments"].items():
+        ids = [item["id"] for item in items]
+        for duplicate in sorted({i for i in ids if ids.count(i) > 1}):
+            problems.append(
+                Problem("policies/protected-objects.json", f"{environment} lists {duplicate} twice")
+            )
+    return problems
+
+
+ALL = (check_environments, check_applications, check_permissions, check_removals, check_protected)
+
+
+def check(repo: Repository) -> list[Problem]:
+    return [problem for rule in ALL for problem in rule(repo)]

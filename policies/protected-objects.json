@@ -1,0 +1,19 @@
+{
+  "neverManagedTypes": ["user", "directoryRole"],
+  "environments": {
+    "dev": [],
+    "test": [],
+    "prod": [
+      { "type": "application", "id": "5d4e5f43-4f14-475b-8550-326b724b5967" },
+      { "type": "application", "id": "77d692b4-8923-471d-8915-040e930ceffb" },
+      { "type": "application", "id": "e7f386c0-13ca-4f63-8f22-136bcef0f782" },
+      { "type": "servicePrincipal", "id": "07df3457-2110-4dfd-ace8-4cce6122495e" },
+      { "type": "servicePrincipal", "id": "b1134f84-c246-4650-be90-fb2856755e42" },
+      { "type": "servicePrincipal", "id": "b2bfed57-cdc2-4956-863c-a24666e6d4ba" },
+      { "type": "servicePrincipal", "id": "b8f4a316-20d9-48c5-9cdb-eaafc54052e1" },
+      { "type": "servicePrincipal", "id": "ba7eb92a-5b31-4619-810a-0f78b81eca64" },
+      { "type": "group", "id": "1ee31b26-2abb-404b-840d-e3f2e3d3138b" },
+      { "type": "group", "id": "f5aa1f5f-4587-455e-9f68-4184045a38be" }
+    ]
+  }
+}

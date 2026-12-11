@@ -1,0 +1,43 @@
+# Threat model
+
+What could go wrong, what stops it, and what is still open. Update this file when a control is built or changed.
+
+## What we are protecting
+
+1. Control of the three tenants, Prod most of all
+2. The pipeline identities, especially the one that grants permissions
+3. The record of what was approved and deployed
+
+The data in the tenants is synthetic, so losing it is an inconvenience. Losing control of a tenant is not.
+
+## Who we trust
+
+- **The engineer,** who writes and approves every change. There is no second person yet.
+- **GitHub and Microsoft** to run their platforms correctly.
+- **The on-premises Active Directory** that syncs into Prod, but only for ordinary accounts. Whoever controls it controls those accounts.
+
+We do not trust pull requests, forks, or anything a pull request changes, until it is merged.
+
+## Threats
+
+| Threat | Control | State |
+| --- | --- | --- |
+| A pull request runs code that reaches a tenant | The pull request workflow has no credentials, no OIDC permission, and no secrets, and a test enforces it | Built |
+| A skipped check lets a bad change merge | One required check that always runs and fails unless every other job passed | Built; GitHub must still be set to require it |
+| A compromised action or package | Actions pinned to a commit, packages pinned to a hash | Built |
+| A manifest points at the wrong tenant | Microsoft is asked which tenant holds each domain | Built |
+| An application asks for too much access | Blocked and unclassified permissions are refused | Built for files; the job that grants them must check again |
+| Something in Prod that we did not create is changed | Protected list, and the pipeline may change only what it owns | List built; enforcement comes with the first deployment |
+| An application is deleted by accident | Removals must be declared, and applications can only be retired | Built for files; plan check still to come |
+| The permission-granting identity is misused | Its own approval, `main` only, and alerts for unapproved grants. None of this contains it once compromised: it is equivalent to a Global Administrator | Phases 3 and 8 |
+| An administrator is locked out | Emergency accounts with tested passkeys that do not depend on the custom domain | Done December 11, 2026 |
+| A stolen password is used to sign in | Security defaults make MFA compulsory in all three tenants until Phase 6 replaces them | On; checked December 11, 2026 |
+| The domain is stolen or redirected | MFA, transfer lock, and automatic renewal | Done December 11, 2026 |
+| The GitHub account is taken over | Two-factor authentication | Done; this account controls every tenant |
+| Something private is published | Sanitized output, private state, and no secrets in files | Partly built |
+
+## Accepted risks
+
+- **One person approves their own changes.** The approval step is a pause to think, not an independent review.
+- **This repository is public,** because GitHub offers approval gates only on public repositories for free accounts. Tenant IDs, domains, and the list of permissions can be read by anyone.
+- **Dev and Test have one emergency account each,** where Microsoft recommends two.
