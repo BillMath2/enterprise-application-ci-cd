@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from email.utils import formatdate
 
 AUDIENCE = "api://AzureADTokenExchange"
+GRAPH = "https://graph.microsoft.com"
 
 
 def call(method: str, url: str, token: str = "", data: bytes | None = None, **headers) -> tuple:

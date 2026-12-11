@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from entra_iac import bootstrap, guardrails, pipeline, repository, signin, tenants
+from entra_iac import bootstrap, drills, guardrails, pipeline, repository, signin, tenants
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -23,6 +23,8 @@ def main(argv: list[str] | None = None) -> int:
     flow = commands.add_parser("pipeline", help="used by GitHub to plan, deploy, and verify")
     flow.add_argument("step", choices=tuple(pipeline.STEPS))
     flow.add_argument("environment", choices=repository.ENVIRONMENTS)
+    drill = commands.add_parser("drill", help="used by GitHub to try to break the pipeline in Dev")
+    drill.add_argument("name", choices=drills.NAMES)
     args = parser.parse_args(argv)
 
     repo, problems = repository.load(args.root)
@@ -38,6 +40,8 @@ def main(argv: list[str] | None = None) -> int:
     if problems:
         print(f"\n{len(problems)} problem(s) found.")
         return 1
+    if args.command == "drill":
+        return drills.run(args.root, args.name)
     if args.command == "pipeline":
         return pipeline.run(args.root, repo, args.step, args.environment)
     if args.command == "signin-test":
