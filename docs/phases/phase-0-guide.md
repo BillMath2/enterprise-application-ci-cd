@@ -18,10 +18,11 @@ Use this guide to review everything that was done, or to rebuild it without the 
 | 8 | [Pipeline identities](#8-pipeline-identities) | ✅ Dev |
 | 9 | [GitHub environments](#9-github-environments) | ✅ Dev |
 | 10 | [The sign-in test](#10-the-sign-in-test) | ✅ Dev |
-| 11 | [The release pipeline](#11-the-release-pipeline) | ⬜ The first release has not succeeded yet |
-| 12 | [Test and Prod](#12-test-and-prod) | ⬜ |
-| 13 | [Problems found, and how they were fixed](#13-problems-found-and-how-they-were-fixed) | Ongoing |
-| 14 | [How to remove it all](#14-how-to-remove-it-all) | Reference |
+| 11 | [The release pipeline](#11-the-release-pipeline) | ✅ Dev |
+| 12 | [Drills](#12-drills) | ⬜ Written, not yet run |
+| 13 | [Test and Prod](#13-test-and-prod) | ⬜ |
+| 14 | [Problems found, and how they were fixed](#14-problems-found-and-how-they-were-fixed) | Ongoing |
+| 15 | [How to remove it all](#15-how-to-remove-it-all) | Reference |
 
 ## Values used below
 
@@ -325,19 +326,19 @@ These are variables, not secrets. There are no secrets to store.
 
 ## 11. The release pipeline
 
-⬜ **Not finished.** The pipeline is merged, but its first release stopped at the plan step. See [section 13](#13-problems-found-and-how-they-were-fixed).
-
-**What exists:** every merge to `main` starts the **Release** workflow for Dev.
+**What exists:** every merge to `main` starts the **Release** workflow for Dev. The first release created `service-desk` on December 11, 2026, and a second release found nothing to change.
 
 | Step | Signs in as | Does |
 | --- | --- | --- |
 | Plan | `idac-read` | Works out the changes, checks them against the rules, and saves the plan to `evidence` |
-| Deploy | `idac-deploy` | Plans again, stops if anything differs, then applies that exact plan |
-| Verify | `idac-read` | Confirms nothing is left to change, and inspects the real application |
+| Deploy | `idac-deploy` | Skipped when there is nothing to do. Otherwise it plans again, stops if anything differs, records its start, and applies that exact plan |
+| Verify | `idac-read` | Always runs. Nothing may be left to change, and the real application must have no secrets and no unexpected owner |
 
-**By hand,** this is what the first release does:
+Only one release runs in a tenant at a time. Others wait in a queue.
 
-1. In the Entra admin center for Dev, register an application called `service-desk` for this directory only.
+**By hand,** this is what the first release did:
+
+1. In the Entra admin center for Dev, register an application called `service-desk` for this directory only, with no redirect.
 2. Under **Branding & properties**, set the internal note to `idac:service-desk`.
 3. Make the `idac-deploy` service principal the only owner. The portal accepts only people as owners, so this step needs the command line:
 
@@ -349,13 +350,40 @@ These are variables, not secrets. There are no secrets to store.
 
 An application made by hand is not in Terraform's records, so the next release stops instead of making a second one. The [runbook](../runbooks/interrupted-release.md) explains how to hand it over to the pipeline.
 
-**Check:** `service-desk` exists once, has no secrets or certificates, and `idac-deploy` is its only owner.
+**Check:** in the Entra admin center, `service-desk` exists once, has no secrets, certificates, or API permissions, and `idac-deploy` is its only owner. In the `evidence` container, the release left a plan under `plans/` and a start and finish record under `deployments/`.
 
-## 12. Test and Prod
+## 12. Drills
+
+⬜ **Written, not yet run.** Each drill tries to break a control in Dev and passes only if the attempt is refused. None of them deploys anything.
+
+**On GitHub,** open **Actions** > **Drills** > **Run workflow**. It shares the release queue, so it never runs during a release.
+
+| Drill | Signs in as | Passes if |
+| --- | --- | --- |
+| Remove `service-desk`'s file, then plan | `idac-read` | The plan is refused, because applications can only be retired |
+| Sign in to Prod | `idac-read` | Entra refuses |
+| Use `idac-deploy` from the `dev-read` environment | `idac-read` | Entra refuses |
+| Deploy with a plan that changed | `idac-deploy` | Refused before applying |
+| Deploy with a plan 25 hours old | `idac-deploy` | Refused before applying |
+| Deploy an older commit | `idac-deploy` | Refused, because a newer release already ran |
+| Leave an application behind as an interrupted run would, then plan | Both | The plan refuses to create a duplicate, then accepts taking it over. The stand-in is deleted afterwards |
+
+**From your computer**
+
+| Drill | How | Passes if |
+| --- | --- | --- |
+| Run a job from another branch | Push a branch and start the **Drills** workflow on it | GitHub refuses the environments |
+| Start three releases at once | Run the **Release** workflow three times quickly | All three finish, one at a time, and none is cancelled |
+| Lose the state file | Delete `deploy.tfstate` in the `state-deploy` container, undelete it, then run a release | The release finds nothing to change |
+| Look for leaks | Read a release's public log | It shows resource names and actions, never values or IDs |
+
+**Check:** each drill's log ends with a line such as `7 of 7 drills passed`.
+
+## 13. Test and Prod
 
 ⬜ **Not started.** Sections 7 to 10 will be repeated for each, with two differences in Prod: the `prod` environment needs an approval, and administrators cannot bypass it.
 
-## 13. Problems found, and how they were fixed
+## 14. Problems found, and how they were fixed
 
 | Problem | Cause | Fix |
 | --- | --- | --- |
@@ -364,7 +392,7 @@ An application made by hand is not in Terraform's records, so the next release s
 | A removal rule missed some applications | Terraform addresses with a name in brackets were read wrongly | Fixed before release. A test found it |
 | The first release stopped at the plan step | Terraform creates a missing state file even when it only plans, and `idac-read` may not write | The administrator's setup creates the first file. See section 7, step 6 |
 
-## 14. How to remove it all
+## 15. How to remove it all
 
 Do this only to start again. For one environment:
 
