@@ -186,7 +186,7 @@ pytest                    # every rule catches its mistake
 | --- | --- | --- |
 | `state-bootstrap` | Terraform's record of the pipeline identities | The administrator |
 | `state-deploy` | Terraform's record of deployed applications | `idac-deploy`, and the administrator for repairs |
-| `evidence` | Plans, deployment records, and error details | Anyone in the pipeline can add. Nobody can change or delete a record for 90 days |
+| `evidence` | Plans, deployment records, and error details | Pipeline identities can add records, but cannot change or delete them for 90 days. The policy is left unlocked, so an administrator can remove it to tear everything down |
 
 **Why:** these records cannot go in a public repository.
 
@@ -217,7 +217,7 @@ pytest                    # every rule catches its mistake
    az storage account blob-service-properties update --account-name $acct --resource-group $rg --enable-versioning true --enable-delete-retention true --delete-retention-days 30 --enable-container-delete-retention true --container-delete-retention-days 30
    ```
 
-4. Create the containers, and lock the evidence for 90 days:
+4. Create the containers, and keep the evidence unchangeable for 90 days. Do not lock the policy: a locked policy can never be removed, even at teardown.
 
    ```powershell
    'state-bootstrap','state-deploy','evidence' | ForEach-Object {
@@ -239,10 +239,13 @@ pytest                    # every rule catches its mistake
 
    ```powershell
    az role assignment create --assignee-object-id $me --assignee-principal-type User --role "Storage Blob Data Contributor" --scope "$base/state-deploy"
-   cd terraform/stacks/deploy
+   Push-Location <repository folder>\terraform\stacks\deploy
    $env:ARM_USE_CLI = 'true'
-   terraform init "-backend-config=storage_account_name=$acct" "-backend-config=tenant_id=bae113fe-c5a7-4575-8bc6-83b53fc19e4d"
+   terraform init -reconfigure "-backend-config=storage_account_name=$acct" "-backend-config=tenant_id=bae113fe-c5a7-4575-8bc6-83b53fc19e4d"
+   Pop-Location
    ```
+
+   `-reconfigure` points Terraform at this tenant's storage even if it last worked with another tenant. Never let Terraform copy (migrate) state from one tenant to another.
 
    A new role can take a few minutes to work. If it says the request is not authorized, wait and try again.
 
@@ -286,6 +289,14 @@ pytest                    # every rule catches its mistake
 6. Put the client IDs, and the **object ID of the `idac-deploy` enterprise application**, into `environments/dev.json`. The object ID on the app registration page is a different number.
 
 **Check:** each app registration must show no owners, no client secrets, no certificates, one federated credential, and one permission marked as granted.
+
+**Do not mix the two ways.** Identities made by hand are not in the setup tool's records in `state-bootstrap`, so running `entra-iac bootstrap dev identities` afterwards would try to make them again, and stop. To go back to the setup tool:
+
+1. Delete the two hand-made app registrations.
+2. Run `entra-iac bootstrap dev identities --apply`. It makes new identities and writes their IDs into `environments/dev.json`.
+3. Run `entra-iac bootstrap dev github --apply`, so the environments use the new client IDs.
+4. If applications already exist, make the new `idac-deploy` their owner, as in section 11.
+5. Merge `environments/dev.json` through a pull request.
 
 ## 9. GitHub environments
 
@@ -346,21 +357,32 @@ Only one release runs in a tenant at a time. Others wait in a queue.
 
 **To approve a Prod release:** first open the run's **prod / plan** job. Its last lines list every change. Then select **Review deployments** at the top of the run, tick **prod**, add a comment if you like, and select **Approve and deploy**. The deploy stops if its own plan differs from the one you read.
 
-**By hand,** this is what the first release did in each tenant:
+**By hand,** this is what the first release did in each tenant. Use the command line: registering in the portal also creates an enterprise application, which the pipeline never does.
 
-1. In the Entra admin center, register an application called `service-desk` for this directory only, with no redirect.
-2. Under **Branding & properties**, set the internal note to `idac:service-desk`.
-3. Make the `idac-deploy` service principal the only owner. The portal accepts only people as owners, so this step needs the command line:
+1. Register the application, for this directory only:
 
    ```powershell
-   $app = az ad app list --filter "displayName eq 'service-desk'" --query "[0].id" -o tsv
-   az ad app owner add --id $app --owner-object-id <object ID of idac-deploy>
-   az ad app owner remove --id $app --owner-object-id <your own object ID>
+   $app = az ad app create --display-name service-desk --sign-in-audience AzureADMyOrg --query id -o tsv
+   ```
+
+2. Set its internal note to `idac:service-desk`:
+
+   ```powershell
+   '{"notes":"idac:service-desk"}' | Set-Content -Encoding ascii note.json
+   az rest --method PATCH --uri "https://graph.microsoft.com/v1.0/applications/$app" --headers "Content-Type=application/json" --body '@note.json'
+   ```
+
+3. Make the `idac-deploy` enterprise application the only owner. If you are listed as an owner, remove yourself:
+
+   ```powershell
+   az ad app owner add --id $app --owner-object-id <object ID of the idac-deploy enterprise application>
+   az ad app owner list --id $app --query "[].displayName" -o tsv
+   az ad app owner remove --id $app --owner-object-id (az ad signed-in-user show --query id -o tsv)
    ```
 
 An application made by hand is not in Terraform's records, so the next release stops instead of making a second one. The [runbook](../runbooks/interrupted-release.md) explains how to hand it over to the pipeline.
 
-**Check:** in each tenant's Entra admin center, `service-desk` exists once, has no secrets, certificates, or API permissions, and `idac-deploy` is its only owner. In each tenant's `evidence` container, the release left a plan under `plans/` and a start and finish record under `deployments/`.
+**Check:** in each tenant's Entra admin center, `service-desk` exists once, has no secrets, certificates, or API permissions, and `idac-deploy` is its only owner. Under **Enterprise applications**, there is no `service-desk`. In each tenant's `evidence` container, the release left a plan under `plans/` and a start and finish record under `deployments/`.
 
 ## 12. Drills
 
@@ -428,7 +450,7 @@ None of them should appear. The only IDs should be the tenant and client IDs alr
 
 ## 13. Test and Prod
 
-✅ **Set up on December 11, 2026.** Sections 7 to 10 were repeated for each tenant, with `test` or `prod` in place of `dev`. The commands, names and checks are otherwise the same. The storage accounts are listed under [Values used below](#values-used-below).
+✅ **Set up on December 11, 2026.** Sections 7 to 10 were repeated for each tenant, with `test` or `prod` in place of `dev`, and that tenant's ID and storage account from [Values used below](#values-used-below). The commands, names and checks are otherwise the same.
 
 | Tenant | Setup | Sign-in test |
 | --- | --- | --- |
@@ -459,10 +481,12 @@ The setup only adds things. Prod's existing users and applications (section 4) w
 
 Do this only to start again. For one environment:
 
-1. In the repository's **Settings** > **Environments**, delete `dev` and `dev-read`. GitHub can no longer sign in.
-2. In the Entra admin center, delete the `idac-read`, `idac-deploy`, and `service-desk` app registrations. They can be restored for 30 days.
-3. In the Azure portal, open the `evidence` container > **Access policy**, and delete the retention policy. Azure will not delete the storage account while it holds locked records.
-4. Delete the resource group `rg-idac-dev`.
-5. Remove `deployObjectId` and `clientIds` from `environments/dev.json` through a pull request.
+1. Make sure no release or drill is running. Then, in **Actions**, open the **Release** and **Drills** workflows, and choose **...** > **Disable workflow** on each.
+2. In the Entra admin center, delete the `idac-read` and `idac-deploy` app registrations. This removes their trust in GitHub, so nothing can sign in as them. Deleting a GitHub environment is not enough: a workflow that names a missing environment creates it again, without its protection, and Entra would still trust it.
+3. Delete the `service-desk` app registration. All three can be restored for 30 days.
+4. In the repository's **Settings** > **Environments**, delete `dev` and `dev-read`.
+5. In the Azure portal, open the `evidence` container > **Access policy**, and delete the retention policy, so nothing stops the records being deleted.
+6. Delete the resource group `rg-idac-dev`.
+7. Remove `deployObjectId` and `clientIds` from `environments/dev.json` through a pull request. Turn the workflows back on before setting up again.
 
 The tenant, its domain, and its accounts are not affected.

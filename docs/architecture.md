@@ -39,7 +39,7 @@ flowchart LR
     subgraph SA["Storage account"]
       SB[("state-bootstrap")]
       SD[("state-deploy")]
-      EV[("evidence<br/>locked for 90 days")]
+      EV[("evidence<br/>unchangeable for 90 days")]
     end
   end
   RJ -->|"GitHub token"| R
@@ -82,10 +82,10 @@ Everything the pipeline and its administrators hold. The same set exists in each
 | --- | --- | --- | --- | --- |
 | `idac-read` | Graph `Application.Read.All` | The tenant's applications | Plans and verification | Read only |
 | `idac-read` | Storage Blob Data Reader | `state-deploy` | Reads deployment state | Read only. Plans run without a lock |
-| `idac-read` | Storage Blob Data Contributor | `evidence` | Adds plans and records | The 90-day lock stops it changing or deleting anything already there |
+| `idac-read` | Storage Blob Data Contributor | `evidence` | Adds plans and records | A 90-day retention policy stops it changing or deleting records. The policy is unlocked, so an administrator can remove it at teardown |
 | `idac-deploy` | Graph `Application.ReadWrite.OwnedBy` | Applications it owns, and new ones it creates | Creates and updates managed applications | Cannot touch applications it does not own. Not a directory role |
 | `idac-deploy` | Storage Blob Data Contributor | `state-deploy` | Writes deployment state | Versions are kept, and deletes can be recovered for 30 days |
-| `idac-deploy` | Storage Blob Data Contributor | `evidence` | Adds start and finish records | The same 90-day lock |
+| `idac-deploy` | Storage Blob Data Contributor | `evidence` | Adds start and finish records | The same 90-day retention policy |
 | Everyday administrator | Global Administrator | The tenant | Setup and repairs. Never used by the pipeline | Passkey and MFA |
 | Everyday administrator | Owner | The tenant's subscription | Creates the storage and grants the roles above | |
 | Everyday administrator | Storage Blob Data Contributor | `state-bootstrap`, `state-deploy` | Runs the setup, creates the first state, restores state | |

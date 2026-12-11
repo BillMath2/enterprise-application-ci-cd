@@ -18,7 +18,8 @@ from email.utils import formatdate
 AUDIENCE = "api://AzureADTokenExchange"
 GRAPH = "https://graph.microsoft.com"
 
-# When Microsoft asks a caller to slow down, wait as long as it says, within these limits.
+# When Microsoft asks a caller to slow down, wait exactly as long as it says. If it asks for
+# longer than LONGEST_WAIT, stop instead of trying again too soon.
 TRIES = 4
 LONGEST_WAIT = 30  # seconds
 sleep = time.sleep  # Replaced in tests.
@@ -43,19 +44,24 @@ def call(method: str, url: str, token: str = "", data: bytes | None = None, **he
                 return response.status, response.read()
         except urllib.error.HTTPError as error:
             again = error.code == 429 or (method == "GET" and error.code in (503, 504))
-            if not again or attempt == TRIES:
+            wait = wait_seconds(error.headers.get("Retry-After"), attempt) if again else None
+            if wait is None or attempt == TRIES:
                 return error.code, error.read()
-            sleep(wait_seconds(error.headers.get("Retry-After"), attempt))
+            sleep(wait)
             attempt += 1
 
 
-def wait_seconds(retry_after: str | None, attempt: int) -> float:
-    """Microsoft's Retry-After in seconds, or else a doubling wait. Never more than LONGEST_WAIT."""
+def wait_seconds(retry_after: str | None, attempt: int) -> float | None:
+    """How long to wait before trying again, or None to stop.
+
+    Microsoft's Retry-After, in seconds, is followed exactly, unless it is longer than
+    LONGEST_WAIT. Without one, the wait doubles each time, up to LONGEST_WAIT.
+    """
     try:
         wanted = float(retry_after or "")
     except ValueError:
-        wanted = 2.0**attempt
-    return min(max(wanted, 1.0), LONGEST_WAIT)
+        return min(2.0**attempt, LONGEST_WAIT)
+    return max(wanted, 1.0) if wanted <= LONGEST_WAIT else None
 
 
 def settings_problem(manifest: dict, env: Mapping[str, str], identity: str) -> str | None:
