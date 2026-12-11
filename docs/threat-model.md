@@ -25,6 +25,8 @@ We do not trust pull requests, forks, or anything a pull request changes, until 
 | A pull request runs code that reaches a tenant | The pull request workflow has no credentials, no OIDC permission, and no secrets, and a test enforces it | Built |
 | A skipped check lets a bad change merge | One required check that always runs and fails unless every other job passed | Built; GitHub must still be set to require it |
 | A compromised action or package | Actions pinned to a commit, packages pinned to a hash | Built |
+| A deleted and re-created repository impersonates this one | Identities trust GitHub's permanent owner and repository IDs, not names | Built |
+| Someone adds a credential to a pipeline identity | These identities have no owners, so only an administrator can | Built; Phase 8 will report it |
 | A manifest points at the wrong tenant | Microsoft is asked which tenant holds each domain | Built |
 | An application asks for too much access | Blocked and unclassified permissions are refused | Built for files; the job that grants them must check again |
 | Something in Prod that we did not create is changed | Protected list, and the pipeline may change only what it owns | List built; enforcement comes with the first deployment |

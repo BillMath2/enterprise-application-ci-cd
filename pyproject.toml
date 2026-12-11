@@ -32,4 +32,6 @@ select = ["B", "E", "F", "I", "S", "UP"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]
-"src/entra_iac/tenants.py" = ["S310"] # The address is a fixed https URL.
+"src/entra_iac/bootstrap.py" = ["S603"] # Fixed commands, never a shell.
+"src/entra_iac/signin.py" = ["S310"] # Fixed https addresses.
+"src/entra_iac/tenants.py" = ["S310"]

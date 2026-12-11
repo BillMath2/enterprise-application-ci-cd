@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from entra_iac import guardrails, repository, tenants
+from entra_iac import bootstrap, guardrails, repository, signin, tenants
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -14,12 +14,19 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("validate", help="check every manifest, without a network connection")
     commands.add_parser("check-tenants", help="check that each domain matches its tenant ID")
+    setup = commands.add_parser("bootstrap", help="set up one tenant (administrator only)")
+    setup.add_argument("environment", choices=repository.ENVIRONMENTS)
+    setup.add_argument("step", choices=("storage", "identities", "github"))
+    setup.add_argument("--apply", action="store_true", help="make the changes")
+    test = commands.add_parser("signin-test", help="used by GitHub to test its own sign-in")
+    test.add_argument("environment", choices=repository.ENVIRONMENTS)
     args = parser.parse_args(argv)
 
     repo, problems = repository.load(args.root)
     if args.command == "validate":
         problems += guardrails.check(repo)
     else:
+        # Never set up a tenant before confirming it is the right one.
         problems += guardrails.check_environments(repo)
         problems += tenants.check_tenants(repo)
 
@@ -28,5 +35,10 @@ def main(argv: list[str] | None = None) -> int:
     if problems:
         print(f"\n{len(problems)} problem(s) found.")
         return 1
+    if args.command == "signin-test":
+        return signin.run(repo.environments[args.environment])
+    if args.command == "bootstrap":
+        manifest = repo.environments[args.environment]
+        return bootstrap.run(args.root, manifest, args.environment, args.step, args.apply)
     print(f"OK    {len(repo.environments)} environments, {len(repo.applications)} application(s)")
     return 0

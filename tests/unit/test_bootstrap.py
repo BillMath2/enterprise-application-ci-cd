@@ -1,0 +1,164 @@
+import json
+
+import pytest
+
+from entra_iac import bootstrap
+from entra_iac.bootstrap import BootstrapError, Result, Shell, Target
+
+TENANT = "bae113fe-c5a7-4575-8bc6-83b53fc19e4d"
+SUB = "11111111-1111-1111-1111-111111111111"
+DEV = Target("dev", TENANT, SUB)
+
+
+class FakeShell(Shell):
+    """Answers from a function and records every command."""
+
+    def __init__(self, answer):
+        super().__init__()
+        self.answer = answer
+        self.calls = []
+
+    def run(self, tool, *args, env=None, cwd=None):
+        self.calls.append((tool, *args))
+        value = self.answer(tool, args)
+        if isinstance(value, Result):
+            return value
+        return Result(0, json.dumps(value), "")
+
+    def changes(self):
+        words = {"create", "update", "register", "set", "PUT", "POST", "apply"}
+        return [c for c in self.calls if words & set(c)]
+
+
+def account(tenant=TENANT, sub=SUB, state="Enabled"):
+    return {"tenantId": tenant, "id": sub, "state": state}
+
+
+def signed_in(accounts, current=TENANT):
+    return FakeShell(lambda tool, args: accounts if args[1] == "list" else account(current))
+
+
+def test_finds_the_subscription_of_the_right_tenant():
+    shell = signed_in([account("other", "x"), account(sub=TENANT), account()])
+    assert bootstrap.find_target(shell, "dev", {"tenantId": TENANT}) == DEV
+
+
+@pytest.mark.parametrize(
+    "accounts",
+    [[], [account("other")], [account(sub=TENANT)], [account(state="Disabled")], [account()] * 2],
+)
+def test_stops_unless_exactly_one_subscription_matches(accounts):
+    with pytest.raises(BootstrapError, match="expected one active subscription"):
+        bootstrap.find_target(signed_in(accounts), "dev", {"tenantId": TENANT})
+
+
+def test_stops_if_the_cli_stays_in_another_tenant():
+    with pytest.raises(BootstrapError, match="did not switch"):
+        bootstrap.find_target(signed_in([account()], "other"), "dev", {"tenantId": TENANT})
+
+
+def nothing_exists(tool, args):
+    if args[:2] == ("ad", "signed-in-user"):
+        return {"id": "admin"}
+    if args[:2] == ("provider", "show"):
+        return {"registrationState": "NotRegistered"}
+    if args[:2] == ("group", "exists"):
+        return False
+    return Result(3, "", "not found")
+
+
+def test_preview_changes_nothing():
+    shell = FakeShell(nothing_exists)
+    assert bootstrap.storage(shell, DEV, apply=False) == 10
+    assert shell.changes() == []
+
+
+def test_an_azure_error_is_not_mistaken_for_missing():
+    def denied(tool, args):
+        return Result(1, "", "denied") if args[:2] == ("storage", "account") else True
+
+    with pytest.raises(BootstrapError, match="denied"):
+        FakeShell(denied).az_or_none("storage", "account", "show")
+
+
+def test_unsafe_existing_account_stops_the_run():
+    settings = {**bootstrap.ACCOUNT_SETTINGS, "allowSharedKeyAccess": True}
+    steps = bootstrap.storage_steps(FakeShell(lambda tool, args: settings), DEV, "admin")
+    with pytest.raises(BootstrapError, match="allowSharedKeyAccess"):
+        steps[2].done()
+
+
+def test_created_but_unconfirmed_is_an_error():
+    def never_ready(tool, args):
+        return {} if {"create", "update", "register"} & set(args) else nothing_exists(tool, args)
+
+    with pytest.raises(BootstrapError, match="not confirmed"):
+        bootstrap.storage(FakeShell(never_ready), DEV, apply=True)
+
+
+@pytest.mark.parametrize("actions", [["delete"], ["delete", "create"], ["create", "delete"]])
+def test_a_plan_that_removes_anything_is_refused(actions):
+    plan = {"resource_changes": [{"address": "a.b", "change": {"actions": actions}}]}
+    with pytest.raises(BootstrapError, match=r"a\.b"):
+        bootstrap.refuse_deletions(plan)
+
+
+def identity_shell(changes):
+    def answer(tool, args):
+        if tool == "gh":
+            prefix = "repo:o@1/r@2"
+            return {
+                "use_default": True,
+                "use_immutable_subject": True,
+                "sub_claim_prefix": prefix,
+            }
+        if args[0] == "show":
+            return {"resource_changes": changes}
+        if args[0] == "output":
+            return {"client_ids": {"value": {"read": "r"}}, "deploy_object_id": {"value": "d"}}
+        return True
+
+    return FakeShell(answer)
+
+
+CREATE = [{"address": "a.b", "mode": "managed", "change": {"actions": ["create"]}}]
+
+
+def test_identities_need_the_environment_typed(root):
+    shell = identity_shell(CREATE)
+    with pytest.raises(BootstrapError, match="not confirmed"):
+        bootstrap.identities(shell, DEV, root, "o/r", apply=True, ask=lambda text: "yes")
+    assert shell.changes() == []
+
+
+def test_identities_apply_the_saved_plan(root):
+    shell = identity_shell(CREATE)
+    ids = bootstrap.identities(shell, DEV, root, "o/r", apply=True, ask=lambda text: "dev")
+    assert ids == {"client_ids": {"read": "r"}, "deploy_object_id": "d"}
+    assert [c[-1] for c in shell.calls if c[:2] == ("terraform", "apply")] == ["tfplan"]
+
+
+def test_a_changeable_github_name_is_not_trusted():
+    shell = FakeShell(lambda tool, args: {"use_default": True, "use_immutable_subject": False})
+    with pytest.raises(BootstrapError, match="permanent IDs"):
+        bootstrap.subject_prefix(shell, "o/r")
+
+
+def test_only_prod_needs_approval():
+    ids = {"read": "r", "deploy": "d"}
+    for name, approvals in (("dev", [False, False]), ("test", [False, False]), ("prod", [0, 1])):
+        found = bootstrap.github_environments(Target(name, TENANT, SUB), ids, 7)
+        assert list(found) == [f"{name}-read", name]
+        assert [bool(e["reviewers"]) for e in found.values()] == [bool(a) for a in approvals]
+        assert found[name]["variables"]["AZURE_CLIENT_ID"] == "d"
+
+
+def test_github_environment_open_to_other_branches_is_refused():
+    def answer(tool, args):
+        if args[-1].endswith("deployment-branch-policies"):
+            return {"branch_policies": [{"name": "main"}, {"name": "*"}]}
+        return {"owner": {"id": 7}}
+
+    manifest = {"clientIds": {"read": "r", "deploy": "d"}}
+    with pytest.raises(BootstrapError, match="more than the main branch"):
+        bootstrap.github(FakeShell(answer), DEV, manifest, "o/r", apply=True)
