@@ -18,7 +18,7 @@ Use this guide to review everything that was done, or to rebuild it without the 
 | 8 | [Pipeline identities](#8-pipeline-identities) | ✅ |
 | 9 | [GitHub environments](#9-github-environments) | ✅ |
 | 10 | [The sign-in test](#10-the-sign-in-test) | ✅ |
-| 11 | [The release pipeline](#11-the-release-pipeline) | ✅ Dev, ⬜ Test and Prod |
+| 11 | [The release pipeline](#11-the-release-pipeline) | ✅ |
 | 12 | [Drills](#12-drills) | ✅ Dev |
 | 13 | [Test and Prod](#13-test-and-prod) | ✅ |
 | 14 | [Problems found, and how they were fixed](#14-problems-found-and-how-they-were-fixed) | Ongoing |
@@ -328,7 +328,13 @@ These are variables, not secrets. There are no secrets to store.
 
 ## 11. The release pipeline
 
-**What exists:** every merge to `main` starts the **Release** workflow. It runs in Dev, then Test, then Prod, and each tenant starts only after the one before it verified. In Prod, the deploy step waits for your approval. In Dev, the first release created `service-desk` on December 11, 2026, and a second release found nothing to change.
+**What exists:** every merge to `main` starts the **Release** workflow. It runs in Dev, then Test, then Prod, and each tenant starts only after the one before it verified. In Prod, the deploy step waits for your approval.
+
+| Release, December 11, 2026 | Dev | Test | Prod |
+| --- | --- | --- | --- |
+| Run 48847145404, before Test and Prod joined | Created `service-desk` | | |
+| Run 48876564312 | No changes | Created `service-desk` | Created `service-desk` after your approval |
+| Run 48885146846 | No changes | No changes | No changes, so there was nothing to approve |
 
 | Step | Signs in as | Does |
 | --- | --- | --- |
@@ -338,9 +344,11 @@ These are variables, not secrets. There are no secrets to store.
 
 Only one release runs in a tenant at a time. Others wait in a queue.
 
-**By hand,** this is what the first release did:
+**To approve a Prod release:** first open the run's **prod / plan** job. Its last lines list every change. Then select **Review deployments** at the top of the run, tick **prod**, add a comment if you like, and select **Approve and deploy**. The deploy stops if its own plan differs from the one you read.
 
-1. In the Entra admin center for Dev, register an application called `service-desk` for this directory only, with no redirect.
+**By hand,** this is what the first release did in each tenant:
+
+1. In the Entra admin center, register an application called `service-desk` for this directory only, with no redirect.
 2. Under **Branding & properties**, set the internal note to `idac:service-desk`.
 3. Make the `idac-deploy` service principal the only owner. The portal accepts only people as owners, so this step needs the command line:
 
@@ -352,7 +360,7 @@ Only one release runs in a tenant at a time. Others wait in a queue.
 
 An application made by hand is not in Terraform's records, so the next release stops instead of making a second one. The [runbook](../runbooks/interrupted-release.md) explains how to hand it over to the pipeline.
 
-**Check:** in the Entra admin center, `service-desk` exists once, has no secrets, certificates, or API permissions, and `idac-deploy` is its only owner. In the `evidence` container, the release left a plan under `plans/` and a start and finish record under `deployments/`.
+**Check:** in each tenant's Entra admin center, `service-desk` exists once, has no secrets, certificates, or API permissions, and `idac-deploy` is its only owner. In each tenant's `evidence` container, the release left a plan under `plans/` and a start and finish record under `deployments/`.
 
 ## 12. Drills
 
