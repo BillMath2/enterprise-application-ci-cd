@@ -152,6 +152,14 @@ def test_deploy_refuses_before_changing_anything(make, options, reason):
     assert list(saved.saved) == before
 
 
+def test_terraform_finding_a_duplicate_points_to_the_runbook(make):
+    job, saved = make("read")
+    job.shell.run = lambda *args, **kwargs: Result(1, "", "found and `prevent_duplicate_names`")
+    with pytest.raises(PipelineError, match="already exists. See docs/runbooks"):
+        pipeline.plan(job)
+    assert "errors/1-1/read-init.txt" in saved.saved
+
+
 def test_failed_apply_keeps_details_private(make):
     job, saved = make(apply_code=1)
     with pytest.raises(PipelineError) as error:
