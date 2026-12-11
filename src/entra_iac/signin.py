@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -17,20 +18,44 @@ from email.utils import formatdate
 AUDIENCE = "api://AzureADTokenExchange"
 GRAPH = "https://graph.microsoft.com"
 
+# When Microsoft asks a caller to slow down, wait as long as it says, within these limits.
+TRIES = 4
+LONGEST_WAIT = 30  # seconds
+sleep = time.sleep  # Replaced in tests.
+
 
 def call(method: str, url: str, token: str = "", data: bytes | None = None, **headers) -> tuple:
-    """Return the HTTP status and the decoded body."""
+    """Return the HTTP status and the decoded body.
+
+    Tries again when asked to slow down (429). Reads also try again when the service is briefly
+    unavailable. Writes do not, because a write that timed out may still have happened.
+    """
     if token:
         headers["Authorization"] = f"Bearer {token}"
     if "x_ms_version" in headers:
         headers["x_ms_date"] = formatdate(usegmt=True)  # Storage needs the time.
     headers = {k.replace("_", "-"): v for k, v in headers.items()}
     request = urllib.request.Request(url, data=data, method=method, headers=headers)
+    attempt = 1
+    while True:
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return response.status, response.read()
+        except urllib.error.HTTPError as error:
+            again = error.code == 429 or (method == "GET" and error.code in (503, 504))
+            if not again or attempt == TRIES:
+                return error.code, error.read()
+            sleep(wait_seconds(error.headers.get("Retry-After"), attempt))
+            attempt += 1
+
+
+def wait_seconds(retry_after: str | None, attempt: int) -> float:
+    """Microsoft's Retry-After in seconds, or else a doubling wait. Never more than LONGEST_WAIT."""
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return response.status, response.read()
-    except urllib.error.HTTPError as error:
-        return error.code, error.read()
+        wanted = float(retry_after or "")
+    except ValueError:
+        wanted = 2.0**attempt
+    return min(max(wanted, 1.0), LONGEST_WAIT)
 
 
 def settings_problem(manifest: dict, env: Mapping[str, str], identity: str) -> str | None:

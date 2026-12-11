@@ -1,8 +1,8 @@
 # Phase 0: what was built, and how to build it by hand
 
-**Draft.** Phase 0 is still in progress. Sections marked ⬜ are not finished, and Test and Prod are not set up yet.
+**Draft, awaiting review.** Everything in Phase 0 is built and tested in all three tenants. Codex has not reviewed it yet.
 
-Use this guide to review everything that was done, or to rebuild it without the scripts. Each section says what exists, why, how to make it by hand, and how to check it.
+Use this guide to review everything that was done, or to rebuild it without the scripts. Each section says what exists, why, how to make it by hand, and how to check it. For the overall picture and every permission, see [Architecture](../architecture.md).
 
 ## Contents
 
@@ -340,7 +340,7 @@ These are variables, not secrets. There are no secrets to store.
 | --- | --- | --- |
 | Plan | `idac-read` | Works out the changes, checks them against the rules, and saves the plan to `evidence` |
 | Deploy | `idac-deploy` | Skipped when there is nothing to do. Otherwise it plans again, stops if anything differs, records its start, and applies that exact plan |
-| Verify | `idac-read` | Always runs. Nothing may be left to change, and the real application must have no secrets and no unexpected owner |
+| Verify | `idac-read` | Always runs. Nothing may be left to change, and the real application must have no secrets and no unexpected owner. A new application can take a moment to appear, so it looks again for about a minute |
 
 Only one release runs in a tenant at a time. Others wait in a queue.
 
@@ -388,6 +388,7 @@ An application made by hand is not in Terraform's records, so the next release s
 | Start three releases at once | Run the **Release** workflow three times quickly | All three finish, one at a time, and none is cancelled |
 | Lose the state file | Delete `deploy.tfstate` and copy its last version back, as below. Then run a release | The restored file matches the original, and the release finds nothing to change |
 | Look for leaks | Search the public logs of a release that deployed and of one that did not, as below | Nothing is found |
+| Fail a verification | In Dev, register an empty application and set its internal note to `idac:service-desk`, so two applications claim that key. Run a release. Then delete it and run a release again | Dev's verify fails, Test and Prod are skipped, and the second release passes everywhere |
 
 **To lose and restore the state file,** first check that no release or drill is running. Then, signed in to the Dev tenant:
 
@@ -422,7 +423,8 @@ None of them should appear. The only IDs should be the tenant and client IDs alr
 | Another branch | Every job in both runs was refused or skipped. None ran a step |
 | Three releases | All succeeded, one after another: 19:40 to 19:41, 19:41 to 19:42, and 19:42 to 19:43 UTC |
 | Lose the state file | The checksum matched after the restore, and the next release found no changes |
-| Look for leaks | Nothing found in release 48847145404, which created `service-desk`, or in 48861549476, which found no changes |
+| Look for leaks | Nothing found in release 48847145404, which created `service-desk`, or in 48861549476, which found no changes. Later, nothing from any tenant was found in 48876564312, the first release to all three |
+| Fail a verification | Run 48890697907: Dev's verify stopped with `expected one application, found 2`, and Test and Prod were skipped. After the stand-in was deleted, run 48890890461 passed in all three |
 
 ## 13. Test and Prod
 

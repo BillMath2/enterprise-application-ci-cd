@@ -54,6 +54,13 @@ class FakeEvidence:
         return [n for n in self.saved if n.startswith(prefix)]
 
 
+@pytest.fixture(autouse=True)
+def waits(monkeypatch):
+    seen = []
+    monkeypatch.setattr(pipeline, "sleep", seen.append)
+    return seen
+
+
 @pytest.fixture
 def make(root, tmp_path, monkeypatch):
     repo, _ = repository.load(root)
@@ -240,3 +247,20 @@ def test_verify_checks_the_real_application(make, monkeypatch, tmp_path, existin
 def test_a_job_cannot_use_the_wrong_identity(make):
     with pytest.raises(PipelineError, match="different client ID"):
         make("deploy", env={"AZURE_CLIENT_ID": "ab2c42bb-13b4-4476-bcd9-2284cfe32d61"})
+
+
+def test_verify_waits_for_a_new_application_to_appear(make, monkeypatch, tmp_path, waits):
+    graph(monkeypatch)
+    job = make("read", changes=())[0]
+    answers = iter([[], [], [FOUND]])
+    monkeypatch.setattr(Job, "applications", lambda self: next(answers))
+    pipeline.verify(job)
+    assert output(tmp_path) == {"verified": "true"}
+    assert waits == [10, 10]
+
+
+def test_verify_waits_about_a_minute_at_most(make, monkeypatch, tmp_path, waits):
+    graph(monkeypatch)
+    with pytest.raises(PipelineError, match="found 0"):
+        pipeline.verify(make("read", changes=())[0])
+    assert sum(waits) <= 60
