@@ -348,7 +348,7 @@ Work through the phases in order. Two different tests apply:
 
 **Build: bootstrap and pipeline**
 
-- Write a bootstrap that an administrator runs once per tenant. A small script creates the storage; Terraform then creates `idac-read`, `idac-deploy`, their trusts and permissions, the emergency exclusion group, and the pilot group; a second script creates the GitHub environments. Get Dev working first, then run it unchanged for Test and Prod.
+- Write a bootstrap that an administrator runs once per tenant. A small script creates the storage; Terraform then creates `idac-read`, `idac-deploy`, and their trusts and permissions; a last step creates the GitHub environments. The emergency exclusion and pilot groups wait for Phase 6, because protecting a group from ordinary group administrators needs P1 and must be chosen when the group is created. Get Dev working first, then run it unchanged for Test and Prod.
 - Build the reusable workflow, guardrails, plan comparison, sanitized summary, tenant lock, and stale-release check.
 - Build the Python Graph client with paging, bounded polling, `Retry-After` handling, and redaction. After an unclear timeout it looks for the object before trying to create it again.
 - Deploy the first version of `service-desk`: one app registration, with nothing else attached.
@@ -479,7 +479,7 @@ A mistake here can lock everyone out of a tenant. New tenants start with securit
 
 **Prepare**
 
-- Create `idac-policy` and its Terraform stack.
+- Create `idac-policy` and its Terraform stack, plus the emergency exclusion and pilot groups as role-assignable groups.
 - Turn on the sign-in methods the policies require. Have every administrator register and test a phishing-resistant method first, because enforcing that policy too early can lock administrators out. [Administrator MFA](https://learn.microsoft.com/en-us/entra/identity/conditional-access/policy-admin-phish-resistant-mfa)
 - Check that every user the policies cover can complete MFA, including the synced users in Prod, and that the emergency exclusion group holds exactly that tenant's emergency accounts.
 
@@ -665,7 +665,7 @@ The documentation does not settle these. Test each one, record the result as a d
 
 | Question | Phase | Fallback |
 | --- | --- | --- |
-| What is the exact OIDC subject for an environment in the new format? | 0 | None needed; register what the test job prints |
+| What is the exact OIDC subject for an environment in the new format? | 0 | GitHub's API now reports the prefix it uses for this repository. The sign-in test confirms the whole value |
 | Can `idac-read` plan with read-only access to state and locking turned off? | 0 | Copy the state to a scratch location before planning |
 | Does the app management policy work with template applications and SAML certificates? | 1, 4 | Exempt those applications |
 | Does `idac-deploy` own both halves of an application it creates from a template, or can it make itself the owner? | 2 | Add read-only `Directory.Read.All`, which Graph lists for adding a service principal owner; otherwise an administrator creates the pair |

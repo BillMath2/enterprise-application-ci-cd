@@ -29,6 +29,18 @@ def test_no_workflow_runs_untrusted_code_with_trust(root):
         assert "pull_request_target" not in (workflow.get("on") or workflow[True]), name
 
 
+def test_jobs_that_sign_in_use_a_github_environment_and_never_run_for_pull_requests(root):
+    found = 0
+    for name, workflow in workflows(root).items():
+        assert "id-token" not in (workflow.get("permissions") or {}), f"{name}: grant it per job"
+        for job in workflow["jobs"].values():
+            if "id-token" in (job.get("permissions") or {}):
+                found += 1
+                assert "environment" in job, name
+                assert "pull_request" not in workflow[True], name
+    assert found
+
+
 @pytest.fixture
 def ci(root):
     return workflows(root)["ci.yml"]

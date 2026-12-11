@@ -1,0 +1,38 @@
+name: Sign-in test
+
+# Started by hand, from main only. It proves that GitHub can sign in to a tenant as
+# idac-read without a stored secret, and that this identity cannot change anything.
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Tenant to test
+        type: choice
+        options: [dev, test, prod]
+
+permissions: {}
+
+jobs:
+  signin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: ${{ inputs.environment }}-read
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - run: pip install --require-hashes -r requirements-dev.txt
+      - name: Sign in and check what this identity can do
+        run: python -m entra_iac signin-test "$TARGET"
+        env:
+          PYTHONPATH: src
+          TARGET: ${{ inputs.environment }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          STATE_STORAGE_ACCOUNT: ${{ vars.STATE_STORAGE_ACCOUNT }}

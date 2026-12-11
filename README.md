@@ -17,8 +17,9 @@ The diagram shows the finished design. The status below shows what exists today.
 | Manifests for the three tenants and the first application | Pipeline identities and private storage in each tenant |
 | Schemas and safety checks, with tests | Dev → Test → Prod pipeline with approval before Prod |
 | Pull request checks that never sign in to a tenant | Everything in phases 1 to 10 |
+| A setup tool for each tenant, and a GitHub sign-in test | |
 
-Nothing in this repository can change a tenant yet.
+Nothing runs against a tenant automatically yet. Only an administrator can run the setup tool.
 
 ## What the checks refuse
 
@@ -52,7 +53,8 @@ pytest
 | `applications/` | One file per managed application |
 | `policies/` | Allowed permissions, approved removals, and protected objects |
 | `schemas/` | The shape each file must have |
-| `src/entra_iac/` | The checks |
+| `bootstrap/` | [One-time setup](bootstrap/README.md) for each tenant, run by an administrator |
+| `src/entra_iac/` | The checks and the setup tool |
 | `tests/guardrail/` | Tests that break each rule on purpose |
 | `docs/` | [Threat model](docs/threat-model.md) and [decisions](docs/decisions/) |
 
