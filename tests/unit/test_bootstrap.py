@@ -69,7 +69,7 @@ def nothing_exists(tool, args):
 
 def test_preview_changes_nothing():
     shell = FakeShell(nothing_exists)
-    assert bootstrap.storage(shell, DEV, apply=False) == 10
+    assert bootstrap.storage(shell, DEV, apply=False) == 11
     assert shell.changes() == []
 
 
@@ -136,6 +136,35 @@ def test_identities_apply_the_saved_plan(root):
     ids = bootstrap.identities(shell, DEV, root, "o/r", apply=True, ask=lambda text: "dev")
     assert ids == {"client_ids": {"read": "r"}, "deploy_object_id": "d"}
     assert [c[-1] for c in shell.calls if c[:2] == ("terraform", "apply")] == ["tfplan"]
+
+
+@pytest.mark.parametrize(
+    ("exists", "apply", "creates"),
+    [(False, True, True), (False, False, False), (True, False, False)],
+)
+def test_first_state_is_created_only_with_apply(root, exists, apply, creates):
+    made = []
+
+    def answer(tool, args):
+        if tool == "terraform":
+            made.append(args)
+        return {"exists": exists or bool(made)} if args[:2] == ("storage", "blob") else True
+
+    bootstrap.first_state(FakeShell(answer), DEV, root, apply)
+    assert bool(made) is creates
+
+
+def test_preview_explains_missing_access(root, capsys):
+    denied = Result(1, "", "You do not have the required permissions")
+    shell = FakeShell(lambda tool, args: denied if args[:2] == ("storage", "blob") else True)
+    bootstrap.first_state(shell, DEV, root, apply=False)
+    assert "Apply the storage step first" in capsys.readouterr().out
+
+
+def test_first_state_must_really_exist_afterwards(root):
+    shell = FakeShell(lambda tool, args: {"exists": False} if "blob" in args else True)
+    with pytest.raises(BootstrapError, match="was not created"):
+        bootstrap.first_state(shell, DEV, root, apply=True)
 
 
 def test_a_changeable_github_name_is_not_trusted():

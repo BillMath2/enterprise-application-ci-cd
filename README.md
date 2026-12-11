@@ -66,6 +66,6 @@ pytest
 | `bootstrap/` | [One-time setup](bootstrap/README.md) for each tenant, run by an administrator |
 | `src/entra_iac/` | The checks and the setup tool |
 | `tests/guardrail/` | Tests that break each rule on purpose |
-| `docs/` | [Threat model](docs/threat-model.md), [decisions](docs/decisions/), and [runbooks](docs/runbooks/) |
+| `docs/` | [Threat model](docs/threat-model.md), [decisions](docs/decisions/), [runbooks](docs/runbooks/), and a [guide to each phase](docs/phases/) with manual steps |
 
 The full design is in the [implementation plan](entra-identity-as-code-implementation-plan.md).

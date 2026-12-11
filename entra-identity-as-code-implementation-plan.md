@@ -233,7 +233,7 @@ Each tenant has one storage account in its own subscription. Pipeline identities
 | Container | Written by | Read by |
 | --- | --- | --- |
 | `state-bootstrap` | Administrator | Administrator |
-| `state-deploy` | `idac-deploy` | `idac-read`; `idac-policy`, to look up application IDs |
+| `state-deploy` | `idac-deploy`; the administrator, to create the first empty file and for repairs | `idac-read`; `idac-policy`, to look up application IDs |
 | `state-policy` | `idac-policy` | `idac-read` |
 | `evidence` | All pipeline identities | All pipeline identities and the reviewer |
 
@@ -272,7 +272,7 @@ terraform/stacks/        deploy/, policy/
 src/entra_iac/           Graph client, guardrails, plan comparison, adapters, scanner
 samples/                 service-desk/, agent/
 tests/                   unit/, guardrail/, integration/, security/
-docs/                    decisions/, threat-model.md, runbooks/, demo-guide.md
+docs/                    decisions/, phases/, threat-model.md, runbooks/, demo-guide.md
 ```
 
 Manifests are the single source of what should exist. Terraform and Python read the same files. An environment manifest looks like this:
@@ -328,6 +328,13 @@ Work through the phases in order. Two different tests apply:
 - **A release is promoted** when `verify` passes and any required approval is given.
 - **A phase is accepted** when its “Done when” list is met in all three tenants. Fault-injection and lockout drills stay in Dev, and their evidence is reviewed before Prod.
 
+**Before leaving any phase,** two more things must be finished, in this order:
+
+1. **A guide to the phase,** in `docs/phases/`. It lists everything that was built and gives step-by-step instructions for doing each part by hand, so the work can be reviewed or rebuilt without the scripts.
+2. **A review by Codex** of the phase's work, including the guide. Its findings are fixed, and it signs off.
+
+The next phase does not start until both are done.
+
 ### Phase 0 — Foundation and first working path
 
 **Result:** one minimal application, the first version of `service-desk`, reaches all three tenants through the full pipeline. Build this as a thin path through every stage before adding depth, because the controls cannot be tested without something real to deploy.
@@ -366,7 +373,7 @@ Work through the phases in order. Two different tests apply:
 - An interrupted run is completed without creating a duplicate, and an earlier state version is restored on a fresh runner.
 - An emergency account has signed in to each tenant, and the tests are recorded. (Passed December 11, 2026.)
 - Public logs contain nothing beyond the sanitized summaries.
-- Codex has reviewed everything built in this phase and signed off. Phase 1 does not start before that.
+- The [Phase 0 guide](docs/phases/phase-0-guide.md) is complete, and Codex has reviewed everything built in this phase and signed off.
 
 **Evidence:** architecture and trust diagrams, threat model, permission register, one full release run, and a recorded approval.
 
@@ -666,7 +673,7 @@ The documentation does not settle these. Test each one, record the result as a d
 | Question | Phase | Fallback |
 | --- | --- | --- |
 | What is the exact OIDC subject for an environment in the new format? | 0 | **Answered:** GitHub's API reports the prefix for this repository, and the sign-in test confirmed the whole value |
-| Can `idac-read` plan with read-only access to state and locking turned off? | 0 | Copy the state to a scratch location before planning |
+| Can `idac-read` plan with read-only access to state and locking turned off? | 0 | **Answered:** only once a state file exists, because Terraform creates a missing one even when planning. The setup creates it |
 | Does the app management policy work with template applications and SAML certificates? | 1, 4 | Exempt those applications |
 | Does `idac-deploy` own both halves of an application it creates from a template, or can it make itself the owner? | 2 | Add read-only `Directory.Read.All`, which Graph lists for adding a service principal owner; otherwise an administrator creates the pair |
 | Can `idac-deploy` assign users to applications it owns? | 2 | Keep assigning test users by hand |
@@ -686,12 +693,13 @@ The documentation does not settle these. Test each one, record the result as a d
 4. Bootstrap Dev, and get one read-only job signing in from GitHub. **Done December 11, 2026.**
 5. Deploy the first version of `service-desk` to Dev with the guardrails, plan comparison, and interruption tests.
 6. Run the same bootstrap for Test and Prod, then extend the pipeline through both.
-7. Hand everything to Codex for review, fix what it finds, and get its sign-off. This completes Phase 0.
+7. Finish the [Phase 0 guide](docs/phases/phase-0-guide.md), hand everything to Codex for review, fix what it finds, and get its sign-off. This completes Phase 0.
 
 ## 9. When the project is complete
 
 - The same commit has moved through Dev, Test, and Prod for every capability, with no stored deployment secret.
 - Every phase's “Done when” list is met, with evidence and a tested recovery procedure.
+- Every phase has a guide for rebuilding it by hand, and Codex has signed it off.
 - The README explains the architecture, links each phase to its evidence, and separates what is built from what is planned.
 - A maintained list records manual administrator and vendor steps, fields that cannot be verified, beta and preview APIs, and licensed features that were not implemented.
 

@@ -282,6 +282,8 @@ def storage_steps(shell: Shell, target: Target, admin_id: str) -> list[Step]:
             ),
         ),
         grant("Storage Blob Data Contributor", "state-bootstrap"),
+        # For creating the first, empty state, and for repairs.
+        grant("Storage Blob Data Contributor", "state-deploy"),
         grant("Storage Blob Data Reader", "evidence"),
     ]
 
@@ -314,6 +316,53 @@ def subject_prefix(shell: Shell, repository: str) -> str:
     if not (found.get("use_default") and found.get("use_immutable_subject")):
         raise BootstrapError("GitHub is not using its default sign-in format with permanent IDs")
     return found["sub_claim_prefix"]
+
+
+def terraform_init(shell: Shell, folder: Path, env: dict, backend: list[str]) -> None:
+    for attempt in range(1, 11):
+        result = shell.run(
+            *("terraform", "init", "-input=false", "-no-color", *backend), env=env, cwd=folder
+        )
+        if result.code == 0:
+            return
+        # A new storage role can take a few minutes to work.
+        if "AuthorizationPermissionMismatch" not in result.err or attempt == 10:
+            raise BootstrapError(f"terraform init failed: {result.err}")
+        time.sleep(30)
+
+
+def first_state(shell: Shell, target: Target, root: Path, apply: bool) -> None:
+    """Create the empty deployment state.
+
+    Terraform creates a missing state file even when it only plans, and idac-read may not write.
+    """
+    if not shell.az("group", "exists", "--name", target.group):
+        print("  missing empty deployment state")
+        return
+    blob = ("--container-name", "state-deploy", "--name", "deploy.tfstate")
+
+    def exists() -> bool:
+        account = ("--account-name", target.account, "--auth-mode", "login")
+        return shell.az("storage", "blob", "exists", *account, *blob)["exists"]
+
+    if not apply:
+        try:
+            print("  ready   deployment state" if exists() else "  missing empty deployment state")
+        except BootstrapError:
+            print("  unknown deployment state. Apply the storage step first, to get access to it")
+        return
+    # Terraform leaves an existing state alone, and waits here for a new role to start working.
+    with tempfile.TemporaryDirectory(prefix="idac-") as temp:
+        work = Path(temp) / "terraform"
+        shutil.copytree(root / "terraform", work, ignore=shutil.ignore_patterns(".terraform"))
+        backend = [
+            f"-backend-config=storage_account_name={target.account}",
+            f"-backend-config=tenant_id={target.tenant_id}",
+        ]
+        terraform_init(shell, work / "stacks" / "deploy", {"ARM_USE_CLI": "true"}, backend)
+    if not exists():
+        raise BootstrapError("the deployment state was not created")
+    print("  ready   deployment state")
 
 
 def refuse_deletions(plan: dict) -> None:
@@ -359,17 +408,7 @@ def identities(
         def terraform(*args: str) -> str:
             return shell.ok("terraform", *args, env=env, cwd=work)
 
-        for attempt in range(1, 11):
-            result = shell.run(
-                *("terraform", "init", "-input=false", "-no-color", *backend), env=env, cwd=work
-            )
-            if result.code == 0:
-                break
-            # A new storage role can take a few minutes to work.
-            if "AuthorizationPermissionMismatch" not in result.err or attempt == 10:
-                raise BootstrapError(f"terraform init failed: {result.err}")
-            time.sleep(30)
-
+        terraform_init(shell, work, env, backend)
         terraform("plan", "-input=false", "-no-color", "-out=tfplan")
         plan = json.loads(terraform("show", "-json", "tfplan"))
         refuse_deletions(plan)
@@ -471,6 +510,7 @@ def run(root: Path, manifest: dict, environment: str, step: str, apply: bool) ->
             storage(shell, target, apply)
         elif step == "identities":
             ids = identities(shell, target, root, repository["nameWithOwner"], apply)
+            first_state(shell, target, root, apply)
             if ids:
                 record(root, environment, ids)
         else:

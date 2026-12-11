@@ -1,0 +1,377 @@
+# Phase 0: what was built, and how to build it by hand
+
+**Draft.** Phase 0 is still in progress. Sections marked ⬜ are not finished, and Test and Prod are not set up yet.
+
+Use this guide to review everything that was done, or to rebuild it without the scripts. Each section says what exists, why, how to make it by hand, and how to check it.
+
+## Contents
+
+| # | Section | Status |
+| --- | --- | --- |
+| 1 | [Tenants, domains, and subscriptions](#1-tenants-domains-and-subscriptions) | ✅ |
+| 2 | [Administrator and emergency accounts](#2-administrator-and-emergency-accounts) | ✅ |
+| 3 | [Domain and GitHub account security](#3-domain-and-github-account-security) | ✅ |
+| 4 | [What already existed in Prod](#4-what-already-existed-in-prod) | ✅ |
+| 5 | [The repository and its checks](#5-the-repository-and-its-checks) | ✅ |
+| 6 | [GitHub repository settings](#6-github-repository-settings) | ✅ |
+| 7 | [Private storage](#7-private-storage) | ✅ Dev |
+| 8 | [Pipeline identities](#8-pipeline-identities) | ✅ Dev |
+| 9 | [GitHub environments](#9-github-environments) | ✅ Dev |
+| 10 | [The sign-in test](#10-the-sign-in-test) | ✅ Dev |
+| 11 | [The release pipeline](#11-the-release-pipeline) | ⬜ The first release has not succeeded yet |
+| 12 | [Test and Prod](#12-test-and-prod) | ⬜ |
+| 13 | [Problems found, and how they were fixed](#13-problems-found-and-how-they-were-fixed) | Ongoing |
+| 14 | [How to remove it all](#14-how-to-remove-it-all) | Reference |
+
+## Values used below
+
+These are identifiers, not secrets.
+
+| Name | Dev | Test | Prod |
+| --- | --- | --- | --- |
+| Domain | `dev.barndogcorp.com` | `test.barndogcorp.com` | `barndogcorp.com` |
+| Tenant ID | `bae113fe-c5a7-4575-8bc6-83b53fc19e4d` | `221d9498-364a-45f5-9eca-8bb5c5f517c1` | `93981eba-ea10-4b66-a2c6-1fb824b6645f` |
+| Resource group | `rg-idac-dev` | `rg-idac-test` | `rg-idac-prod` |
+| Storage account | `stidacdevbae113fe` | `stidactest221d9498` | `stidacprod93981eba` |
+
+The storage account name is `stidac`, then the environment, then the first eight characters of the tenant ID. Storage names are shared by all of Azure, so this keeps them unique.
+
+Commands are for PowerShell. Replace anything in `<angle brackets>`. Subscription IDs and account names are left out, because this repository is public.
+
+## 1. Tenants, domains, and subscriptions
+
+**What exists:** three separate Entra workforce tenants. Each has its own verified domain and its own Azure subscription.
+
+**Why:** some settings apply to a whole tenant, so each environment needs its own. See [decision 1](../decisions/0001-three-tenants.md) and [decision 3](../decisions/0003-one-subscription-per-tenant.md).
+
+**By hand, for each tenant**
+
+1. Create a **workforce** tenant. Do not choose **External**, because external tenants lack features that later phases need.
+2. In the [Entra admin center](https://entra.microsoft.com), open **Domain names** > **Custom domain names** > **Add custom domain**, and enter the domain.
+3. Copy the TXT record it shows. At the DNS host, add that record for the domain or subdomain.
+4. Select **Verify**, then **Make primary**.
+5. In the [Azure portal](https://portal.azure.com), switch to the tenant and open **Subscriptions** > **Add**. On the **Advanced** tab, set **Subscription directory** to this tenant.
+
+**Check**
+
+- Each domain must return its own tenant ID. This needs no sign-in:
+
+  ```powershell
+  'dev.barndogcorp.com','test.barndogcorp.com','barndogcorp.com' | ForEach-Object {
+    "$_ -> " + (Invoke-RestMethod "https://login.microsoftonline.com/$_/v2.0/.well-known/openid-configuration").issuer
+  }
+  ```
+
+- In the Azure portal, each tenant must list one subscription marked **Active**. A subscription chosen while creating a tenant only pays for it and does not count.
+
+## 2. Administrator and emergency accounts
+
+**What exists:** one everyday administrator in each tenant, two emergency accounts in Prod, and one each in Dev and Test. All of them use passkeys. Security defaults are on in all three tenants, so MFA is compulsory.
+
+**Why:** if a sign-in rule or a DNS problem locks out the everyday account, an emergency account still works. That is why emergency accounts use the `.onmicrosoft.com` domain.
+
+**By hand, for each tenant**
+
+1. In the Entra admin center, open **Users** > **New user** > **Create new user**.
+2. Create the everyday administrator on the custom domain. On **Assignments**, add the **Global Administrator** role.
+3. Create the emergency account. Open the menu after the **@** and choose the name ending in `.onmicrosoft.com`. Give it the same role.
+4. Give the everyday administrator access to Azure, because the Entra role does not include it. Open **Subscriptions** > the subscription > **Access control (IAM)** > **Add role assignment** > **Owner**.
+5. Sign in as each account in a private browser window at [mysignins.microsoft.com/security-info](https://mysignins.microsoft.com/security-info). Choose **Add sign-in method** > **Passkey**. Save emergency passkeys to a security key or phone, not only to one computer.
+6. Open **Overview** > the **Properties** tab, scroll to the bottom, and make sure it says the organization is protected by security defaults.
+
+**Check:** open a new private window, go to the Azure portal, and sign in as each emergency account. It passes if you get in with the passkey and never type a password.
+
+## 3. Domain and GitHub account security
+
+**What exists:** the domain account and the GitHub account both require two-factor authentication. The domain has auto-renewal and a transfer lock.
+
+**Why:** whoever controls DNS can redirect addresses under the domain, and the GitHub account controls deployments to every tenant.
+
+**By hand**
+
+1. At Namecheap, turn on two-factor authentication for the account. It covers DNS too, because Namecheap also hosts the DNS.
+2. Open **Domain List** > **Manage** for the domain, and turn on **Auto-Renew**.
+3. On the **Sharing & Transfer** tab, set **Domain Lock** to **Lock**.
+4. On GitHub, open **Settings** > **Password and authentication** and turn on two-factor authentication. Save the recovery codes offline.
+
+**Check:** `Resolve-DnsName barndogcorp.com -Type NS` lists `registrar-servers.com` names, which belong to Namecheap.
+
+## 4. What already existed in Prod
+
+**What exists:** [protected-objects.json](../../policies/protected-objects.json) lists ten objects that were in Prod first: three applications, five service principals, and two groups. The pipeline refuses to change them.
+
+**Why:** Prod already held a lab, including users synced from an on-premises Active Directory. Users are blocked as a type, so their IDs are not published.
+
+**By hand**
+
+1. In the Entra admin center for Prod, open **App registrations** > **All applications**. Open each one and copy its **Object ID**.
+2. Open **Enterprise applications**, clear the application type filter, and find the entries that Microsoft does not own. Include managed identities. Copy each **Object ID**.
+3. Open **Groups** and copy each **Object ID**.
+4. Add them to the `prod` list in the file, with the type of each.
+
+**Check:** run `entra-iac validate`. Access packages could not be read at this point, so check for those before Phase 7.
+
+## 5. The repository and its checks
+
+**What exists**
+
+| Path | Purpose |
+| --- | --- |
+| `environments/` | One file per tenant |
+| `applications/` | One file per application. `service-desk` is the first |
+| `policies/` | Allowed permissions, approved removals, and protected objects |
+| `schemas/` | The shape each file must have |
+| `src/entra_iac/` | The checks, the setup tool, the sign-in test, and the pipeline |
+| `bootstrap/terraform/` | The pipeline identities |
+| `terraform/` | The applications that get deployed |
+| `tests/` | Tests, including one that breaks each rule on purpose |
+| `.github/workflows/` | `ci.yml`, `signin-test.yml`, `release.yml`, and `deploy-environment.yml` |
+
+**Why:** every change is a file, so it can be reviewed, tested, and traced.
+
+**By hand:** install Python 3.11 or later, Terraform 1.17, the Azure CLI, and the GitHub CLI:
+
+```powershell
+winget install --id Python.Python.3.11 --exact
+winget install --id Hashicorp.Terraform --exact
+winget install --id Microsoft.AzureCLI --exact
+winget install --id GitHub.cli --exact
+```
+
+Open a new terminal, then run this in the repository folder:
+
+```powershell
+py -m venv .venv
+.venv\Scripts\activate
+pip install --require-hashes -r requirements-dev.txt
+pip install --no-deps -e .
+```
+
+**Check**
+
+```powershell
+entra-iac validate        # every file follows the rules
+entra-iac check-tenants   # every domain matches its tenant ID
+pytest                    # every rule catches its mistake
+```
+
+## 6. GitHub repository settings
+
+**What exists, and why**
+
+| Setting | Value | Why |
+| --- | --- | --- |
+| Rule on `main` | Pull request required, `ci` check must pass, no force push, no deletion, no exceptions | Nothing reaches a tenant without passing the checks |
+| Approvals on `main` | None required | GitHub does not let you approve your own pull request |
+| Outside contributors | Every workflow run needs approval | Strangers cannot run code here |
+| Allowed actions | GitHub's own, plus `hashicorp/setup-terraform`, pinned to an exact commit | Limits what a compromised action could do |
+| Default token | Read-only | Each job asks for more only when it needs it |
+| Secret scanning and push protection | On | Blocks recognizable secrets |
+| Dependabot security updates | On | Proposes fixes for known weaknesses |
+
+**By hand,** in the repository's **Settings**
+
+1. **Rules** > **Rulesets** > **New branch ruleset**. Name it `Protect main`, set it to **Active**, target the default branch, and leave the bypass list empty. Turn on **Restrict deletions**, **Block force pushes**, and **Require a pull request before merging** with 0 approvals. Turn on **Require status checks to pass** and **Require branches to be up to date**, and add the check `ci`.
+2. **Actions** > **General**. Choose to allow only selected actions, allow those created by GitHub, and add `hashicorp/setup-terraform@*`. Require actions to be pinned to a full commit SHA. Require approval for all external contributors. Set workflow permissions to read-only.
+3. **Advanced Security**. Turn on Dependabot alerts, Dependabot security updates, secret scanning, and push protection.
+
+**Check:** open a pull request. The **Merge** button must stay blocked until `ci` passes.
+
+## 7. Private storage
+
+**What exists in Dev:** one storage account with three containers.
+
+| Container | Holds | Who can change it |
+| --- | --- | --- |
+| `state-bootstrap` | Terraform's record of the pipeline identities | The administrator |
+| `state-deploy` | Terraform's record of deployed applications | `idac-deploy`, and the administrator for repairs |
+| `evidence` | Plans, deployment records, and error details | Anyone in the pipeline can add. Nobody can change or delete a record for 90 days |
+
+**Why:** these records cannot go in a public repository.
+
+**The quick way:** `entra-iac bootstrap dev storage`, then again with `--apply`.
+
+**By hand**
+
+1. Sign in and choose the subscription:
+
+   ```powershell
+   az login --tenant bae113fe-c5a7-4575-8bc6-83b53fc19e4d
+   $sub  = az account show --query id -o tsv
+   $rg   = 'rg-idac-dev'
+   $acct = 'stidacdevbae113fe'
+   ```
+
+2. Turn on the storage service, then create the group and the account:
+
+   ```powershell
+   az provider register --namespace Microsoft.Storage --wait
+   az group create --name $rg --location eastus
+   az storage account create --name $acct --resource-group $rg --location eastus --sku Standard_LRS --kind StorageV2 --min-tls-version TLS1_2 --https-only true --allow-blob-public-access false --allow-shared-key-access false --allow-cross-tenant-replication false
+   ```
+
+3. Keep old versions, and keep deleted items for 30 days:
+
+   ```powershell
+   az storage account blob-service-properties update --account-name $acct --resource-group $rg --enable-versioning true --enable-delete-retention true --delete-retention-days 30 --enable-container-delete-retention true --container-delete-retention-days 30
+   ```
+
+4. Create the containers, and lock the evidence for 90 days:
+
+   ```powershell
+   'state-bootstrap','state-deploy','evidence' | ForEach-Object {
+     az storage container-rm create --name $_ --storage-account $acct --resource-group $rg --public-access off
+   }
+   az storage container immutability-policy create --account-name $acct --container-name evidence --resource-group $rg --period 90
+   ```
+
+5. Give yourself access. Being an Owner does not let you read the files:
+
+   ```powershell
+   $me   = az ad signed-in-user show --query id -o tsv
+   $base = "/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.Storage/storageAccounts/$acct/blobServices/default/containers"
+   az role assignment create --assignee-object-id $me --assignee-principal-type User --role "Storage Blob Data Contributor" --scope "$base/state-bootstrap"
+   az role assignment create --assignee-object-id $me --assignee-principal-type User --role "Storage Blob Data Reader" --scope "$base/evidence"
+   ```
+
+6. Give yourself write access to `state-deploy`, then create the first, empty state file. `idac-read` is not allowed to create it.
+
+   ```powershell
+   az role assignment create --assignee-object-id $me --assignee-principal-type User --role "Storage Blob Data Contributor" --scope "$base/state-deploy"
+   cd terraform/stacks/deploy
+   $env:ARM_USE_CLI = 'true'
+   terraform init "-backend-config=storage_account_name=$acct" "-backend-config=tenant_id=bae113fe-c5a7-4575-8bc6-83b53fc19e4d"
+   ```
+
+   A new role can take a few minutes to work. If it says the request is not authorized, wait and try again.
+
+**Check:** in the Azure portal, open the storage account. Under **Configuration**, anonymous access and storage account key access must both be disabled. Open the `evidence` container and look at **Access policy**. It must show a 90-day time-based retention policy.
+
+## 8. Pipeline identities
+
+**What exists in Dev:** two app registrations, with no password, no certificate, and no owner.
+
+| Identity | Graph permission | Storage roles | Trusts this GitHub environment |
+| --- | --- | --- | --- |
+| `idac-read` | `Application.Read.All` | Reader on `state-deploy`; Contributor on `evidence` | `dev-read` |
+| `idac-deploy` | `Application.ReadWrite.OwnedBy` | Contributor on `state-deploy` and `evidence` | `dev` |
+
+**Why:** planning and checking should never use an identity that can change things. See [decision 4](../decisions/0004-split-identities-by-damage.md).
+
+**The quick way:** `entra-iac bootstrap dev identities`, then again with `--apply`.
+
+**By hand, once for each identity**
+
+1. In the Entra admin center, open **App registrations** > **New registration**. Enter the name, choose **this organizational directory only**, leave the redirect empty, and register it.
+2. Open **Owners** and remove yourself. The portal makes you an owner, and an owner could add a password and act as the pipeline. Do the same for its entry under **Enterprise applications**.
+3. Open **API permissions**. Remove `User.Read` if it is there. Choose **Add a permission** > **Microsoft Graph** > **Application permissions**, and tick the one permission in the table. Then select **Grant admin consent**.
+4. Open **Certificates & secrets** > **Federated credentials** > **Add credential** > **Other issuer**, and enter:
+
+   | Field | Value |
+   | --- | --- |
+   | Issuer | `https://token.actions.githubusercontent.com` |
+   | Subject for `idac-read` | `repo:BillMath2@214894313/enterprise-application-ci-cd@1491718364:environment:dev-read` |
+   | Subject for `idac-deploy` | `repo:BillMath2@214894313/enterprise-application-ci-cd@1491718364:environment:dev` |
+   | Name | `github-dev-read` or `github-dev` |
+   | Audience | `api://AzureADTokenExchange` |
+
+   The numbers are GitHub's permanent IDs for the owner and the repository. They stop a copy with the same name from being trusted. A rebuilt repository has a new number, which this command shows:
+
+   ```powershell
+   gh api repos/<owner>/<repository>/actions/oidc/customization/sub
+   ```
+
+5. Open the `state-deploy` and `evidence` containers in the Azure portal. Under **Access control (IAM)**, give the identity the storage roles in the table.
+6. Put the client IDs, and the **object ID of the `idac-deploy` enterprise application**, into `environments/dev.json`. The object ID on the app registration page is a different number.
+
+**Check:** each app registration must show no owners, no client secrets, no certificates, one federated credential, and one permission marked as granted.
+
+## 9. GitHub environments
+
+**What exists:** `dev-read` and `dev`. Both accept only the `main` branch, and neither needs approval.
+
+**Why:** an identity trusts one environment, so limiting the environment limits who can use the identity.
+
+**The quick way:** `entra-iac bootstrap dev github`, then again with `--apply`.
+
+**By hand,** in the repository's **Settings** > **Environments**
+
+1. Select **New environment** and enter the name.
+2. Under **Deployment branches and tags**, choose **Selected branches and tags**, and add the branch `main`. Add nothing else.
+3. Under **Environment variables**, add:
+
+   | Variable | `dev-read` | `dev` |
+   | --- | --- | --- |
+   | `AZURE_TENANT_ID` | The Dev tenant ID | The Dev tenant ID |
+   | `AZURE_CLIENT_ID` | Client ID of `idac-read` | Client ID of `idac-deploy` |
+   | `STATE_STORAGE_ACCOUNT` | `stidacdevbae113fe` | `stidacdevbae113fe` |
+
+These are variables, not secrets. There are no secrets to store.
+
+**Check:** the client IDs must match `environments/dev.json`. A job refuses to sign in if they differ.
+
+## 10. The sign-in test
+
+**What exists:** a workflow that signs in as `idac-read` and tests what it can do. It passed in Dev on December 11, 2026.
+
+**By hand:** on GitHub, open **Actions** > **Sign-in test** > **Run workflow**, and choose the environment.
+
+**Check:** the log must show seven lines marked `PASS`:
+
+- Signed in with no stored secret
+- Can read applications, but cannot change one
+- Can read state, but cannot write it
+- Can add evidence, but cannot change it
+
+## 11. The release pipeline
+
+⬜ **Not finished.** The pipeline is merged, but its first release stopped at the plan step. See [section 13](#13-problems-found-and-how-they-were-fixed).
+
+**What exists:** every merge to `main` starts the **Release** workflow for Dev.
+
+| Step | Signs in as | Does |
+| --- | --- | --- |
+| Plan | `idac-read` | Works out the changes, checks them against the rules, and saves the plan to `evidence` |
+| Deploy | `idac-deploy` | Plans again, stops if anything differs, then applies that exact plan |
+| Verify | `idac-read` | Confirms nothing is left to change, and inspects the real application |
+
+**By hand,** this is what the first release does:
+
+1. In the Entra admin center for Dev, register an application called `service-desk` for this directory only.
+2. Under **Branding & properties**, set the internal note to `idac:service-desk`.
+3. Make the `idac-deploy` service principal the only owner. The portal accepts only people as owners, so this step needs the command line:
+
+   ```powershell
+   $app = az ad app list --filter "displayName eq 'service-desk'" --query "[0].id" -o tsv
+   az ad app owner add --id $app --owner-object-id <object ID of idac-deploy>
+   az ad app owner remove --id $app --owner-object-id <your own object ID>
+   ```
+
+An application made by hand is not in Terraform's records, so the next release stops instead of making a second one. The [runbook](../runbooks/interrupted-release.md) explains how to hand it over to the pipeline.
+
+**Check:** `service-desk` exists once, has no secrets or certificates, and `idac-deploy` is its only owner.
+
+## 12. Test and Prod
+
+⬜ **Not started.** Sections 7 to 10 will be repeated for each, with two differences in Prod: the `prod` environment needs an approval, and administrators cannot bypass it.
+
+## 13. Problems found, and how they were fixed
+
+| Problem | Cause | Fix |
+| --- | --- | --- |
+| Signing in to Dev failed with `AADSTS90002` | The Dev and Prod tenant IDs written down first were not tenant IDs | Looked up each domain's real tenant. `entra-iac check-tenants` now checks this on every pull request |
+| The sign-in test failed one check | It tried to delete an application that does not exist, so the answer said nothing about permission | It now tries to write to a real application without changing it |
+| A removal rule missed some applications | Terraform addresses with a name in brackets were read wrongly | Fixed before release. A test found it |
+| The first release stopped at the plan step | Terraform creates a missing state file even when it only plans, and `idac-read` may not write | The administrator's setup creates the first file. See section 7, step 6 |
+
+## 14. How to remove it all
+
+Do this only to start again. For one environment:
+
+1. In the repository's **Settings** > **Environments**, delete `dev` and `dev-read`. GitHub can no longer sign in.
+2. In the Entra admin center, delete the `idac-read`, `idac-deploy`, and `service-desk` app registrations. They can be restored for 30 days.
+3. In the Azure portal, open the `evidence` container > **Access policy**, and delete the retention policy. Azure will not delete the storage account while it holds locked records.
+4. Delete the resource group `rg-idac-dev`.
+5. Remove `deployObjectId` and `clientIds` from `environments/dev.json` through a pull request.
+
+The tenant, its domain, and its accounts are not affected.
