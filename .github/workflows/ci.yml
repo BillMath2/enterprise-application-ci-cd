@@ -55,9 +55,12 @@ jobs:
   terraform:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      matrix:
+        folder: [bootstrap/terraform, terraform/stacks/deploy]
     defaults:
       run:
-        working-directory: bootstrap/terraform
+        working-directory: ${{ matrix.folder }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -66,7 +69,7 @@ jobs:
         with:
           terraform_version: "1.17.3"
           terraform_wrapper: false
-      - run: terraform fmt -check -recursive
+      - run: terraform fmt -check -recursive ${{ github.workspace }}
       # No backend and imitation providers, so this never reaches a tenant.
       - run: terraform init -backend=false -input=false -lockfile=readonly
       - run: terraform validate

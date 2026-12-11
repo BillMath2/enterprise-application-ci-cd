@@ -14,6 +14,25 @@ def workflows(root):
     return {f.name: yaml.safe_load(f.read_text(encoding="utf-8")) for f in files}
 
 
+def test_shared_setup_is_pinned_too(root):
+    action = yaml.safe_load((root / ".github/actions/setup/action.yml").read_text(encoding="utf-8"))
+    used = [step["uses"] for step in action["runs"]["steps"] if "uses" in step]
+    assert used and all(PINNED.match(a) for a in used)
+
+
+def test_releases_wait_their_turn_and_verify_always_runs(root):
+    for name, job in workflows(root)["release.yml"]["jobs"].items():
+        wanted = {"group": f"entra-{name}", "cancel-in-progress": False, "queue": "max"}
+        assert job["concurrency"] == wanted
+        assert job["with"] == {"environment": name}
+    jobs = workflows(root)["deploy-environment.yml"]["jobs"]
+    assert jobs["verify"]["if"] == "always()"
+    assert set(jobs["verify"]["needs"]) == set(jobs) - {"verify"}
+    # Only the job that deploys may use the identity that can deploy.
+    writers = [n for n, j in jobs.items() if not j["environment"].endswith("-read")]
+    assert writers == ["deploy"]
+
+
 def test_actions_are_pinned_to_a_commit(root):
     for name, workflow in workflows(root).items():
         for job in workflow["jobs"].values():
@@ -36,7 +55,7 @@ def test_jobs_that_sign_in_use_a_github_environment_and_never_run_for_pull_reque
         for job in workflow["jobs"].values():
             if "id-token" in (job.get("permissions") or {}):
                 found += 1
-                assert "environment" in job, name
+                assert "environment" in job or "uses" in job, name
                 assert "pull_request" not in workflow[True], name
     assert found
 

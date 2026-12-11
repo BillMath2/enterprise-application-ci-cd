@@ -14,12 +14,13 @@ The diagram shows the finished design. The status below shows what exists today.
 
 | Built | Planned |
 | --- | --- |
-| Manifests for the three tenants and the first application | Pipeline identities and private storage in each tenant |
-| Schemas and safety checks, with tests | Dev → Test → Prod pipeline with approval before Prod |
-| Pull request checks that never sign in to a tenant | Everything in phases 1 to 10 |
-| A setup tool for each tenant, and a GitHub sign-in test | |
+| Manifests for the three tenants and the first application | Promotion to Test, then Prod after approval |
+| Schemas and safety checks, with tests | Failure drills that try to break each control |
+| Pull request checks that never sign in to a tenant | The same setup for Test and Prod |
+| Dev setup: private storage and two identities with no passwords | Everything in phases 1 to 10 |
+| A release pipeline for Dev: plan, deploy, verify | |
 
-Nothing runs against a tenant automatically yet. Only an administrator can run the setup tool.
+Every merge to `main` is released to Dev. Nothing reaches Test or Prod yet.
 
 ## What the checks refuse
 
@@ -29,6 +30,14 @@ Nothing runs against a tenant automatically yet. Only an administrator can run t
 - A redirect address without HTTPS, with a wildcard, or shared between environments
 - A password or client secret, because no manifest has a field for one
 - Removing an application directly, or touching a protected object
+
+## How a release works
+
+1. **Plan** signs in as `idac-read`, which cannot change anything. It works out the changes and checks them against the rules.
+2. **Deploy** signs in as `idac-deploy`. It plans again and continues only if nothing has changed since step 1.
+3. **Verify** signs in as `idac-read` again. Nothing may be left to change, and the real application must have no secrets and no unexpected owner.
+
+GitHub proves who it is each time, so there is no stored password. Logs are public and show field names but never values. Full plans go to private, write-once storage.
 
 ## Run the checks
 
@@ -53,9 +62,10 @@ pytest
 | `applications/` | One file per managed application |
 | `policies/` | Allowed permissions, approved removals, and protected objects |
 | `schemas/` | The shape each file must have |
+| `terraform/` | What gets deployed |
 | `bootstrap/` | [One-time setup](bootstrap/README.md) for each tenant, run by an administrator |
 | `src/entra_iac/` | The checks and the setup tool |
 | `tests/guardrail/` | Tests that break each rule on purpose |
-| `docs/` | [Threat model](docs/threat-model.md) and [decisions](docs/decisions/) |
+| `docs/` | [Threat model](docs/threat-model.md), [decisions](docs/decisions/), and [runbooks](docs/runbooks/) |
 
 The full design is in the [implementation plan](entra-identity-as-code-implementation-plan.md).

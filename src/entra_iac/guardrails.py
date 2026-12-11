@@ -147,6 +147,27 @@ def check_removals(repo: Repository) -> list[Problem]:
     return problems
 
 
+def check_adopted(repo: Repository) -> list[Problem]:
+    """An application can be adopted once, and never one that is protected."""
+    protected = repo.policies.get("protected-objects")
+    problems = []
+    seen: dict[str, str] = {}
+    for name, app in repo.applications.items():
+        for environment, settings in app["environments"].items():
+            if not (item := settings.get("adoptObjectId")):
+                continue
+            path = f"applications/{name}.json"
+            ids = {i["id"] for i in protected["environments"][environment]} if protected else set()
+            if item in ids:
+                problems.append(Problem(path, f"{environment} would adopt a protected object"))
+            if item in seen:
+                problems.append(
+                    Problem(path, f"{environment} adopts the same object as {seen[item]}")
+                )
+            seen.setdefault(item, f"{name} in {environment}")
+    return problems
+
+
 def check_protected(repo: Repository) -> list[Problem]:
     protected = repo.policies.get("protected-objects")
     if protected is None:
@@ -161,7 +182,14 @@ def check_protected(repo: Repository) -> list[Problem]:
     return problems
 
 
-ALL = (check_environments, check_applications, check_permissions, check_removals, check_protected)
+ALL = (
+    check_environments,
+    check_applications,
+    check_permissions,
+    check_removals,
+    check_adopted,
+    check_protected,
+)
 
 
 def check(repo: Repository) -> list[Problem]:

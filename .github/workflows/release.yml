@@ -1,0 +1,24 @@
+name: Release
+
+# Every merge to main goes to Dev. Test and Prod join once they are set up.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  dev:
+    uses: ./.github/workflows/deploy-environment.yml
+    with:
+      environment: dev
+    # A called workflow cannot have more access than its caller gives it.
+    permissions:
+      contents: read
+      id-token: write
+    # One release at a time per tenant, from plan to verify. Others wait their turn.
+    concurrency:
+      group: entra-dev
+      cancel-in-progress: false
+      queue: max

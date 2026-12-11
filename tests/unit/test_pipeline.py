@@ -1,0 +1,234 @@
+import json
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from entra_iac import pipeline, plan_rules, repository
+from entra_iac.bootstrap import Result, Shell
+from entra_iac.pipeline import Job, PipelineError
+
+NOW = datetime(2026, 12, 11, 12, tzinfo=UTC)
+NEW, OLD = "a" * 40, "b" * 40
+CREATE = {
+    "address": 'module.application["service-desk"].azuread_application.this',
+    "mode": "managed",
+    "type": "azuread_application",
+    "change": {
+        "actions": ["create"],
+        "before": None,
+        "after": {"display_name": "service-desk", "notes": "idac:service-desk"},
+        "after_unknown": {},
+    },
+}
+
+
+class FakeShell(Shell):
+    def __init__(self, changes, ancestor=True, apply_code=0):
+        super().__init__()
+        self.changes, self.ancestor, self.apply_code = changes, ancestor, apply_code
+        self.commands = []
+
+    def run(self, tool, *args, env=None, cwd=None):
+        self.commands.append((tool, *args))
+        if tool == "git":
+            return Result(0 if self.ancestor else 1, "", "")
+        if args[0] == "show":
+            return Result(0, json.dumps({"resource_changes": self.changes}), "")
+        if args[0] == "apply" and self.apply_code:
+            return Result(1, "", "Error: SECRET DETAIL")
+        return Result(0, "", "")
+
+    def ran(self, step):
+        return any(c[:2] == ("terraform", step) for c in self.commands)
+
+
+class FakeEvidence:
+    def __init__(self, *names):
+        self.saved = {n: {} for n in names}
+
+    def add(self, name, content):
+        assert name not in self.saved, "evidence is never replaced"
+        self.saved[name] = content
+
+    def names(self, prefix):
+        return [n for n in self.saved if n.startswith(prefix)]
+
+
+@pytest.fixture
+def make(root, tmp_path, monkeypatch):
+    repo, _ = repository.load(root)
+    dev = repo.environments["dev"]
+
+    def build(identity="deploy", changes=(CREATE,), evidence=None, existing=(), env=None, **shell):
+        saved = evidence or FakeEvidence()
+        monkeypatch.setattr(Job, "evidence", property(lambda self: saved))
+        monkeypatch.setattr(Job, "applications", lambda self: list(existing))
+        found = plan_rules.changes({"resource_changes": [CREATE]})
+        values = {
+            "AZURE_TENANT_ID": dev["tenantId"],
+            "AZURE_CLIENT_ID": dev["clientIds"][identity],
+            "STATE_STORAGE_ACCOUNT": "account",
+            "GITHUB_SHA": NEW,
+            "GITHUB_RUN_ID": "1",
+            "GITHUB_RUN_ATTEMPT": "1",
+            "GITHUB_OUTPUT": str(tmp_path / "output"),
+            "DEPLOY_DIGEST": plan_rules.digest(found),
+            "PLANNED_AT": NOW.isoformat(),
+            "PLAN_RESULT": "success",
+            "DEPLOY_RESULT": "success",
+            "DEPLOY_CHANGES": "true",
+            **(env or {}),
+        }
+        job = Job(root, repo, "dev", identity, values, FakeShell(list(changes), **shell), NOW)
+        return job, saved
+
+    return build
+
+
+def output(tmp_path):
+    file = tmp_path / "output"
+    return dict(x.split("=", 1) for x in file.read_text().splitlines()) if file.exists() else {}
+
+
+def test_plan_records_and_passes_on_the_digest(make, tmp_path, capsys):
+    job, saved = make("read")
+    pipeline.plan(job)
+    result = output(tmp_path)
+    assert result["deploy_changes"] == "true"
+    assert result["deploy_digest"] == saved.saved["plans/1-1/deploy.json"]["digest"]
+    assert "create module.application" in capsys.readouterr().out
+    assert ("terraform", "plan", "-no-color", "-out=current.tfplan", "-lock=false") in (
+        job.shell.commands
+    )
+
+
+def test_nothing_to_do_skips_the_deploy_job(make, tmp_path):
+    pipeline.plan(make("read", changes=())[0])
+    assert output(tmp_path)["deploy_changes"] == "false"
+
+
+def test_refused_plan_passes_nothing_on(make, tmp_path):
+    job, _ = make("read", existing=[{"displayName": "service-desk", "notes": None}])
+    with pytest.raises(PipelineError, match="already exists"):
+        pipeline.plan(job)
+    assert output(tmp_path) == {}
+
+
+def test_deploy_applies_the_compared_file_and_records_it(make):
+    job, saved = make()
+    pipeline.deploy(job)
+    assert ("terraform", "apply", "-no-color", "current.tfplan") in job.shell.commands
+    assert list(saved.saved) == [
+        f"deployments/{NEW}/1-1/started.json",
+        f"deployments/{NEW}/1-1/finished.json",
+    ]
+
+
+CHANGED = json.loads(json.dumps(CREATE).replace("idac:service-desk", "idac:other"))
+
+
+@pytest.mark.parametrize(
+    ("options", "reason"),
+    [
+        ({"changes": [CHANGED]}, "changed after it was made"),
+        ({"changes": []}, "changed after it was made"),
+        ({"env": {"DEPLOY_DIGEST": ""}}, "changed after it was made"),
+        ({"env": {"PLANNED_AT": (NOW - timedelta(hours=25)).isoformat()}}, "24 hours"),
+        ({"env": {"PLANNED_AT": (NOW + timedelta(hours=1)).isoformat()}}, "24 hours"),
+        ({"ancestor": False, "evidence": ("deployments", OLD)}, "newer or unrelated"),
+        ({"evidence": ("deployments", "surprise")}, "unexpected name"),
+        ({"existing": [{"displayName": "service-desk", "notes": None}]}, "already exists"),
+    ],
+)
+def test_deploy_refuses_before_changing_anything(make, options, reason):
+    if "evidence" in options:
+        folder, commit = options["evidence"]
+        options = {**options, "evidence": FakeEvidence(f"{folder}/{commit}/1-1/started.json")}
+    job, saved = make(**options)
+    before = list(saved.saved)
+    with pytest.raises(PipelineError, match=reason):
+        pipeline.deploy(job)
+    assert not job.shell.ran("apply")
+    assert list(saved.saved) == before
+
+
+def test_failed_apply_keeps_details_private(make):
+    job, saved = make(apply_code=1)
+    with pytest.raises(PipelineError) as error:
+        pipeline.deploy(job)
+    assert "SECRET DETAIL" not in str(error.value)
+    assert "SECRET DETAIL" in saved.saved["errors/1-1/deploy-apply.txt"]
+    # The start is recorded, so an older release cannot run over a half-finished one.
+    assert f"deployments/{NEW}/1-1/started.json" in saved.saved
+
+
+@pytest.mark.parametrize(
+    ("plan", "deploy", "changes", "passes"),
+    [
+        ("success", "success", "true", True),
+        ("success", "skipped", "false", True),
+        ("success", "skipped", "true", False),
+        ("success", "failure", "true", False),
+        ("success", "cancelled", "true", False),
+        ("failure", "skipped", "", False),
+        ("cancelled", "skipped", "", False),
+        ("skipped", "skipped", "", False),
+    ],
+)
+def test_verify_only_trusts_the_right_results(plan, deploy, changes, passes):
+    env = {"PLAN_RESULT": plan, "DEPLOY_RESULT": deploy, "DEPLOY_CHANGES": changes}
+    assert (pipeline.jobs_problem(env) is None) is passes
+
+
+def test_verify_fails_while_changes_remain(make, tmp_path):
+    with pytest.raises(PipelineError, match="changes remain"):
+        pipeline.verify(make("read")[0])
+    assert output(tmp_path) == {}
+
+
+def graph(monkeypatch, **changed):
+    app = {"signInAudience": "AzureADMyOrg", "passwordCredentials": [], "keyCredentials": []}
+
+    def call(method, url, token, **headers):
+        if url.endswith("/owners?$select=id"):
+            return 200, json.dumps({"value": changed.get("owners", [{"id": DEPLOY}])}).encode()
+        if url.endswith("/federatedIdentityCredentials"):
+            return 200, json.dumps({"value": changed.get("trusts", [])}).encode()
+        return 200, json.dumps({**app, **changed.get("app", {})}).encode()
+
+    monkeypatch.setattr(pipeline.signin, "call", call)
+    monkeypatch.setattr(Job, "token", lambda self, resource: "token")
+
+
+DEPLOY = "71aeccec-4784-4b19-b609-76f825274398"
+FOUND = {"id": "1", "displayName": "service-desk", "notes": "idac:service-desk"}
+
+
+def test_verify_passes_for_a_correct_application(make, monkeypatch, tmp_path):
+    graph(monkeypatch)
+    pipeline.verify(make("read", changes=(), existing=[FOUND])[0])
+    assert output(tmp_path) == {"verified": "true"}
+
+
+@pytest.mark.parametrize(
+    ("existing", "changed", "reason"),
+    [
+        ([], {}, "found 0"),
+        ([FOUND, FOUND], {}, "found 2"),
+        ([FOUND], {"owners": [{"id": DEPLOY}, {"id": "x"}]}, "owner other than"),
+        ([FOUND], {"owners": []}, "owner other than"),
+        ([FOUND], {"trusts": [{}]}, "trusts an outside identity"),
+        ([FOUND], {"app": {"passwordCredentials": [{}]}}, "secret or certificate"),
+        ([FOUND], {"app": {"signInAudience": "AzureADMultipleOrgs"}}, "other tenants"),
+    ],
+)
+def test_verify_checks_the_real_application(make, monkeypatch, tmp_path, existing, changed, reason):
+    graph(monkeypatch, **changed)
+    with pytest.raises(PipelineError, match=reason):
+        pipeline.verify(make("read", changes=(), existing=existing)[0])
+    assert output(tmp_path) == {}
+
+
+def test_a_job_cannot_use_the_wrong_identity(make):
+    with pytest.raises(PipelineError, match="different client ID"):
+        make("deploy", env={"AZURE_CLIENT_ID": "ab2c42bb-13b4-4476-bcd9-2284cfe32d61"})

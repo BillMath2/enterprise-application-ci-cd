@@ -1,0 +1,80 @@
+terraform {
+  required_version = "~> 1.17"
+
+  required_providers {
+    azuread = {
+      source  = "hashicorp/azuread"
+      version = "3.10.0"
+    }
+  }
+
+  # The storage account is supplied by the pipeline.
+  backend "azurerm" {
+    container_name   = "state-deploy"
+    key              = "deploy.tfstate"
+    use_azuread_auth = true
+  }
+}
+
+provider "azuread" {
+  tenant_id = var.tenant_id
+}
+
+variable "environment" {
+  type = string
+}
+
+variable "tenant_id" {
+  type = string
+}
+
+variable "deploy_object_id" {
+  # Set from the environment file. Plans run as idac-read, so asking Entra "who am I"
+  # would record the wrong owner.
+  type = string
+}
+
+variable "manifests" {
+  description = "The applications folder"
+  type        = string
+  default     = "../../../applications"
+}
+
+locals {
+  manifests = {
+    for file in fileset(var.manifests, "*.json") :
+    trimsuffix(file, ".json") => jsondecode(file("${var.manifests}/${file}"))
+  }
+
+  applications = {
+    for key, manifest in local.manifests : key => manifest
+    if manifest.lifecycle == "active" && manifest.createdFrom == "registration"
+  }
+
+  # An application left behind by an interrupted run is taken over instead of created again.
+  adopted = {
+    for key, manifest in local.applications : key => manifest.environments[var.environment].adoptObjectId
+    if can(manifest.environments[var.environment].adoptObjectId)
+  }
+}
+
+import {
+  for_each = local.adopted
+  to       = module.application[each.key].azuread_application.this
+  id       = "/applications/${each.value}"
+}
+
+module "application" {
+  source   = "../../modules/application"
+  for_each = local.applications
+
+  manifest        = each.value
+  environment     = var.environment
+  owner_object_id = var.deploy_object_id
+}
+
+output "applications" {
+  value = {
+    for key, app in module.application : key => { client_id = app.client_id, object_id = app.object_id }
+  }
+}

@@ -121,6 +121,11 @@
                 "type": "string"
               },
               "uniqueItems": true
+            },
+            "adoptObjectId": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "description": "Take over this existing application instead of creating one. See docs/runbooks/interrupted-release.md."
             }
           }
         },
@@ -135,6 +140,11 @@
                 "type": "string"
               },
               "uniqueItems": true
+            },
+            "adoptObjectId": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "description": "Take over this existing application instead of creating one. See docs/runbooks/interrupted-release.md."
             }
           }
         },
@@ -149,6 +159,11 @@
                 "type": "string"
               },
               "uniqueItems": true
+            },
+            "adoptObjectId": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "description": "Take over this existing application instead of creating one. See docs/runbooks/interrupted-release.md."
             }
           }
         }
