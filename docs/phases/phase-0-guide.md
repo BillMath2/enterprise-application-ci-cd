@@ -19,7 +19,7 @@ Use this guide to review everything that was done, or to rebuild it without the 
 | 9 | [GitHub environments](#9-github-environments) | ✅ Dev |
 | 10 | [The sign-in test](#10-the-sign-in-test) | ✅ Dev |
 | 11 | [The release pipeline](#11-the-release-pipeline) | ✅ Dev |
-| 12 | [Drills](#12-drills) | ⬜ Written, not yet run |
+| 12 | [Drills](#12-drills) | ✅ Dev |
 | 13 | [Test and Prod](#13-test-and-prod) | ⬜ |
 | 14 | [Problems found, and how they were fixed](#14-problems-found-and-how-they-were-fixed) | Ongoing |
 | 15 | [How to remove it all](#15-how-to-remove-it-all) | Reference |
@@ -354,7 +354,7 @@ An application made by hand is not in Terraform's records, so the next release s
 
 ## 12. Drills
 
-⬜ **Written, not yet run.** Each drill tries to break a control in Dev and passes only if the attempt is refused. None of them deploys anything.
+✅ **Run in Dev on December 11, 2026, and all passed.** Each drill tries to break a control in Dev and passes only if the attempt is refused. None of them deploys anything.
 
 **On GitHub,** open **Actions** > **Drills** > **Run workflow**. It shares the release queue, so it never runs during a release.
 
@@ -368,16 +368,51 @@ An application made by hand is not in Terraform's records, so the next release s
 | Deploy an older commit | `idac-deploy` | Refused, because a newer release already ran |
 | Leave an application behind as an interrupted run would, then plan | Both | The plan refuses to create a duplicate, then accepts taking it over. The stand-in is deleted afterwards |
 
+**Check:** each job's log ends with a line such as `3 of 3 drills passed`.
+
 **From your computer**
 
 | Drill | How | Passes if |
 | --- | --- | --- |
-| Run a job from another branch | Push a branch and start the **Drills** workflow on it | GitHub refuses the environments |
+| Run a job from another branch | Push a branch, start the **Drills** and **Release** workflows on it, then delete the branch | GitHub refuses the environments, and no job runs a single step |
 | Start three releases at once | Run the **Release** workflow three times quickly | All three finish, one at a time, and none is cancelled |
-| Lose the state file | Delete `deploy.tfstate` in the `state-deploy` container, undelete it, then run a release | The release finds nothing to change |
-| Look for leaks | Read a release's public log | It shows resource names and actions, never values or IDs |
+| Lose the state file | Delete `deploy.tfstate` and copy its last version back, as below. Then run a release | The restored file matches the original, and the release finds nothing to change |
+| Look for leaks | Search the public logs of a release that deployed and of one that did not, as below | Nothing is found |
 
-**Check:** each drill's log ends with a line such as `7 of 7 drills passed`.
+**To lose and restore the state file,** first check that no release or drill is running. Then, signed in to the Dev tenant:
+
+```powershell
+az account set --subscription <Dev subscription ID>
+$acct = 'stidacdevbae113fe'
+
+# 1. Note the version and the checksum. The lease must say "available": no run holds the lock.
+az storage blob show --account-name $acct --auth-mode login --container-name state-deploy --name deploy.tfstate --query "{version:versionId,md5:properties.contentSettings.contentMd5,lease:properties.lease.state}"
+
+# 2. Delete the file. Versioning keeps the old version.
+az storage blob delete --account-name $acct --auth-mode login --container-name state-deploy --name deploy.tfstate
+
+# 3. Copy the version from step 1 back.
+az storage blob copy start --account-name $acct --auth-mode login --destination-container state-deploy --destination-blob deploy.tfstate --source-uri "https://$acct.blob.core.windows.net/state-deploy/deploy.tfstate?versionid=<version from step 1>"
+```
+
+Run step 1 again. The checksum must match the first one. Then run the **Release** workflow.
+
+**To look for leaks,** open a release in **Actions**, download its logs, and search them for:
+
+- the Dev subscription ID, and `service-desk`'s object ID and client ID, from **Entra admin center** > **App registrations**
+- `eyJ` (the start of a token), `sig=` and `AccountKey` (storage access), `-----BEGIN` (a private key), `@barndogcorp` (a sign-in name), and `.onmicrosoft.com`
+
+None of them should appear. The only IDs should be the tenant and client IDs already in this repository, and GitHub's own worker, step and temporary file IDs.
+
+**Results, December 11, 2026**
+
+| Drill | Result |
+| --- | --- |
+| Drills on GitHub | 8 of 8 passed, in run 48860083895. The first run, 48857674648, blocked the duplicate but gave the wrong message. See section 14 |
+| Another branch | Every job in both runs was refused or skipped. None ran a step |
+| Three releases | All succeeded, one after another: 19:40 to 19:41, 19:41 to 19:42, and 19:42 to 19:43 UTC |
+| Lose the state file | The checksum matched after the restore, and the next release found no changes |
+| Look for leaks | Nothing found in release 48847145404, which created `service-desk`, or in 48861549476, which found no changes |
 
 ## 13. Test and Prod
 
