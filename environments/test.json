@@ -2,5 +2,10 @@
   "environment": "test",
   "tenantId": "221d9498-364a-45f5-9eca-8bb5c5f517c1",
   "customDomain": "test.barndogcorp.com",
-  "initialDomain": "barndogcorptest.onmicrosoft.com"
+  "initialDomain": "barndogcorptest.onmicrosoft.com",
+  "deployObjectId": "95a774ab-238e-44a8-8873-4e1ea7d9a582",
+  "clientIds": {
+    "deploy": "4bfbb5a7-ff93-449d-bf5c-9f1477ca97bd",
+    "read": "c4acffeb-b122-4fdb-b89d-cb060c130b82"
+  }
 }
