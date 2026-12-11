@@ -121,6 +121,11 @@ class Job:
         if result.code != 0:
             name = f"errors/{self.run}/{self.identity}-{args[0]}.txt"
             self.evidence.add(name, f"{result.err}\n{result.out}")
+            if "prevent_duplicate_names" in result.err:
+                raise PipelineError(
+                    "an application with this key or name already exists. "
+                    "See docs/runbooks/interrupted-release.md"
+                )
             raise PipelineError(f"terraform {args[0]} failed. Details are in evidence: {name}")
         return result.out
 

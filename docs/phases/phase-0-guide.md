@@ -391,6 +391,7 @@ An application made by hand is not in Terraform's records, so the next release s
 | The sign-in test failed one check | It tried to delete an application that does not exist, so the answer said nothing about permission | It now tries to write to a real application without changing it |
 | A removal rule missed some applications | Terraform addresses with a name in brackets were read wrongly | Fixed before release. A test found it |
 | The first release stopped at the plan step | Terraform creates a missing state file even when it only plans, and `idac-read` may not write | The administrator's setup creates the first file. See section 7, step 6 |
+| A drill's duplicate gave an unhelpful message | Terraform found the duplicate first and stopped, before the pipeline's own check, so the log said only that the plan failed | The pipeline now recognizes Terraform's error and points to the runbook. The duplicate was blocked either way |
 
 ## 15. How to remove it all
 
