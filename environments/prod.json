@@ -1,5 +1,10 @@
 {
   "environment": "prod",
   "tenantId": "93981eba-ea10-4b66-a2c6-1fb824b6645f",
-  "customDomain": "barndogcorp.com"
+  "customDomain": "barndogcorp.com",
+  "deployObjectId": "fd25c888-31dc-4043-ba17-864e07eb90fd",
+  "clientIds": {
+    "deploy": "6e2c9dca-b040-4b01-ade7-b671ef50959e",
+    "read": "258e860f-ca3b-46b4-a03e-086754d0150f"
+  }
 }

@@ -469,7 +469,7 @@ def github(shell: Shell, target: Target, manifest: dict, repository: str, apply:
         client_ids = {"read": "(not created yet)", "deploy": "(not created yet)"}
     owner_id = json.loads(shell.ok("gh", "api", f"repos/{repository}"))["owner"]["id"]
     for name, wanted in github_environments(target, client_ids, owner_id).items():
-        approval = "needs your approval" if wanted["reviewers"] else "no approval"
+        approval = "needs your approval, with no bypass" if wanted["reviewers"] else "no approval"
         verb = "setting" if apply else "would set"
         print(f"  {verb} environment {name}: main branch only, {approval}")
         for key, value in wanted["variables"].items():
@@ -479,6 +479,8 @@ def github(shell: Shell, target: Target, manifest: dict, repository: str, apply:
         path = f"repos/{repository}/environments/{name}"
         body = {
             "prevent_self_review": False,
+            # Otherwise an administrator can skip the approval.
+            "can_admins_bypass": False,
             "reviewers": wanted["reviewers"],
             "deployment_branch_policy": {
                 "protected_branches": False,
@@ -498,6 +500,8 @@ def github(shell: Shell, target: Target, manifest: dict, repository: str, apply:
         branches = json.loads(shell.ok("gh", "api", policies))["branch_policies"]
         if [(b["name"], b.get("type", "branch")) for b in branches] != [("main", "branch")]:
             raise BootstrapError(f"{name} accepts more than the main branch. Check it on GitHub.")
+        if json.loads(shell.ok("gh", "api", path)).get("can_admins_bypass") is not False:
+            raise BootstrapError(f"administrators can still bypass {name}. Check it on GitHub.")
 
 
 def run(root: Path, manifest: dict, environment: str, step: str, apply: bool) -> int:
