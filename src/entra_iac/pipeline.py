@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 import urllib.parse
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -22,6 +23,9 @@ PLAN_LIFETIME = timedelta(hours=24)
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
 GRAPH = "https://graph.microsoft.com"
 STORAGE = "https://storage.azure.com"
+# A new application can take a moment to appear everywhere in Entra, so verify looks again.
+LOOKS, LOOK_EVERY = 6, 10  # About a minute in all.
+sleep = time.sleep  # Replaced in tests.
 
 
 class PipelineError(Exception):
@@ -237,6 +241,17 @@ def application_problems(app: dict, owners: list[str], trusts: int, deploy_id: s
     return problems
 
 
+def visible_applications(job: Job, keys: set[str]) -> list[dict]:
+    """List the applications, looking again for a while if an expected one is not there yet."""
+    for look in range(1, LOOKS + 1):
+        found = job.applications()
+        notes = {a.get("notes") for a in found}
+        if look == LOOKS or all(plan_rules.KEY_PREFIX + key in notes for key in keys):
+            break
+        sleep(LOOK_EVERY)
+    return found
+
+
 def verify(job: Job) -> None:
     if problem := jobs_problem(job.env):
         raise PipelineError(problem)
@@ -247,7 +262,7 @@ def verify(job: Job) -> None:
         for key, app in job.repo.applications.items()
         if app["lifecycle"] == "active" and app["createdFrom"] == "registration"
     }
-    found = job.applications()
+    found = visible_applications(job, expected)
     token, lines, problems = job.token(GRAPH), [], []
 
     def read(path: str) -> dict:

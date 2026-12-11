@@ -349,33 +349,33 @@ The next phase does not start until both are done.
 
 **Build: repository**
 
-- Add the layout, schemas, lock files, CODEOWNERS, architecture decisions, and a short threat model covering workflow compromise, privilege escalation, changes crossing environments, and administrator lockout.
-- Block force pushes to `main`, and protect it with one required check that uses `if: always()` and fails unless every other CI job passed. Requiring the jobs directly is not enough, because a job skipped by a condition counts as a success. Avoid path filters on that workflow, because they leave the check pending. [Required checks](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks)
-- Require approval for workflow runs from all external contributors. Allow only selected actions, pinned to commit SHAs. Make the default token read-only. Turn on secret scanning with push protection. [Actions settings](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository)
+- Add the layout, schemas, lock files, CODEOWNERS, architecture decisions, and a short threat model covering workflow compromise, privilege escalation, changes crossing environments, and administrator lockout. **Done December 11, 2026.**
+- Block force pushes to `main`, and protect it with one required check that uses `if: always()` and fails unless every other CI job passed. Requiring the jobs directly is not enough, because a job skipped by a condition counts as a success. Avoid path filters on that workflow, because they leave the check pending. [Required checks](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks) **Done December 11, 2026.**
+- Require approval for workflow runs from all external contributors. Allow only selected actions, pinned to commit SHAs. Make the default token read-only. Turn on secret scanning with push protection. [Actions settings](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository) **Done December 11, 2026.**
 
 **Build: bootstrap and pipeline**
 
-- Write a bootstrap that an administrator runs once per tenant. A small script creates the storage; Terraform then creates `idac-read`, `idac-deploy`, and their trusts and permissions; a last step creates the GitHub environments. The emergency exclusion and pilot groups wait for Phase 6, because protecting a group from ordinary group administrators needs P1 and must be chosen when the group is created. Get Dev working first, then run it unchanged for Test and Prod.
-- Build the reusable workflow, guardrails, plan comparison, sanitized summary, tenant lock, and stale-release check.
-- Build the Python Graph client with paging, bounded polling, `Retry-After` handling, and redaction. After an unclear timeout it looks for the object before trying to create it again.
-- Deploy the first version of `service-desk`: one app registration, with nothing else attached.
+- Write a bootstrap that an administrator runs once per tenant. A small script creates the storage; Terraform then creates `idac-read`, `idac-deploy`, and their trusts and permissions; a last step creates the GitHub environments. The emergency exclusion and pilot groups wait for Phase 6, because protecting a group from ordinary group administrators needs P1 and must be chosen when the group is created. Get Dev working first, then run it unchanged for Test and Prod. **Done December 11, 2026:** the GitHub step also turns off administrator bypass, which GitHub allows by default.
+- Build the reusable workflow, guardrails, plan comparison, sanitized summary, tenant lock, and stale-release check. **Done December 11, 2026.**
+- Build the Python Graph client with paging, bounded polling, `Retry-After` handling, and redaction. After an unclear timeout it looks for the object before trying to create it again. **Done December 11, 2026:** paging, `Retry-After` handling, and sanitized output; verify looks again for about a minute when a new application is not visible yet. Terraform, not Python, creates objects in Phase 0, so Terraform's duplicate refusal and the [interrupted release runbook](docs/runbooks/interrupted-release.md) cover the timeout case.
+- Deploy the first version of `service-desk`: one app registration, with nothing else attached. **Done December 11, 2026,** in all three tenants.
 
 **Done when**
 
-- One commit reaches Dev, Test, and Prod. A second run finds no changes, skips the write jobs, and still passes.
-- The same bootstrap set up all three tenants, with differences only in the environment manifests.
-- Sign-in works with no stored secret. A job using the wrong repository, branch, environment, or tenant is refused, and pull requests cannot get a token.
-- The Prod write job cannot start before approval.
-- These are all rejected: a plan that changed after approval, a plan older than 24 hours, a stale release, and an undeclared delete or replace.
-- A failed, cancelled, or skipped verification in Dev or Test stops the release.
-- Three releases queued for one tenant all run in order, one at a time, and none is cancelled, even while one waits for approval.
-- `idac-read` cannot change state or any tenant object, and no pipeline identity can alter or delete an existing evidence record.
-- An interrupted run is completed without creating a duplicate, and an earlier state version is restored on a fresh runner.
+- One commit reaches Dev, Test, and Prod. A second run finds no changes, skips the write jobs, and still passes. (Passed December 11, 2026.)
+- The same bootstrap set up all three tenants, with differences only in the environment manifests. (Passed December 11, 2026.)
+- Sign-in works with no stored secret. A job using the wrong repository, branch, environment, or tenant is refused, and pull requests cannot get a token. (Passed December 11, 2026. The wrong repository is ruled out by the trust settings, which name this repository by its permanent ID, rather than by a live attempt.)
+- The Prod write job cannot start before approval. (Passed December 11, 2026.)
+- These are all rejected: a plan that changed after approval, a plan older than 24 hours, a stale release, and an undeclared delete or replace. (Passed December 11, 2026.)
+- A failed, cancelled, or skipped verification in Dev or Test stops the release. (Passed December 11, 2026, with a failed verification in Dev.)
+- Three releases queued for one tenant all run in order, one at a time, and none is cancelled, even while one waits for approval. (Passed in Dev on December 11, 2026, with nothing waiting for approval. The approval case moves to Phase 1, whose first approved edit is a real change to Prod.)
+- `idac-read` cannot change state or any tenant object, and no pipeline identity can alter or delete an existing evidence record. (Passed December 11, 2026.)
+- An interrupted run is completed without creating a duplicate, and an earlier state version is restored on a fresh runner. (Passed December 11, 2026.)
 - An emergency account has signed in to each tenant, and the tests are recorded. (Passed December 11, 2026.)
-- Public logs contain nothing beyond the sanitized summaries.
+- Public logs contain nothing beyond the sanitized summaries. (Passed December 11, 2026.)
 - The [Phase 0 guide](docs/phases/phase-0-guide.md) is complete, and Codex has reviewed everything built in this phase and signed off.
 
-**Evidence:** architecture and trust diagrams, threat model, permission register, one full release run, and a recorded approval.
+**Evidence:** architecture and trust diagrams, threat model, permission register, one full release run, and a recorded approval. The diagrams and register are in [Architecture](docs/architecture.md).
 
 ### Phase 1 — Automated application registration
 
@@ -390,6 +390,7 @@ Adopting an application that `idac-deploy` does not own is an administrator acti
 **Done when**
 
 - A manifest creates exactly one application, a second run changes nothing, and an approved edit changes only the managed fields.
+- While the first approved edit waits for approval in Prod, two more releases are queued. All three run in order, one at a time, and none is cancelled. (Carried over from Phase 0.)
 - Bad redirect URIs, conflicting logical keys, and wrong tenant mappings fail in CI.
 - `idac-deploy` cannot modify an application it does not own, or add credentials to a privileged one.
 - Entra itself refuses a new client secret.

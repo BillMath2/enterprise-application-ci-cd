@@ -1,5 +1,7 @@
 import base64
+import io
 import json
+import urllib.error
 
 import pytest
 
@@ -80,3 +82,57 @@ def test_settings_must_match_the_manifest(monkeypatch, name):
     monkeypatch.setattr(signin, "call", unexpected)
     assert signin.run(MANIFEST, {**ENV, name: "other"}) == 1
     assert signin.run({"tenantId": "tenant"}, ENV) == 1
+
+
+class Response:
+    status = 200
+
+    def read(self):
+        return b"{}"
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+def answers(monkeypatch, *replies):
+    """Answer each request with the next (status, Retry-After) pair, as urllib would."""
+    replies, methods, waits = list(replies), [], []
+
+    def urlopen(request, timeout):
+        methods.append(request.get_method())
+        status, retry_after = replies.pop(0)
+        if status == 200:
+            return Response()
+        headers = {"Retry-After": retry_after} if retry_after else {}
+        raise urllib.error.HTTPError(request.full_url, status, "error", headers, io.BytesIO(b"{}"))
+
+    monkeypatch.setattr(signin.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(signin, "sleep", waits.append)
+    return methods, waits
+
+
+def test_a_request_waits_as_long_as_microsoft_asks(monkeypatch):
+    methods, waits = answers(monkeypatch, (429, "7"), (200, None))
+    assert signin.call("GET", "https://graph.example")[0] == 200
+    assert waits == [7.0]
+
+
+def test_a_read_tries_again_when_the_service_is_briefly_down(monkeypatch):
+    methods, waits = answers(monkeypatch, (503, None), (200, None))
+    assert signin.call("GET", "https://graph.example")[0] == 200
+    assert waits == [2.0]
+
+
+def test_waiting_is_limited(monkeypatch):
+    methods, waits = answers(monkeypatch, *[(429, "600")] * signin.TRIES)
+    assert signin.call("GET", "https://graph.example")[0] == 429
+    assert waits == [signin.LONGEST_WAIT] * (signin.TRIES - 1)
+
+
+def test_a_write_is_not_repeated_after_a_timeout(monkeypatch):
+    methods, waits = answers(monkeypatch, (504, None))
+    assert signin.call("POST", "https://graph.example", data=b"{}")[0] == 504
+    assert (methods, waits) == (["POST"], [])
