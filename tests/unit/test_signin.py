@@ -52,7 +52,8 @@ def test_passes_and_never_prints_a_token(monkeypatch, capsys):
 @pytest.mark.parametrize(
     ("overrides", "label"),
     [
-        ({"DELETE": 404}, "cannot delete an application"),
+        ({"PATCH": 204}, "cannot change an application: got HTTP 204"),
+        ({"PATCH": 404}, "cannot change an application: got HTTP 404"),
         ({"/state-deploy/": 201}, "cannot write state"),
         ({"/evidence/": 201}, "cannot change evidence"),
         ({"GET https://graph": 403}, "can read applications"),

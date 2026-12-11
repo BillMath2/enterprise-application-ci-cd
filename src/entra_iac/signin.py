@@ -15,7 +15,6 @@ from collections.abc import Mapping
 from email.utils import formatdate
 
 AUDIENCE = "api://AzureADTokenExchange"
-NOBODY = "00000000-0000-0000-0000-000000000000"
 
 
 def call(method: str, url: str, token: str = "", data: bytes | None = None, **headers) -> tuple:
@@ -73,8 +72,11 @@ def exchange(assertion: str, env: Mapping[str, str], resource: str) -> str:
     return json.loads(body)["access_token"]
 
 
-def checks(graph: str, storage: str, env: Mapping[str, str]) -> list[tuple[str, bool]]:
-    """Each write below must be refused, and none could damage anything if it were not."""
+def checks(graph: str, storage: str, env: Mapping[str, str]) -> list[tuple[str, int, int]]:
+    """Return each check with the HTTP status it got and the one it must get.
+
+    Every write must be refused, and none could damage anything if it were not.
+    """
     account = f"https://{env['STATE_STORAGE_ACCOUNT']}.blob.core.windows.net"
     name = f"signin-test/{env['GITHUB_RUN_ID']}-{env['GITHUB_RUN_ATTEMPT']}.txt"
     blob = {"x_ms_version": "2021-12-02", "x_ms_blob_type": "BlockBlob"}
@@ -82,18 +84,21 @@ def checks(graph: str, storage: str, env: Mapping[str, str]) -> list[tuple[str, 
     def put(container: str) -> int:
         return call("PUT", f"{account}/{container}/{name}", storage, b"sign-in test\n", **blob)[0]
 
-    applications = "https://graph.microsoft.com/v1.0/applications"
+    # Try to write this identity's own notes back unchanged. The object must be real, because
+    # Graph can report a made-up ID as missing before it considers permission.
+    me = f"https://graph.microsoft.com/v1.0/applications(appId='{env['AZURE_CLIENT_ID']}')"
+    read, body = call("GET", f"{me}?$select=notes", graph)
+    same = json.dumps({"notes": json.loads(body).get("notes")}).encode() if read == 200 else b"{}"
+    write = call("PATCH", me, graph, same, Content_Type="application/json")[0]
     listing = f"{account}/state-deploy?restype=container&comp=list&maxresults=1"
+    state = call("GET", listing, storage, x_ms_version="2021-12-02")[0]
     return [
-        ("can read applications", call("GET", f"{applications}?$top=1", graph)[0] == 200),
-        (
-            "cannot delete an application",
-            call("DELETE", f"{applications}/{NOBODY}", graph)[0] == 403,
-        ),
-        ("can read state", call("GET", listing, storage, x_ms_version="2021-12-02")[0] == 200),
-        ("cannot write state", put("state-deploy") == 403),
-        ("can add evidence", put("evidence") == 201),
-        ("cannot change evidence", put("evidence") == 409),
+        ("can read applications", read, 200),
+        ("cannot change an application", write, 403),
+        ("can read state", state, 200),
+        ("cannot write state", put("state-deploy"), 403),
+        ("can add evidence", put("evidence"), 201),
+        ("cannot change evidence", put("evidence"), 409),
     ]
 
 
@@ -111,6 +116,9 @@ def run(manifest: dict, env: Mapping[str, str] = os.environ) -> int:
         return 1
     print("PASS  signed in with no stored secret")
     results = checks(graph, storage, env)
-    for label, passed in results:
-        print(f"{'PASS' if passed else 'FAIL'}  {label}")
-    return 0 if all(passed for _, passed in results) else 1
+    for label, status, wanted in results:
+        if status == wanted:
+            print(f"PASS  {label}")
+        else:
+            print(f"FAIL  {label}: got HTTP {status}, expected {wanted}")
+    return 0 if all(status == wanted for _, status, wanted in results) else 1
