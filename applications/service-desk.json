@@ -6,8 +6,14 @@
   "lifecycle": "active",
   "createdFrom": "registration",
   "environments": {
-    "dev": {},
-    "test": {},
-    "prod": {}
+    "dev": {
+      "redirectUris": ["https://service-desk.dev.barndogcorp.com/signin-oidc"]
+    },
+    "test": {
+      "redirectUris": ["https://service-desk.test.barndogcorp.com/signin-oidc"]
+    },
+    "prod": {
+      "redirectUris": ["https://service-desk.barndogcorp.com/signin-oidc"]
+    }
   }
 }
