@@ -1,0 +1,13 @@
+{
+  "key": "sample-app",
+  "purpose": "Sample for the Terraform test",
+  "businessOwner": "identity-team",
+  "technicalOwner": "identity-team",
+  "lifecycle": "active",
+  "createdFrom": "registration",
+  "environments": {
+    "dev": {},
+    "test": {},
+    "prod": {}
+  }
+}
