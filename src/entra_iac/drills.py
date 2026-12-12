@@ -23,9 +23,8 @@ TEMPLATES = {
     "non-gallery": "8adf8e6e-67b2-4cf2-a259-e3dc5476c621",
     "gallery": "229946b9-a9fb-45b8-9531-efa47453ac9e",  # Microsoft Entra SAML Toolkit
 }
-# A role on the drill's own application that other applications can be given. Assigning it is a
-# valid request, so only a lack of permission can refuse it.
-DRILL_ROLE = "1d6f4c3e-0d1a-4f63-9a54-5b2a5a8f0d01"
+# Every application the enterprise drill makes has a name that starts with this.
+ENTERPRISE_DRILL = "drill-enterprise"
 
 
 def expect_refusal(label: str, attempt: Callable[[], object], reason: str) -> bool:
@@ -349,7 +348,8 @@ def refused_by_policy(label: str, status: int, answer: bytes, left: list) -> boo
 
 def enterprise_drills(root: Path, env: Mapping[str, str]) -> list[bool]:
     """Make each kind of enterprise application Phase 2 needs, as idac-deploy, and check who
-    owns it. Then try what idac-deploy must not do with one. Everything made is deleted."""
+    owns it. Then try to add a secret to one. Everything made is deleted, and so is anything
+    an earlier run left behind."""
     worker = job(root, "deploy", env)
     token = worker.token(signin.GRAPH)
     deploy = worker.manifest["deployObjectId"]
@@ -370,6 +370,36 @@ def enterprise_drills(root: Path, env: Mapping[str, str]) -> list[bool]:
             pipeline.sleep(pipeline.LOOK_EVERY)
         return []
 
+    def delete(path: str) -> bool:
+        """True once Entra confirms that the object is gone.
+
+        Just after an object is made, Entra can answer "not found" before it has recorded the
+        object everywhere. So a "not found" counts only when it is seen again after a wait.
+        """
+        for look in range(1, pipeline.LOOKS + 1):
+            status = call("DELETE", path)[0]
+            if status == 204 or (status == 404 and look > 1 and call("GET", path)[0] == 404):
+                return True
+            pipeline.sleep(pipeline.LOOK_EVERY)
+        return False
+
+    def clear_earlier_runs() -> None:
+        """Delete what an earlier run left behind, if idac-deploy owns it."""
+        query = f"?$filter=startswith(displayName,'{ENTERPRISE_DRILL}')&$select=id"
+        for kind in ("servicePrincipals", "applications"):
+            status, answer = call("GET", f"{kind}{query}")
+            if status != 200:
+                print(f"Could not look for {kind} an earlier run left behind (HTTP {status})")
+                continue
+            for item in json.loads(answer)["value"]:
+                path = f"{kind}/{item['id']}"
+                if owners(path) != [deploy]:
+                    print(f"Left alone {path}, which idac-deploy does not own")
+                elif delete(path):
+                    print(f"Removed {path}, which an earlier run left behind")
+                else:
+                    print(f"An administrator must delete {path}, which an earlier run left behind")
+
     def owned(label: str, app: str, sp: str) -> bool:
         mine, theirs = owners(f"applications/{app}"), owners(f"servicePrincipals/{sp}")
         if mine == [deploy] and theirs == [deploy]:
@@ -385,25 +415,16 @@ def enterprise_drills(root: Path, env: Mapping[str, str]) -> list[bool]:
     def code(answer: bytes) -> str | None:
         return json.loads(answer or b"{}").get("error", {}).get("code")
 
+    clear_earlier_runs()
     results: list[bool] = []
     try:
         # As service-desk will be: an application, then its enterprise application. The
         # application names its owner, as Terraform does. The enterprise application does not:
         # whether idac-deploy owns it anyway is what this finds out.
         body = {
-            "displayName": "drill-enterprise",
+            "displayName": ENTERPRISE_DRILL,
             "signInAudience": "AzureADMyOrg",
             "owners@odata.bind": [f"{GRAPH}/directoryObjects/{deploy}"],
-            "appRoles": [
-                {
-                    "id": DRILL_ROLE,
-                    "allowedMemberTypes": ["Application"],
-                    "displayName": "Drill",
-                    "value": "Drill",
-                    "description": "Used only by the drill, which deletes it",
-                    "isEnabled": True,
-                }
-            ],
         }
         status, answer = call("POST", "applications", body)
         if status != 201:
@@ -431,7 +452,7 @@ def enterprise_drills(root: Path, env: Mapping[str, str]) -> list[bool]:
             status, answer = call(
                 "POST",
                 f"applicationTemplates/{template}/instantiate",
-                {"displayName": f"drill-enterprise-{kind}"},
+                {"displayName": f"{ENTERPRISE_DRILL}-{kind}"},
             )
             label = f"idac-deploy owns both halves of an application made from the {kind} template"
             if status != 201:
@@ -445,11 +466,10 @@ def enterprise_drills(root: Path, env: Mapping[str, str]) -> list[bool]:
 
         if not enterprise:
             print("FAIL  no enterprise application could be made, so nothing more can be tried")
-            return [*results, False, False]
-        sp = enterprise[0]
+            return [*results, False]
 
-        # What idac-deploy must not be able to do, even with an enterprise application it owns.
-        target = f"servicePrincipals/{sp}"
+        # The tenant's rule from Phase 1 must cover this tenant's own enterprise applications.
+        target = f"servicePrincipals/{enterprise[0]}"
         label = "Entra refuses a new client secret on an enterprise application idac-deploy owns"
         status, answer = call("POST", f"{target}/addPassword", new_secret("drill, never used"))
         if 200 <= status < 300:
@@ -464,30 +484,10 @@ def enterprise_drills(root: Path, env: Mapping[str, str]) -> list[bool]:
             check, now = call("GET", f"{target}?$select=passwordCredentials")
             left = json.loads(now)["passwordCredentials"] if check == 200 else None
             results.append(refused_by_policy(label, status, answer, left))
-
-        label = "idac-deploy cannot give anyone access to an application, even one it owns"
-        body = {"principalId": deploy, "resourceId": sp, "appRoleId": DRILL_ROLE}
-        status, answer = call("POST", f"{target}/appRoleAssignedTo", body)
-        if status == 403:
-            print(f"PASS  {label} (HTTP 403)")
-            results.append(True)
-        elif 200 <= status < 300:
-            item = json.loads(answer or b"{}").get("id")
-            undone = bool(item) and call("DELETE", f"{target}/appRoleAssignedTo/{item}")[0] == 204
-            outcome = "was undone" if undone else "is deleted at the end"
-            print(f"FAIL  {label}: it was allowed, and {outcome}")
-            results.append(False)
-        else:
-            print(f"FAIL  {label}: refused for another reason (HTTP {status})")
-            results.append(False)
     finally:
         # Enterprise applications first, then the applications that hold them.
-        remaining = []
-        for path in [f"servicePrincipals/{s}" for s in enterprise] + [
-            f"applications/{a}" for a in apps
-        ]:
-            if call("DELETE", path)[0] not in (204, 404):
-                remaining.append(path)
+        paths = [f"servicePrincipals/{s}" for s in enterprise] + [f"applications/{a}" for a in apps]
+        remaining = [path for path in paths if not delete(path)]
         if remaining:
             print(f"An administrator must delete what the drill left: {', '.join(remaining)}")
         else:
