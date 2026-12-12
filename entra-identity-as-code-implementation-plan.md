@@ -370,7 +370,7 @@ The next phase does not start until both are done.
 - A failed, cancelled, or skipped verification in Dev or Test stops the release. (Passed December 11, 2026, with a failed verification in Dev.)
 - Three releases queued for one tenant all run in order, one at a time, and none is cancelled, even while one waits for approval. (Passed in Dev on December 11, 2026, with nothing waiting for approval. The approval case moves to Phase 1, whose first approved edit is a real change to Prod.)
 - `idac-read` cannot change state or any tenant object, and no pipeline identity can alter or delete an existing evidence record. (Passed December 11, 2026.)
-- An interrupted run is completed without creating a duplicate, and an earlier state version is restored on a fresh runner. (Passed December 11, 2026.)
+- An interrupted run is completed without creating a duplicate, and an earlier state version is restored on a fresh runner. (Passed December 11, 2026. In Dev, `service-desk` was removed from state, the next release refused, and the runbook's pull request took over the same object.)
 - An emergency account has signed in to each tenant, and the tests are recorded. (Passed December 11, 2026.)
 - Public logs contain nothing beyond the sanitized summaries. (Passed December 11, 2026.)
 - The [Phase 0 guide](docs/phases/phase-0-guide.md) is complete, and Codex has reviewed everything built in this phase and signed off.

@@ -19,7 +19,7 @@ A run probably created the application and then stopped before saving its ID. Do
    }
    ```
 
-5. Merge the change through a pull request. The plan should say `adopt`, not `create`.
+5. Merge the change through a pull request. The plan should say `adopt`, not `create`. It also names `prevent_duplicate_names`, a setting Terraform keeps for itself. That is not a change to the application.
 6. Once the release is verified, remove the line in another pull request. Leaving it does no harm.
 
 ## The state is locked

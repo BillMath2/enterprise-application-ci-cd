@@ -398,7 +398,7 @@ An application made by hand is not in Terraform's records, so the next release s
 | Deploy with a plan that changed | `idac-deploy` | Refused before applying |
 | Deploy with a plan 25 hours old | `idac-deploy` | Refused before applying |
 | Deploy an older commit | `idac-deploy` | Refused, because a newer release already ran |
-| Leave an application behind as an interrupted run would, then plan | Both | The plan refuses to create a duplicate, then accepts taking it over. The stand-in is deleted afterwards |
+| Leave an application behind as an interrupted run would, then plan | Both | The plan refuses to create a duplicate, then accepts taking it over. The stand-in is deleted afterwards. This checks the plan only. **Finish an interrupted run**, below, does the whole recovery |
 
 **Check:** each job's log ends with a line such as `3 of 3 drills passed`.
 
@@ -410,6 +410,7 @@ An application made by hand is not in Terraform's records, so the next release s
 | Start three releases at once | Run the **Release** workflow three times quickly | All three finish, one at a time, and none is cancelled |
 | Lose the state file | Delete `deploy.tfstate` and copy its last version back, as below. Then run a release | The restored file matches the original, and the release finds nothing to change |
 | Look for leaks | Search the public logs of a release that deployed and of one that did not, as below | Nothing is found |
+| Finish an interrupted run | Make Dev's state forget `service-desk`, as below, and run a release. Then follow the [runbook](../runbooks/interrupted-release.md) | Dev refuses to make a second one, the runbook's pull request passes its checks, Dev takes over the same application, and removing the line again changes nothing |
 | Fail a verification | In Dev, register an empty application and set its internal note to `idac:service-desk`, so two applications claim that key. Run a release. Then delete it and run a release again | Dev's verify fails, Test and Prod are skipped, and the second release passes everywhere |
 
 **To lose and restore the state file,** first check that no release or drill is running. Then, signed in to the Dev tenant:
@@ -430,6 +431,20 @@ az storage blob copy start --account-name $acct --auth-mode login --destination-
 
 Run step 1 again. The checksum must match the first one. Then run the **Release** workflow.
 
+**To finish an interrupted run,** first check that no release or drill is running, and note the state file's version as in step 1 above. Then, signed in to the Dev tenant:
+
+```powershell
+Push-Location <repository folder>\terraform\stacks\deploy
+$env:ARM_USE_CLI = 'true'
+terraform init -reconfigure "-backend-config=storage_account_name=stidacdevbae113fe" "-backend-config=tenant_id=bae113fe-c5a7-4575-8bc6-83b53fc19e4d"
+$addr = 'module.application[\"service-desk\"].azuread_application.this'
+terraform state show $addr   # Note the object_id
+terraform state rm $addr     # Entra keeps the application. Only Terraform's record of it goes
+Pop-Location
+```
+
+The backslashes before the quotes are needed in Windows PowerShell 5.1. Run the **Release** workflow: Dev must stop with "an application with this key or name already exists". Then follow the runbook from step 1. Once the release after its pull request has verified, run `terraform state show $addr` again: `object_id` must be the one you noted.
+
 **To look for leaks,** open a release in **Actions**, download its logs, and search them for:
 
 - the Dev subscription ID, and `service-desk`'s object ID and client ID, from **Entra admin center** > **App registrations**
@@ -446,6 +461,7 @@ None of them should appear. The only IDs should be the tenant and client IDs alr
 | Three releases | All succeeded, one after another: 19:40 to 19:41, 19:41 to 19:42, and 19:42 to 19:43 UTC |
 | Lose the state file | The checksum matched after the restore, and the next release found no changes |
 | Look for leaks | Nothing found in release 48847145404, which created `service-desk`, or in 48861549476, which found no changes. Later, nothing from any tenant was found in 48876564312, the first release to all three |
+| Finish an interrupted run | Run 48901873588 stopped at Dev with "already exists", and Test and Prod were skipped. The runbook's pull request (#16) first failed its checks: see section 14. After the fix (#17), run 48904145018 took over `service-desk` in Dev and verified it, and the state held the same object ID as before. Removing the line (#18) left nothing to change, in run 48904767275 |
 | Fail a verification | Run 48890697907: Dev's verify stopped with `expected one application, found 2`, and Test and Prod were skipped. After the stand-in was deleted, run 48890890461 passed in all three |
 
 ## 13. Test and Prod
@@ -475,6 +491,7 @@ The setup only adds things. Prod's existing users and applications (section 4) w
 | A removal rule missed some applications | Terraform addresses with a name in brackets were read wrongly | Fixed before release. A test found it |
 | The first release stopped at the plan step | Terraform creates a missing state file even when it only plans, and `idac-read` may not write | The administrator's setup creates the first file. See section 7, step 6 |
 | `prod` needed approval, but an administrator could skip it | GitHub lets administrators bypass an environment's rules unless that is turned off, and the setup did not turn it off | The setup now turns it off for every environment, and checks that GitHub kept the setting. Found before Prod was in the release |
+| The runbook's recovery could not be merged | The Terraform test planned the real application files against an imitation provider, which cannot import, so a pull request adding `adoptObjectId` failed the required check | The test now plans sample files of its own. Found when the recovery was done for real |
 | A drill's duplicate gave an unhelpful message | Terraform found the duplicate first and stopped, before the pipeline's own check, so the log said only that the plan failed | The pipeline now recognizes Terraform's error and points to the runbook. The duplicate was blocked either way |
 
 ## 15. How to remove it all
