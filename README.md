@@ -10,7 +10,7 @@ The diagram shows the finished design. The status below shows what exists today.
 
 ## Status
 
-**Phase 0 of 10 is complete, and signed off on December 11, 2026. Phase 1 is built and tested in all three tenants, and is waiting for review:** see its [guide](docs/phases/phase-1-guide.md).
+**Phases 0 and 1 are complete, and were signed off on December 11 and 12, 2026.** See the [Phase 0](docs/phases/phase-0-guide.md) and [Phase 1](docs/phases/phase-1-guide.md) guides.
 
 | Built | Planned |
 | --- | --- |

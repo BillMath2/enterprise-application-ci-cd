@@ -1,6 +1,6 @@
 # Phase 1: what was built, and how to build it by hand
 
-**Built and tested in all three tenants on December 12, 2026.** Codex reviewed it and asked for five fixes, all now made: see section 7.
+**Signed off on December 12, 2026.** Everything in Phase 1 is built and tested in all three tenants. Codex reviewed it in two rounds, and all five of its findings were fixed: see section 7.
 
 Phase 1 makes applications from reviewed files, and makes Entra itself refuse what the files never allow. Use this guide to review what was done, or to rebuild it without the scripts. It builds on [Phase 0](phase-0-guide.md), whose [values](phase-0-guide.md#values-used-below) (tenant IDs, storage accounts) are used here too. For every identity and permission, see [Architecture](../architecture.md).
 

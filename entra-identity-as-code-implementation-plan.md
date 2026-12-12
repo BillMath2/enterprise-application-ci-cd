@@ -394,7 +394,7 @@ Adopting an application that `idac-deploy` does not own is an administrator acti
 - Bad redirect URIs, conflicting logical keys, and wrong tenant mappings fail in CI. (Passed December 12, 2026. Each rule has a test that breaks it on purpose, in the required `ci` check.)
 - `idac-deploy` cannot modify an application it does not own, or add credentials to a privileged one. (Passed December 12, 2026, in Dev. Entra refused every attempt on `idac-read` and on `idac-deploy` itself, and the plan refused to adopt an application `idac-deploy` does not own.)
 - Entra itself refuses a new client secret. (Passed December 12, 2026: for `idac-deploy` in Dev, and for an administrator in Test and Prod, with `CredentialTypeNotAllowedAsPerAppPolicy`.)
-- The [Phase 1 guide](docs/phases/phase-1-guide.md) is complete, and Codex has reviewed everything built in this phase and signed off.
+- The [Phase 1 guide](docs/phases/phase-1-guide.md) is complete, and Codex has reviewed everything built in this phase and signed off. (Signed off December 12, 2026, after two rounds. Its five findings were fixed, including one blocker: taking over an application older than the tenant's rule.)
 
 **Evidence:** a reviewed manifest, sanitized plan, the resulting registration, and the refused attempts.
 
@@ -677,6 +677,7 @@ The documentation does not settle these. Test each one, record the result as a d
 | What is the exact OIDC subject for an environment in the new format? | 0 | **Answered:** GitHub's API reports the prefix for this repository, and the sign-in test confirmed the whole value |
 | Can `idac-read` plan with read-only access to state and locking turned off? | 0 | **Answered:** only once a state file exists, because Terraform creates a missing one even when planning. The setup creates it |
 | Does the app management policy work with template applications and SAML certificates? | 1, 4 | Exempt those applications. **Partly answered:** the policy is set (Phase 1). Template applications are tested in Phase 2, SAML certificates in Phase 4 |
+| Does the app management policy's rule for service principals cover this tenant's own service principals, or only those from other tenants? | 2 | Verify and the Phase 8 scan check service principals for secrets |
 | Does `idac-deploy` own both halves of an application it creates from a template, or can it make itself the owner? | 2 | Add read-only `Directory.Read.All`, which Graph lists for adding a service principal owner; otherwise an administrator creates the pair |
 | Can `idac-deploy` assign users to applications it owns? | 2 | Keep assigning test users by hand |
 | Can `idac-deploy` assign an existing claims policy without policy write access? | 4 | Assign it with Python, or in the bootstrap |
