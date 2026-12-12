@@ -197,7 +197,8 @@ class EnterpriseWorker(Worker):
 def tenant(monkeypatch, *changes):
     """Answer as a tenant where everything behaves as expected, apart from the changes given.
 
-    Each answer is (method, text in the URL, (status, body)). The first match wins.
+    Each answer is (method, text in the URL, (status, body)). The first match wins. Text that
+    ends with "$" must end the URL.
     """
     usual = [
         # The most specific first: creating an enterprise application shares its address prefix.
@@ -215,7 +216,7 @@ def tenant(monkeypatch, *changes):
             "229946b9",
             (201, b'{"application": {"id": "a3"}, "servicePrincipal": {"id": "s3"}}'),
         ),
-        ("POST", "/servicePrincipals", (201, b'{"id": "s1"}')),
+        ("POST", "/servicePrincipals$", (201, b'{"id": "s1"}')),
         ("POST", "/applications", (201, b'{"id": "a1", "appId": "c1"}')),
         ("DELETE", "", (204, b"")),
     ]
@@ -224,7 +225,8 @@ def tenant(monkeypatch, *changes):
     def call(method, url, token="", data=None, **headers):
         calls.append((method, url))
         for wanted, part, answer in [*changes, *usual]:
-            if method == wanted and part in url:
+            found = url.endswith(part[:-1]) if part.endswith("$") else part in url
+            if method == wanted and found:
                 return answer
         return 404, b"{}"
 
@@ -303,3 +305,45 @@ def test_nothing_is_left_when_the_first_step_fails(monkeypatch, tmp_path, capsys
         drills.enterprise_drills(tmp_path, {})
     assert [c for c in calls if c[0] == "DELETE"] == []
     assert "Removed the drill's 0 application(s)" in capsys.readouterr().out
+
+
+def test_an_enterprise_application_that_cannot_be_added_is_reported_and_the_rest_run(
+    monkeypatch, tmp_path, capsys
+):
+    calls = tenant(monkeypatch, ("POST", "/servicePrincipals$", (403, DENIED)))
+    results = drills.enterprise_drills(tmp_path, {})
+    assert results[:3] == [False, True, True]
+    out = capsys.readouterr().out
+    assert "it could not add one (HTTP 403: Authorization_RequestDenied)" in out
+    # It tried for about a minute before calling the refusal final.
+    tries = [c for c in calls if c[0] == "POST" and c[1].endswith("/servicePrincipals")]
+    assert len(tries) == drills.pipeline.LOOKS
+    # The other attempts use the enterprise application a template made.
+    assert ("POST", f"{drills.GRAPH}/servicePrincipals/s2/addPassword") in calls
+
+
+def test_an_enterprise_application_that_takes_a_moment_is_still_added(monkeypatch, tmp_path):
+    answers = iter([(403, DENIED), (201, b'{"id": "s1"}')])
+    calls = tenant(monkeypatch)
+    usual = drills.signin.call
+
+    def call(method, url, token="", data=None, **headers):
+        if method == "POST" and url.endswith("/servicePrincipals"):
+            calls.append((method, url))
+            return next(answers)
+        return usual(method, url, token, data, **headers)
+
+    monkeypatch.setattr(drills.signin, "call", call)
+    assert drills.enterprise_drills(tmp_path, {}) == [True] * 5
+
+
+def test_without_any_enterprise_application_nothing_more_is_tried(monkeypatch, tmp_path, capsys):
+    refused = (400, b'{"error": {"code": "Request_BadRequest"}}')
+    tenant(
+        monkeypatch,
+        ("POST", "/servicePrincipals$", (403, DENIED)),
+        ("POST", "8adf8e6e", refused),
+        ("POST", "229946b9", refused),
+    )
+    assert drills.enterprise_drills(tmp_path, {}) == [False] * 5
+    assert "nothing more can be tried" in capsys.readouterr().out

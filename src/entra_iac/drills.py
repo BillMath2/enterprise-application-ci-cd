@@ -382,6 +382,9 @@ def enterprise_drills(root: Path, env: Mapping[str, str]) -> list[bool]:
         )
         return False
 
+    def code(answer: bytes) -> str | None:
+        return json.loads(answer or b"{}").get("error", {}).get("code")
+
     results: list[bool] = []
     try:
         # As service-desk will be: an application, then its enterprise application. The
@@ -407,18 +410,21 @@ def enterprise_drills(root: Path, env: Mapping[str, str]) -> list[bool]:
             raise PipelineError(f"could not register the drill's application (HTTP {status})")
         app = json.loads(answer)
         apps.append(app["id"])
-        status, answer = call("POST", "servicePrincipals", {"appId": app["appId"]})
-        if status != 201:
-            raise PipelineError(f"could not add its enterprise application (HTTP {status})")
-        sp = json.loads(answer)["id"]
-        enterprise.append(sp)
-        results.append(
-            owned(
-                "idac-deploy owns an application it registers, and its enterprise application",
-                app["id"],
-                sp,
-            )
-        )
+        # Entra can take a moment to record a new owner everywhere, so wait until it shows,
+        # then give the enterprise application a minute before calling a refusal final.
+        owners(f"applications/{app['id']}")
+        label = "idac-deploy owns an application it registers, and its enterprise application"
+        for look in range(1, pipeline.LOOKS + 1):
+            status, answer = call("POST", "servicePrincipals", {"appId": app["appId"]})
+            if status == 201 or look == pipeline.LOOKS:
+                break
+            pipeline.sleep(pipeline.LOOK_EVERY)
+        if status == 201:
+            enterprise.append(json.loads(answer)["id"])
+            results.append(owned(label, app["id"], enterprise[-1]))
+        else:
+            print(f"FAIL  {label}: it could not add one (HTTP {status}: {code(answer)})")
+            results.append(False)
 
         # As saml-demo and service-desk-scim will be: both halves at once, from a template.
         for kind, template in TEMPLATES.items():
@@ -429,14 +435,18 @@ def enterprise_drills(root: Path, env: Mapping[str, str]) -> list[bool]:
             )
             label = f"idac-deploy owns both halves of an application made from the {kind} template"
             if status != 201:
-                code = json.loads(answer or b"{}").get("error", {}).get("code")
-                print(f"FAIL  {label}: it could not make one (HTTP {status}: {code})")
+                print(f"FAIL  {label}: it could not make one (HTTP {status}: {code(answer)})")
                 results.append(False)
                 continue
             pair = json.loads(answer)
             apps.append(pair["application"]["id"])
             enterprise.append(pair["servicePrincipal"]["id"])
             results.append(owned(label, pair["application"]["id"], pair["servicePrincipal"]["id"]))
+
+        if not enterprise:
+            print("FAIL  no enterprise application could be made, so nothing more can be tried")
+            return [*results, False, False]
+        sp = enterprise[0]
 
         # What idac-deploy must not be able to do, even with an enterprise application it owns.
         target = f"servicePrincipals/{sp}"
