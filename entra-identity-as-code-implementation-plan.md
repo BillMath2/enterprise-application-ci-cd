@@ -373,7 +373,7 @@ The next phase does not start until both are done.
 - An interrupted run is completed without creating a duplicate, and an earlier state version is restored on a fresh runner. (Passed December 11, 2026. In Dev, `service-desk` was removed from state, the next release refused, and the runbook's pull request took over the same object.)
 - An emergency account has signed in to each tenant, and the tests are recorded. (Passed December 11, 2026.)
 - Public logs contain nothing beyond the sanitized summaries. (Passed December 11, 2026.)
-- The [Phase 0 guide](docs/phases/phase-0-guide.md) is complete, and Codex has reviewed everything built in this phase and signed off.
+- The [Phase 0 guide](docs/phases/phase-0-guide.md) is complete, and Codex has reviewed everything built in this phase and signed off. (Signed off December 11, 2026, after two rounds. Its eight findings, and a CI defect found while fixing one of them, were fixed.)
 
 **Evidence:** architecture and trust diagrams, threat model, permission register, one full release run, and a recorded approval. The diagrams and register are in [Architecture](docs/architecture.md).
 

@@ -1,6 +1,6 @@
 # Phase 0: what was built, and how to build it by hand
 
-**Draft, awaiting review.** Everything in Phase 0 is built and tested in all three tenants. Codex has not reviewed it yet.
+**Signed off on December 11, 2026.** Everything in Phase 0 is built and tested in all three tenants. Codex reviewed it in two rounds, and every finding was fixed.
 
 Use this guide to review everything that was done, or to rebuild it without the scripts. Each section says what exists, why, how to make it by hand, and how to check it. For the overall picture and every permission, see [Architecture](../architecture.md).
 
@@ -443,7 +443,7 @@ terraform state rm $addr     # Entra keeps the application. Only Terraform's rec
 Pop-Location
 ```
 
-The backslashes before the quotes are needed in Windows PowerShell 5.1. Run the **Release** workflow: Dev must stop with "an application with this key or name already exists". Then follow the runbook from step 1. Once the release after its pull request has verified, run `terraform state show $addr` again: `object_id` must be the one you noted.
+The backslashes before the quotes are needed in Windows PowerShell 5.1. Run the **Release** workflow: Dev must stop with "an application with this key or name already exists". Then follow the runbook from step 1. Once the recovery release has verified, repeat the `Push-Location` and `terraform init -reconfigure` commands above, then run `terraform state show $addr`. Its `object_id` must match the one you noted. Finish with `Pop-Location`.
 
 **To look for leaks,** open a release in **Actions**, download its logs, and search them for:
 
