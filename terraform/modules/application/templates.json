@@ -1,0 +1,22 @@
+{
+  "about": "What each of Microsoft's templates sets on an application and its enterprise application. Terraform sends these settings whenever it makes or changes an application, so it sends these values rather than clear them. The enterprise drill checks that each template still sets them.",
+  "templates": {
+    "229946b9-a9fb-45b8-9531-efa47453ac9e": {
+      "name": "Microsoft Entra SAML Toolkit, from the gallery",
+      "homePageUrl": "https://samltoolkit.azurewebsites.net/SAML/Consume?metadata=samltoolkit|ISV9.2|primary|z",
+      "redirectUris": ["https://samltoolkit.azurewebsites.net/SAML/Consume"],
+      "requestedAccessTokenVersion": 2,
+      "enterpriseTags": ["WindowsAzureActiveDirectoryIntegratedApp"]
+    },
+    "8adf8e6e-67b2-4cf2-a259-e3dc5476c621": {
+      "name": "Custom, for any application not in the gallery",
+      "homePageUrl": "https://account.activedirectory.windowsazure.com:444/applications/default.aspx?metadata=customappsso|ISV9.1|primary|z",
+      "redirectUris": [],
+      "requestedAccessTokenVersion": 2,
+      "enterpriseTags": [
+        "WindowsAzureActiveDirectoryCustomSingleSignOnApplication",
+        "WindowsAzureActiveDirectoryIntegratedApp"
+      ]
+    }
+  }
+}

@@ -10,6 +10,10 @@ from jsonschema import Draft202012Validator, FormatChecker
 
 ENVIRONMENTS = ("dev", "test", "prod")
 POLICIES = ("approved-removals", "permission-allowlist", "protected-objects")
+# What each of Microsoft's templates sets. Terraform reads it too.
+TEMPLATES = "terraform/modules/application/templates.json"
+# Microsoft's template for any application that is not in the gallery, named "Custom".
+NON_GALLERY = "8adf8e6e-67b2-4cf2-a259-e3dc5476c621"
 
 
 @dataclass(frozen=True)
@@ -28,6 +32,8 @@ class Repository:
     environments: dict[str, dict] = field(default_factory=dict)
     applications: dict[str, dict] = field(default_factory=dict)
     policies: dict[str, dict] = field(default_factory=dict)
+    # Keyed by template ID.
+    templates: dict[str, dict] = field(default_factory=dict)
 
 
 def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
@@ -78,5 +84,10 @@ def load(root: Path) -> tuple[Repository, list[Problem]]:
         problems += found
         if data is not None:
             repository.policies[name] = data
+
+    data, found = _read(root / TEMPLATES, schemas / "templates.schema.json", TEMPLATES)
+    problems += found
+    if data is not None:
+        repository.templates = data["templates"]
 
     return repository, problems

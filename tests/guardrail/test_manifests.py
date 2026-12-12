@@ -276,6 +276,53 @@ def test_applications_from_templates_are_accepted(sandbox):
     assert sandbox.problems() == []
 
 
+# What each template sets, which Terraform sends back rather than clear it
+
+TEMPLATES = "terraform/modules/application/templates.json"
+CUSTOM = "8adf8e6e-67b2-4cf2-a259-e3dc5476c621"
+
+
+def test_a_gallery_template_must_be_recorded_before_it_is_used(sandbox):
+    gallery = {**other_app("from-the-gallery"), "createdFrom": "gallery"}
+    gallery["templateId"] = "00000000-0000-0000-0000-00000000aaaa"
+    sandbox.add("applications/from-the-gallery.json", gallery)
+    expect(
+        sandbox,
+        "applications/from-the-gallery.json: what template "
+        f"00000000-0000-0000-0000-00000000aaaa sets is not recorded in {TEMPLATES}",
+    )
+
+
+def test_the_non_gallery_template_must_be_recorded(sandbox):
+    sandbox.edit(TEMPLATES, lambda t: t["templates"].pop(CUSTOM))
+    expect(sandbox, f"applications/service-desk-scim.json: what template {CUSTOM} sets")
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (lambda t: t["templates"][CUSTOM].pop("enterpriseTags"), "'enterpriseTags' is a required"),
+        (
+            lambda t: t["templates"][CUSTOM].update(enterpriseTags=["HideApp"]),
+            "enterpriseTags: ['HideApp'] does not contain",
+        ),
+        (
+            lambda t: t["templates"][CUSTOM].update(homePageUrl="http://example.com/"),
+            "homePageUrl: 'http://example.com/' does not match",
+        ),
+        (
+            lambda t: t["templates"][CUSTOM].update(requestedAccessTokenVersion=3),
+            "requestedAccessTokenVersion: 3 is not one of",
+        ),
+        (lambda t: t["templates"].update(abc={}), "templates: 'abc' does not match"),
+    ],
+)
+def test_the_recorded_template_settings_are_checked(sandbox, change, reason):
+    sandbox.edit(TEMPLATES, change)
+    expect(sandbox, f"{TEMPLATES}: ")
+    expect(sandbox, reason)
+
+
 # Permissions
 
 
