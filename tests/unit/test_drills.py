@@ -341,6 +341,20 @@ def test_a_not_found_counts_only_when_seen_again(monkeypatch, tmp_path, capsys):
     assert "Removed the drill's 3 application(s)" in capsys.readouterr().out
 
 
+def test_a_throttled_check_after_not_found_is_not_asked_again(monkeypatch, tmp_path, capsys):
+    # "Not found" twice, then the read that would confirm it is throttled: stop there.
+    calls = tenant(
+        monkeypatch,
+        ("DELETE", "applications/a3", [(404, b"{}"), (404, b"{}")]),
+        ("GET", "applications/a3$", (429, b"{}")),
+    )
+    results = drills.enterprise_drills(tmp_path, {})
+    assert deleted(calls).count(["applications", "a3"]) == 2
+    assert sum(m == "GET" and u.endswith("applications/a3") for m, u in calls) == 1
+    assert results[-1] is False
+    assert "must delete what the drill left: applications/a3" in capsys.readouterr().out
+
+
 def test_what_could_not_be_deleted_is_named_and_fails_the_run(monkeypatch, tmp_path, capsys):
     tenant(monkeypatch, ("DELETE", "servicePrincipals/s2", (403, b"{}")))
     results = drills.enterprise_drills(tmp_path, {})

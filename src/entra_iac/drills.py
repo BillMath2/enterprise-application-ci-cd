@@ -599,10 +599,13 @@ def deleted(token: str, path: str) -> bool:
     """
     for look in range(1, pipeline.LOOKS + 1):
         status = signin.call("DELETE", f"{GRAPH}/{path}", token)[0]
-        if status == 204 or (
-            status == 404 and look > 1 and signin.call("GET", f"{GRAPH}/{path}", token)[0] == 404
-        ):
+        if status == 204:
             return True
+        if status == 404 and look > 1:
+            # Seen again: confirm with a read, which can be throttled too.
+            status = signin.call("GET", f"{GRAPH}/{path}", token)[0]
+            if status == 404:
+                return True
         if status == THROTTLED:
             return False
         pipeline.sleep(pipeline.LOOK_EVERY)
