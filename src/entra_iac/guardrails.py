@@ -144,6 +144,22 @@ def check_applications(repo: Repository) -> list[Problem]:
             problems.append(Problem(path, f'key "{app["key"]}" starts with a reserved name'))
         for field in sorted(set(NOT_APPLIED_YET) & set(app)):
             problems.append(Problem(path, f"{field} is not applied until {NOT_APPLIED_YET[field]}"))
+        # Only a gallery application names its template. A non-gallery one always uses
+        # Microsoft's Custom template, and a registration uses none.
+        if app["createdFrom"] == "gallery" and "templateId" not in app:
+            problems.append(Problem(path, "a gallery application needs its templateId"))
+        if app["createdFrom"] != "gallery" and "templateId" in app:
+            problems.append(Problem(path, "templateId is only for gallery applications"))
+        # Terraform leaves a template's sign-in addresses alone, so it would not apply these.
+        if app["createdFrom"] != "registration" and any(
+            "redirectUris" in settings for settings in app["environments"].values()
+        ):
+            problems.append(
+                Problem(
+                    path,
+                    "redirectUris on an application from a template is not applied until Phase 4",
+                )
+            )
         for environment, settings in app["environments"].items():
             for uri in settings.get("redirectUris", []):
                 if reason := redirect_uri_problem(uri, environment, domains):

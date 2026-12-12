@@ -437,13 +437,13 @@ Run step 1 again. The checksum must match the first one. Then run the **Release*
 Push-Location <repository folder>\terraform\stacks\deploy
 $env:ARM_USE_CLI = 'true'
 terraform init -reconfigure "-backend-config=storage_account_name=stidacdevbae113fe" "-backend-config=tenant_id=bae113fe-c5a7-4575-8bc6-83b53fc19e4d"
-$addr = 'module.application[\"service-desk\"].azuread_application.this'
+$addr = 'module.application[\"service-desk\"].azuread_application.this[0]'
 terraform state show $addr   # Note the object_id
 terraform state rm $addr     # Entra keeps the application. Only Terraform's record of it goes
 Pop-Location
 ```
 
-The backslashes before the quotes are needed in Windows PowerShell 5.1. Run the **Release** workflow: Dev must stop with "an application with this key or name already exists". Then follow the runbook from step 1. Once the recovery release has verified, repeat the `Push-Location` and `terraform init -reconfigure` commands above, then run `terraform state show $addr`. Its `object_id` must match the one you noted. Finish with `Pop-Location`.
+The backslashes before the quotes are needed in Windows PowerShell 5.1. Since Phase 2 the address ends in `this[0]`; when this drill was run, it ended in `this`. Run the **Release** workflow: Dev must stop with "an application with this key or name already exists". Then follow the runbook from step 1. Once the recovery release has verified, repeat the `Push-Location` and `terraform init -reconfigure` commands above, then run `terraform state show $addr`. Its `object_id` must match the one you noted. Finish with `Pop-Location`.
 
 **To look for leaks,** open a release in **Actions**, download its logs, and search them for:
 

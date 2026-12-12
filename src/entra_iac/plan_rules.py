@@ -7,9 +7,12 @@ import json
 from datetime import date
 
 # Only these may be created or changed. Add a type when a phase needs it.
-MANAGED_TYPES = {"azuread_application"}
+MANAGED_TYPES = {"azuread_application", "azuread_service_principal"}
 APPLICATION_TYPES = {"azuread_application", "azuread_service_principal"}
 KEY_PREFIX = "idac:"
+# Terraform first names an application made from a template this way, and renames it in a
+# second step. One with this name was left behind by a run that stopped in between.
+HALF_MADE = "TERRAFORM_INSTANTIATE_"
 
 
 def changes(plan: dict) -> list[dict]:
@@ -82,7 +85,9 @@ def check(
             problems.append(f"{where}: would create a password")
         if what in ("delete", "replace"):
             problems += _removal(change, environment, stack, policies, today)
-        elif what == "create":
+        elif what == "create" and change["type"] == "azuread_application":
+            # Entra allows only one enterprise application per application, so only the
+            # application itself can be made twice.
             problems += _duplicate(change, existing)
         elif what == "adopt":
             before = change["before"] or {}
@@ -118,5 +123,12 @@ def _duplicate(change: dict, existing: list[dict]) -> list[str]:
             return [
                 f"{change['address']}: an application with this key or name already exists. "
                 "See docs/runbooks/interrupted-release.md"
+            ]
+    # It cannot say which key a half-made application was for, so it stops every creation.
+    for app in existing:
+        if app["displayName"].startswith(HALF_MADE):
+            return [
+                f"{change['address']}: a run left a half-made application from a template, "
+                f"{app['displayName']}. See docs/runbooks/interrupted-release.md"
             ]
     return []

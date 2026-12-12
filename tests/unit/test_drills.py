@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from entra_iac import drills
@@ -377,3 +379,38 @@ def test_without_any_enterprise_application_nothing_more_is_tried(monkeypatch, t
     )
     assert drills.enterprise_drills(tmp_path, {}) == [False] * 4
     assert "nothing more can be tried" in capsys.readouterr().out
+
+
+# A template run that stopped before renaming its application
+
+
+def test_the_half_made_stand_in_is_named_as_terraform_names_one(monkeypatch, tmp_path, capsys):
+    tenant(monkeypatch)
+    sent = []
+    usual = drills.signin.call
+
+    def call(method, url, token="", data=None, **headers):
+        sent.append(json.loads(data) if data else None)
+        return usual(method, url, token, data, **headers)
+
+    monkeypatch.setattr(drills.signin, "call", call)
+    assert drills.create_half_made(tmp_path, {}) == "a2,s2"
+    assert sent[0]["displayName"].startswith("TERRAFORM_INSTANTIATE_drill-")
+    assert "Created a stand-in for a template run that stopped early" in capsys.readouterr().out
+
+
+def test_the_stand_ins_are_removed_enterprise_application_first(monkeypatch, tmp_path, capsys):
+    calls = tenant(monkeypatch)
+    drills.remove_orphan(tmp_path, {}, "o1", "a2,s2")
+    assert deleted(calls) == [
+        ["servicePrincipals", "s2"],
+        ["applications", "a2"],
+        ["applications", "o1"],
+    ]
+    assert "Removed the stand-ins: 3 object(s)" in capsys.readouterr().out
+
+
+def test_a_stand_in_that_cannot_be_removed_is_named(monkeypatch, tmp_path):
+    tenant(monkeypatch, ("DELETE", "applications/a2", (403, b"{}")))
+    with pytest.raises(drills.PipelineError, match="must delete the stand-ins: applications/a2"):
+        drills.remove_orphan(tmp_path, {}, "o1", "a2,s2")

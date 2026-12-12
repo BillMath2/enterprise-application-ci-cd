@@ -48,7 +48,7 @@ locals {
 
   applications = {
     for key, manifest in local.manifests : key => manifest
-    if manifest.lifecycle == "active" && manifest.createdFrom == "registration"
+    if manifest.lifecycle == "active"
   }
 
   # An application left behind by an interrupted run is taken over instead of created again.
@@ -59,8 +59,14 @@ locals {
 }
 
 import {
-  for_each = local.adopted
-  to       = module.application[each.key].azuread_application.this
+  for_each = { for key, id in local.adopted : key => id if local.applications[key].createdFrom == "registration" }
+  to       = module.application[each.key].azuread_application.this[0]
+  id       = "/applications/${each.value}"
+}
+
+import {
+  for_each = { for key, id in local.adopted : key => id if local.applications[key].createdFrom != "registration" }
+  to       = module.application[each.key].azuread_application.from_template[0]
   id       = "/applications/${each.value}"
 }
 
@@ -75,6 +81,10 @@ module "application" {
 
 output "applications" {
   value = {
-    for key, app in module.application : key => { client_id = app.client_id, object_id = app.object_id }
+    for key, app in module.application : key => {
+      client_id                   = app.client_id
+      object_id                   = app.object_id
+      service_principal_object_id = app.service_principal_object_id
+    }
   }
 }
