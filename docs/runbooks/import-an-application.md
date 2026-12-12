@@ -51,13 +51,13 @@ az rest --method GET --uri "https://graph.microsoft.com/v1.0/servicePrincipals/$
 
 # Step 3: owners of the application
 az ad app owner add --id $app --owner-object-id $deploy
-az ad app owner list --id $app --query "[].{name:displayName, id:id}" -o table
+az ad app owner list --id $app --query "[].{name:displayName, objectId:id}" -o table
 az ad app owner remove --id $app --owner-object-id <each other owner's id>
 
 # Step 3: owners of its enterprise application
 "{`"@odata.id`":`"https://graph.microsoft.com/v1.0/directoryObjects/$deploy`"}" | Set-Content -Encoding ascii owner.json
 az rest --method POST --uri "https://graph.microsoft.com/v1.0/servicePrincipals/$sp/owners/`$ref" --headers "Content-Type=application/json" --body '@owner.json'
-az ad sp owner list --id $sp --query "[].{name:displayName, id:id}" -o table
+az ad sp owner list --id $sp --query "[].{name:displayName, objectId:id}" -o table
 az rest --method DELETE --uri "https://graph.microsoft.com/v1.0/servicePrincipals/$sp/owners/<each other owner's id>/`$ref"
 
 # Step 4: its note

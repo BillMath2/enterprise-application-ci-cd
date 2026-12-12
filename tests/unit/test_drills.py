@@ -277,7 +277,7 @@ def deleted(calls):
 
 def test_enterprise_applications_behave_as_phase_2_needs(monkeypatch, tmp_path, capsys):
     calls = tenant(monkeypatch)
-    assert drills.enterprise_drills(tmp_path, {}) == [True] * 6
+    assert drills.enterprise_drills(tmp_path, {}) == [True] * 7
     out = capsys.readouterr().out
     assert "PASS  the gallery template still sets what " in out
     assert "PASS  the non-gallery template still sets what " in out
@@ -302,7 +302,7 @@ def test_an_enterprise_application_idac_deploy_does_not_own_fails(monkeypatch, t
 def test_a_template_that_cannot_be_used_fails_and_the_rest_still_run(monkeypatch, tmp_path, capsys):
     refused = (400, b'{"error": {"code": "Request_BadRequest"}}')
     tenant(monkeypatch, ("POST", "229946b9", refused))
-    assert drills.enterprise_drills(tmp_path, {}) == [True, True, True, False, True]
+    assert drills.enterprise_drills(tmp_path, {}) == [True, True, True, False, True, True]
     assert "could not make one (HTTP 400: Request_BadRequest)" in capsys.readouterr().out
 
 
@@ -314,7 +314,7 @@ def test_a_secret_on_an_enterprise_application_that_was_allowed_is_removed(
         ("POST", "s1/addPassword", (200, SECRET)),
         ("POST", "s1/removePassword", (204, b"")),
     )
-    assert drills.enterprise_drills(tmp_path, {})[-1] is False
+    assert drills.enterprise_drills(tmp_path, {})[-2] is False
     assert ("POST", f"{drills.GRAPH}/servicePrincipals/s1/removePassword") in calls
     out = capsys.readouterr().out
     assert "it was allowed, and was undone" in out
@@ -341,10 +341,14 @@ def test_a_not_found_counts_only_when_seen_again(monkeypatch, tmp_path, capsys):
     assert "Removed the drill's 3 application(s)" in capsys.readouterr().out
 
 
-def test_what_could_not_be_deleted_is_named(monkeypatch, tmp_path, capsys):
+def test_what_could_not_be_deleted_is_named_and_fails_the_run(monkeypatch, tmp_path, capsys):
     tenant(monkeypatch, ("DELETE", "servicePrincipals/s2", (403, b"{}")))
-    drills.enterprise_drills(tmp_path, {})
-    assert "must delete what the drill left: servicePrincipals/s2" in capsys.readouterr().out
+    results = drills.enterprise_drills(tmp_path, {})
+    assert results[:-1] == [True] * 6
+    assert results[-1] is False
+    out = capsys.readouterr().out
+    assert "must delete what the drill left: servicePrincipals/s2" in out
+    assert "FAIL  nothing the drill made, or an earlier run left, is still there" in out
 
 
 def test_leftovers_from_an_earlier_run_are_removed_first(monkeypatch, tmp_path, capsys):
@@ -364,11 +368,68 @@ def test_a_leftover_idac_deploy_does_not_own_is_left_alone(monkeypatch, tmp_path
     calls = tenant(
         monkeypatch,
         ("GET", "applications?$filter=startswith(displayName", (200, b'{"value": [{"id": "x1"}]}')),
-        ("GET", "applications/x1/owners", NOTHING),
+        ("GET", "applications/x1/owners", (200, b'{"value": [{"id": "someone"}]}')),
     )
-    drills.enterprise_drills(tmp_path, {})
+    assert drills.enterprise_drills(tmp_path, {})[-1] is True
     assert not any(url.endswith("applications/x1") for method, url in calls if method == "DELETE")
     assert "Left alone applications/x1, which idac-deploy does not own" in capsys.readouterr().out
+
+
+def test_a_leftover_whose_owner_cannot_be_read_fails_the_run(monkeypatch, tmp_path, capsys):
+    calls = tenant(
+        monkeypatch,
+        ("GET", "applications?$filter=startswith(displayName", (200, b'{"value": [{"id": "x1"}]}')),
+        ("GET", "applications/x1/owners", (429, b"{}")),
+    )
+    assert drills.enterprise_drills(tmp_path, {})[-1] is False
+    assert not any(url.endswith("applications/x1") for method, url in calls if method == "DELETE")
+    # Throttled: it asked once, and did not ask again sooner than Microsoft wanted.
+    assert sum(url.endswith("applications/x1/owners?$select=id") for _, url in calls) == 1
+    assert "Could not read who owns applications/x1" in capsys.readouterr().out
+
+
+def test_a_leftover_that_cannot_be_deleted_fails_the_run(monkeypatch, tmp_path, capsys):
+    tenant(
+        monkeypatch,
+        ("GET", "applications?$filter=startswith(displayName", (200, b'{"value": [{"id": "x1"}]}')),
+        ("DELETE", "applications/x1", (403, b"{}")),
+    )
+    results = drills.enterprise_drills(tmp_path, {})
+    assert results[:-1] == [True] * 6
+    assert results[-1] is False
+    out = capsys.readouterr().out
+    assert "An administrator must delete applications/x1, which an earlier run left behind" in out
+    assert "is still there: applications/x1" in out
+
+
+def test_leftovers_that_cannot_be_looked_for_fail_the_run(monkeypatch, tmp_path, capsys):
+    tenant(monkeypatch, ("GET", "servicePrincipals?$filter=startswith(displayName", (500, b"{}")))
+    assert drills.enterprise_drills(tmp_path, {})[-1] is False
+    out = capsys.readouterr().out
+    assert "Could not look for servicePrincipals an earlier run left behind (HTTP 500)" in out
+    assert "is still there: servicePrincipals (not checked)" in out
+
+
+def test_throttling_is_not_answered_by_asking_again_sooner(monkeypatch, tmp_path, capsys):
+    # signin.call has already waited as long as it may. Asking again ten seconds later would
+    # ignore the wait Microsoft asked for.
+    calls = tenant(
+        monkeypatch,
+        ("POST", "/servicePrincipals$", (429, b'{"error": {"code": "TooManyRequests"}}')),
+        ("DELETE", "applications/a3", (429, b"{}")),
+        ("GET", "applications/a2?$select=web,api", (429, b"{}")),
+    )
+    results = drills.enterprise_drills(tmp_path, {})
+    tries = [c for c in calls if c[0] == "POST" and c[1].endswith("/servicePrincipals")]
+    assert len(tries) == 1
+    assert deleted(calls).count(["applications", "a3"]) == 1
+    assert sum(url.endswith("applications/a2?$select=web,api") for _, url in calls) == 1
+    assert results[0] is False  # the enterprise application could not be added
+    assert results[2] is False  # the non-gallery template's settings could not be read back
+    assert results[-1] is False  # applications/a3 is still there
+    out = capsys.readouterr().out
+    assert "it could not add one (HTTP 429: TooManyRequests)" in out
+    assert "what it made could not be read back" in out
 
 
 def test_nothing_is_left_when_the_first_step_fails(monkeypatch, tmp_path, capsys):
@@ -396,7 +457,7 @@ def test_an_enterprise_application_that_cannot_be_added_is_reported_and_the_rest
 
 def test_an_enterprise_application_that_takes_a_moment_is_still_added(monkeypatch, tmp_path):
     tenant(monkeypatch, ("POST", "/servicePrincipals$", [(403, DENIED), (201, b'{"id": "s1"}')]))
-    assert drills.enterprise_drills(tmp_path, {}) == [True] * 6
+    assert drills.enterprise_drills(tmp_path, {}) == [True] * 7
 
 
 def test_a_template_that_now_sets_something_else_fails(monkeypatch, tmp_path, capsys):
@@ -406,7 +467,7 @@ def test_a_template_that_now_sets_something_else_fails(monkeypatch, tmp_path, ca
         ("GET", "applications/a3?$select=web,api", (200, json.dumps(changed).encode())),
     )
     results = drills.enterprise_drills(tmp_path, {})
-    assert results == [True, True, True, True, False, True]
+    assert results == [True, True, True, True, False, True, True]
     out = capsys.readouterr().out
     assert "the gallery template still sets what" in out
     assert "it now sets homePageUrl, redirectUris, requestedAccessTokenVersion differently" in out
@@ -416,7 +477,7 @@ def test_a_template_that_is_not_recorded_fails(monkeypatch, tmp_path, capsys):
     tenant(monkeypatch)
     only_custom = {drills.TEMPLATES["non-gallery"]: RECORDED[drills.TEMPLATES["non-gallery"]]}
     monkeypatch.setattr(EnterpriseWorker, "repo", SimpleNamespace(templates=only_custom))
-    assert drills.enterprise_drills(tmp_path, {}) == [True, True, True, True, False, True]
+    assert drills.enterprise_drills(tmp_path, {}) == [True, True, True, True, False, True, True]
     assert "it is not recorded there" in capsys.readouterr().out
 
 
@@ -440,7 +501,7 @@ def test_without_any_enterprise_application_nothing_more_is_tried(monkeypatch, t
         ("POST", "8adf8e6e", refused),
         ("POST", "229946b9", refused),
     )
-    assert drills.enterprise_drills(tmp_path, {}) == [False] * 4
+    assert drills.enterprise_drills(tmp_path, {}) == [False, False, False, False, True]
     assert "nothing more can be tried" in capsys.readouterr().out
 
 

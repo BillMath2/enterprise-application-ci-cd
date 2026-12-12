@@ -26,6 +26,9 @@ TEMPLATES = {
 }
 # Every application the enterprise drill makes has a name that starts with this.
 ENTERPRISE_DRILL = "drill-enterprise"
+# signin.call already waits as Microsoft asks. It returns this only when the wait asked for is
+# too long, so a loop that waits for Entra to catch up must stop rather than ask again sooner.
+THROTTLED = 429
 
 
 def expect_refusal(label: str, attempt: Callable[[], object], reason: str) -> bool:
@@ -420,37 +423,47 @@ def enterprise_drills(root: Path, env: Mapping[str, str]) -> list[bool]:
         for look in range(1, pipeline.LOOKS + 1):
             status, answer = call("GET", f"{path}/owners?$select=id")
             found = [o["id"] for o in json.loads(answer)["value"]] if status == 200 else []
-            if found or look == pipeline.LOOKS:
+            if found or status == THROTTLED or look == pipeline.LOOKS:
                 return found
             pipeline.sleep(pipeline.LOOK_EVERY)
         return []
 
-    def clear_earlier_runs() -> None:
-        """Delete what an earlier run left behind, if idac-deploy owns it."""
+    def clear_earlier_runs() -> list[str]:
+        """Delete what an earlier run left behind, if idac-deploy owns it. Return what could
+        not be checked or deleted."""
+        left = []
         query = f"?$filter=startswith(displayName,'{ENTERPRISE_DRILL}')&$select=id"
         for kind in ("servicePrincipals", "applications"):
             status, answer = call("GET", f"{kind}{query}")
             if status != 200:
                 print(f"Could not look for {kind} an earlier run left behind (HTTP {status})")
+                left.append(f"{kind} (not checked)")
                 continue
             for item in json.loads(answer)["value"]:
                 path = f"{kind}/{item['id']}"
-                if owners(path) != [deploy]:
+                found = owners(path)
+                if not found:
+                    print(f"Could not read who owns {path}, which an earlier run may have left")
+                    left.append(path)
+                elif found != [deploy]:
                     print(f"Left alone {path}, which idac-deploy does not own")
                 elif deleted(token, path):
                     print(f"Removed {path}, which an earlier run left behind")
                 else:
                     print(f"An administrator must delete {path}, which an earlier run left behind")
+                    left.append(path)
+        return left
 
-    def read(path: str) -> dict:
+    def read(path: str) -> dict | None:
         # A new object can take a moment to show everywhere.
         for look in range(1, pipeline.LOOKS + 1):
             status, answer = call("GET", path)
             if status == 200:
                 return json.loads(answer)
-            if look < pipeline.LOOKS:
-                pipeline.sleep(pipeline.LOOK_EVERY)
-        return {}
+            if status == THROTTLED or look == pipeline.LOOKS:
+                return None
+            pipeline.sleep(pipeline.LOOK_EVERY)
+        return None
 
     def as_recorded(kind: str, template: str, app: str, sp: str) -> bool:
         label = f"the {kind} template still sets what {repository.TEMPLATES} records"
@@ -459,7 +472,11 @@ def enterprise_drills(root: Path, env: Mapping[str, str]) -> list[bool]:
             print(f"FAIL  {label}: it is not recorded there")
             return False
         application = read(f"applications/{app}?$select=web,api")
-        found = template_settings(application, read(f"servicePrincipals/{sp}?$select=tags"))
+        enterprise_application = read(f"servicePrincipals/{sp}?$select=tags")
+        if application is None or enterprise_application is None:
+            print(f"FAIL  {label}: what it made could not be read back")
+            return False
+        found = template_settings(application, enterprise_application)
         if differ := settings_differ(recorded, found):
             print(f"FAIL  {label}: it now sets {', '.join(differ)} differently: {found}")
             return False
@@ -481,8 +498,25 @@ def enterprise_drills(root: Path, env: Mapping[str, str]) -> list[bool]:
     def code(answer: bytes) -> str | None:
         return json.loads(answer or b"{}").get("error", {}).get("code")
 
-    clear_earlier_runs()
+    def secret_refused(target: str) -> bool:
+        """The tenant's rule from Phase 1 must cover this tenant's own enterprise applications."""
+        label = "Entra refuses a new client secret on an enterprise application idac-deploy owns"
+        status, answer = call("POST", f"{target}/addPassword", new_secret("drill, never used"))
+        if 200 <= status < 300:
+            key = json.loads(answer or b"{}").get("keyId")
+            undone = (
+                bool(key) and call("POST", f"{target}/removePassword", {"keyId": key})[0] == 204
+            )
+            outcome = "was undone" if undone else "is deleted at the end"
+            print(f"FAIL  {label}: it was allowed, and {outcome}")
+            return False
+        check, now = call("GET", f"{target}?$select=passwordCredentials")
+        left = json.loads(now)["passwordCredentials"] if check == 200 else None
+        return refused_by_policy(label, status, answer, left)
+
+    earlier = clear_earlier_runs()
     results: list[bool] = []
+    remaining: list[str] = []
     try:
         # As service-desk will be: an application, then its enterprise application. The
         # application names its owner, as Terraform does. The enterprise application does not:
@@ -503,7 +537,7 @@ def enterprise_drills(root: Path, env: Mapping[str, str]) -> list[bool]:
         label = "idac-deploy owns an application it registers, and its enterprise application"
         for look in range(1, pipeline.LOOKS + 1):
             status, answer = call("POST", "servicePrincipals", {"appId": app["appId"]})
-            if status == 201 or look == pipeline.LOOKS:
+            if status in (201, THROTTLED) or look == pipeline.LOOKS:
                 break
             pipeline.sleep(pipeline.LOOK_EVERY)
         if status == 201:
@@ -535,24 +569,9 @@ def enterprise_drills(root: Path, env: Mapping[str, str]) -> list[bool]:
 
         if not enterprise:
             print("FAIL  no enterprise application could be made, so nothing more can be tried")
-            return [*results, False]
-
-        # The tenant's rule from Phase 1 must cover this tenant's own enterprise applications.
-        target = f"servicePrincipals/{enterprise[0]}"
-        label = "Entra refuses a new client secret on an enterprise application idac-deploy owns"
-        status, answer = call("POST", f"{target}/addPassword", new_secret("drill, never used"))
-        if 200 <= status < 300:
-            key = json.loads(answer or b"{}").get("keyId")
-            undone = (
-                bool(key) and call("POST", f"{target}/removePassword", {"keyId": key})[0] == 204
-            )
-            outcome = "was undone" if undone else "is deleted at the end"
-            print(f"FAIL  {label}: it was allowed, and {outcome}")
             results.append(False)
         else:
-            check, now = call("GET", f"{target}?$select=passwordCredentials")
-            left = json.loads(now)["passwordCredentials"] if check == 200 else None
-            results.append(refused_by_policy(label, status, answer, left))
+            results.append(secret_refused(f"servicePrincipals/{enterprise[0]}"))
     finally:
         # Enterprise applications first, then the applications that hold them.
         paths = [f"servicePrincipals/{s}" for s in enterprise] + [f"applications/{a}" for a in apps]
@@ -562,7 +581,14 @@ def enterprise_drills(root: Path, env: Mapping[str, str]) -> list[bool]:
         else:
             counts = f"{len(apps)} application(s) and {len(enterprise)} enterprise application(s)"
             print(f"Removed the drill's {counts}")
-    return results
+
+    # Anything left behind must be noticed, so it fails the run.
+    label = "nothing the drill made, or an earlier run left, is still there"
+    if left := earlier + remaining:
+        print(f"FAIL  {label}: {', '.join(left)}")
+        return [*results, False]
+    print(f"PASS  {label}")
+    return [*results, True]
 
 
 def deleted(token: str, path: str) -> bool:
@@ -577,6 +603,8 @@ def deleted(token: str, path: str) -> bool:
             status == 404 and look > 1 and signin.call("GET", f"{GRAPH}/{path}", token)[0] == 404
         ):
             return True
+        if status == THROTTLED:
+            return False
         pipeline.sleep(pipeline.LOOK_EVERY)
     return False
 

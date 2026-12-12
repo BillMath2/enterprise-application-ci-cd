@@ -41,6 +41,7 @@ After this run, the drill stopped trying to give access, because that question i
 | Make an application from the gallery template for the Microsoft Entra SAML Toolkit, as `saml-demo` will be | The same | The same |
 | Read back each template application's home page, sign-in addresses, and token version, and its enterprise application's tags | They match `templates.json` | Terraform writes these values when it makes an application from a template, so they must be the template's own (section 3) |
 | Add a client secret to the first enterprise application | Entra refuses because of the tenant's rule from Phase 1 | Microsoft does not say whether the rule covers this tenant's own enterprise applications |
+| Delete everything it made, and anything an earlier run left that `idac-deploy` owns | Nothing is still there, and nothing went unchecked | A leftover would otherwise go unnoticed until someone looked |
 
 The templates are Microsoft's: `8adf8e6e-67b2-4cf2-a259-e3dc5476c621` is the non-gallery template, named "Custom", and `229946b9-a9fb-45b8-9531-efa47453ac9e` is the Microsoft Entra SAML Toolkit. Their IDs are the same in every tenant.
 
@@ -67,7 +68,7 @@ $sp = az ad sp create --id <client ID of service-desk> --query id -o tsv
 az rest --method PATCH --uri "https://graph.microsoft.com/v1.0/servicePrincipals/$sp" --headers "Content-Type=application/json" --body '@sp.json'
 ```
 
-Then make `idac-deploy` its only owner with the enterprise application commands in the [takeover runbook](../runbooks/import-an-application.md#commands). In the admin center, the same settings are under **Enterprise applications** > the application > **Properties** and **Owners**, but the owner list there offers only people.
+Then make `idac-deploy` its only owner with the enterprise application commands in the [takeover runbook](../runbooks/import-an-application.md#commands). An enterprise application that Terraform does not record makes the next release fail in its deploy step. The [interrupted release runbook](../runbooks/interrupted-release.md#an-enterprise-application-already-exists) shows how to hand it to the pipeline. In the admin center, the same settings are under **Enterprise applications** > the application > **Properties** and **Owners**, but the owner list there offers only people.
 
 **Check:** in the admin center, **Enterprise applications** lists each application. Under **Properties**, **Assignment required?** is **Yes**. Under **Owners**, the only owner is `idac-deploy`.
 
@@ -110,7 +111,11 @@ Later phases manage sign-in: Phase 4 sets `saml-demo`'s sign-in addresses. Until
 az rest --method POST --uri "https://graph.microsoft.com/v1.0/applicationTemplates/229946b9-a9fb-45b8-9531-efa47453ac9e/instantiate" --headers "Content-Type=application/json" --body '@name.json' --query "{application:application.id, enterprise:servicePrincipal.id}"
 ```
 
-Then, with the two IDs it prints, set the application's note and description as in section 1 of the [Phase 1 guide](phase-1-guide.md#1-what-the-pipeline-manages-in-an-application), and the enterprise application's settings as in section 2 above, but leave out `tags`: the template set its own. By hand, nothing clears the template's settings, so they need no other step. For `service-desk-scim`, use the Custom template's ID. In the admin center, the same is **Enterprise applications** > **New application**: search for **Microsoft Entra SAML Toolkit**, or select **Create your own application** and choose **Integrate any other application you don't find in the gallery (Non-gallery)**.
+Then, with the two IDs it prints:
+
+1. Set the application's note and description as in section 1 of the [Phase 1 guide](phase-1-guide.md#1-what-the-pipeline-manages-in-an-application).
+2. Set the enterprise application's settings as in section 2 above, but leave out `tags`: the template set its own. By hand, nothing clears the template's settings, so they need no other step.
+3. Make `idac-deploy` the only owner of both the application and its enterprise application, with the two sets of commands in the [takeover runbook](../runbooks/import-an-application.md#commands). The template made you the owner of both. Check both owner lists before handing the pair to the pipeline. For `service-desk-scim`, use the Custom template's ID. In the admin center, the same is **Enterprise applications** > **New application**: search for **Microsoft Entra SAML Toolkit**, or select **Create your own application** and choose **Integrate any other application you don't find in the gallery (Non-gallery)**.
 
 An application made by hand is not in Terraform's records, so the next release stops instead of making a second one. The [takeover runbook](../runbooks/import-an-application.md) explains how to hand it to the pipeline.
 
@@ -169,6 +174,12 @@ Each key must appear once in each list, with the IDs in the table. In the admin 
 | Before release, a template application would have failed every release after its first | A template sets roles, a scope, and sign-in addresses that the file does not mention. The drill's deleted applications showed them, and the provider's source showed that Terraform would try to remove them at every later plan. So verify would have found changes left | Applications made from a template have a Terraform resource of their own, which ignores those settings. `service-desk` keeps its resource, which only gains a `[0]` at the end of its address; a `moved` block tells Terraform it is the same application. The next row corrects part of this fix |
 | The first release cleared much of what the templates had set, in all three tenants: the home page, `saml-demo`'s sign-in address, and token version 2 on each application, and the tags on each enterprise application. So neither appeared in the admin center's usual list of **Enterprise applications**. Who could sign in did not change: assignment was still required, and the only owner was still the pipeline | Right after a template makes the pair, the provider writes the application's home page, sign-in addresses, and token version, and the enterprise application's tags, from the file. The file had none, so it cleared them. The reading of the provider's source in the row above missed this. Verify did not notice, because Terraform had been told to ignore those settings | [`templates.json`](../../terraform/modules/application/templates.json) records what each template sets, and Terraform writes those values back. Prod's deploy had already been approved when the fault was found, so release 49019569511 repaired all three tenants, as an update in place with Prod's approval. Verify now also checks that each enterprise application is listed under **Enterprise applications**, and the enterprise drill checks that each template still sets what the file records |
 | `idac-deploy` can give anyone access to an application it owns | Entra lets an owner give an application's roles to users, groups, and applications. Graph's permission table does not say so | It cannot reach Microsoft Graph or any application it does not own, so this adds nothing beyond what an owner can already do. The pipeline never does it. Until Phase 7, an administrator gives the test users access by hand; Phase 7 moves access to access packages, and Phase 8's scan reports access given any other way |
+| Codex: the enterprise drill still passed when it could not delete what it made | It printed what was left, but did not count it | The drill now ends with a result that fails if anything it made, or an earlier run left, is still there or could not be checked |
+| Codex: when Graph asked for a long wait, the drill asked again ten seconds later | The sign-in code follows Microsoft's `Retry-After` for up to 30 seconds, then hands the refusal back. The drill's loops, which wait for Entra to catch up, did not tell the two apart | Those loops stop at a refusal for throttling, and that step fails |
+| Codex: no recovery for an enterprise application that a run made but did not record | If a run stops just after making `service-desk`'s enterprise application, the next release tries to make it again and the provider refuses | The [runbook](../runbooks/interrupted-release.md#an-enterprise-application-already-exists) covers it. Naming the already recorded application in `adoptObjectId` lets Terraform take the enterprise application over. A read-only plan in Dev showed that this imports nothing |
+| Codex: following section 7 would have left broken references and failing tests | It named the resource and verify, but not the outputs, tests, and sample files that refer to them | Step 3 lists everything to change, and requires the checks to pass |
+| Codex: the by-hand steps for an application from a template never handed the application itself to `idac-deploy` | Only the enterprise application's owner was mentioned | Section 3 makes `idac-deploy` the only owner of both halves |
+| The runbooks' table commands hid the object IDs they were meant to show | The Azure CLI leaves out a table column named `id` | The columns are named `objectId`, and the commands were run against Prod |
 
 ## 7. How to undo it
 
@@ -186,7 +197,13 @@ The pipeline never deletes an application or an enterprise application: it refus
    ```
 
    The backslashes before the quotes are needed in Windows PowerShell 5.1.
-3. Through a pull request, delete `applications/saml-demo.json` and `applications/service-desk-scim.json`, and take the enterprise application out of the module and out of verify. Keep the `[0]` at the end of `service-desk`'s address, so that its application is not touched.
+3. Through a pull request:
+   - delete `applications/saml-demo.json` and `applications/service-desk-scim.json`;
+   - remove the `azuread_service_principal` resource, the module's `service_principal_object_id` output, its field in the deploy stack's output, and verify's checks on enterprise applications;
+   - update the Terraform and Python tests, and their sample files, to describe what remains;
+   - keep the `[0]` at the end of `service-desk`'s address and its `moved` block, so that its application is not touched.
+
+   Run the checks and tests, and merge only once the required `ci` check passes.
 4. In each tenant, delete the objects, each enterprise application before its application. The IDs are in section 5:
 
    ```powershell
