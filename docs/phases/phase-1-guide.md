@@ -13,7 +13,7 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`.
 | 1 | [What the pipeline manages in an application](#1-what-the-pipeline-manages-in-an-application) | ✅ Built |
 | 2 | [Checks on every pull request](#2-checks-on-every-pull-request) | ✅ Built |
 | 3 | [Taking over an existing application](#3-taking-over-an-existing-application) | ✅ Built |
-| 4 | [Entra refuses new client secrets](#4-entra-refuses-new-client-secrets) | ✅ Dev. ⏳ Test and Prod |
+| 4 | [Entra refuses new client secrets](#4-entra-refuses-new-client-secrets) | ✅ |
 | 5 | [Drills: what idac-deploy cannot do](#5-drills-what-idac-deploy-cannot-do) | ✅ Dev |
 | 6 | [The first approved edit, and a queue behind it](#6-the-first-approved-edit-and-a-queue-behind-it) | ⏳ Not yet done |
 | 7 | [Problems found, and how they were fixed](#7-problems-found-and-how-they-were-fixed) | Ongoing |
@@ -102,7 +102,7 @@ The plan, signed in as `idac-read`, refuses to take over an application unless:
 
 ## 4. Entra refuses new client secrets
 
-✅ **Set in Dev on December 12, 2026.** ⏳ Test and Prod.
+✅ **Set in all three tenants on December 12, 2026.**
 
 **What exists:** each tenant's own rule for applications, its default app management policy, with three restrictions. Each is set the same way for applications and for enterprise applications, as the admin center expects:
 
@@ -157,8 +157,8 @@ az rest --method PATCH --uri https://graph.microsoft.com/v1.0/policies/defaultAp
 | Tenant | Set | Result |
 | --- | --- | --- |
 | Dev | December 12, 2026 | All three restrictions read back as set. Microsoft's identifier URI rule kept its settings. The drill in section 5 was refused with `CredentialTypeNotAllowedAsPerAppPolicy` |
-| Test | ⏳ | |
-| Prod | ⏳ | |
+| Test | December 12, 2026 | All three restrictions read back as set. Microsoft's identifier URI rule kept its settings. An administrator's attempt to add a client secret to `service-desk` was refused with `CredentialTypeNotAllowedAsPerAppPolicy` |
+| Prod | December 12, 2026 | The same. Prod's earlier applications, made on December 1, are outside the rule |
 
 ## 5. Drills: what idac-deploy cannot do
 
