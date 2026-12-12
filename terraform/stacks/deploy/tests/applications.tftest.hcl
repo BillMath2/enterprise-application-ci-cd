@@ -6,13 +6,18 @@ variables {
   environment      = "dev"
   tenant_id        = "00000000-0000-0000-0000-00000000000d"
   deploy_object_id = "00000000-0000-0000-0000-0000000000dd"
+
+  # Sample files, not the real ones. The imitation provider cannot import, so a real manifest
+  # that takes over a left-behind application would otherwise fail this test. The real
+  # manifests are checked by the schema and guardrail tests, and by every release's plan.
+  manifests = "tests/manifests"
 }
 
 run "every_active_manifest_becomes_one_application" {
   command = plan
 
   assert {
-    condition     = keys(module.application) == ["service-desk"]
+    condition     = keys(module.application) == ["sample-app"]
     error_message = "The applications do not match the manifests."
   }
 }
