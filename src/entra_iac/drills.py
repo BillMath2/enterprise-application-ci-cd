@@ -10,6 +10,7 @@ import os
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from uuid import uuid4
 
 from entra_iac import pipeline, plan_rules, repository, signin
 from entra_iac.pipeline import Job, PipelineError
@@ -145,20 +146,41 @@ def create_orphan(root: Path, env: Mapping[str, str]) -> str:
     return item
 
 
+def create_half_made(root: Path, env: Mapping[str, str]) -> str:
+    """Leave an application from a template behind, as a run that stopped before renaming it
+    would. Return its application and enterprise application IDs."""
+    worker = job(root, "deploy", env)
+    name = f"{plan_rules.HALF_MADE}drill-{uuid4().hex[:8]}"
+    status, answer = signin.call(
+        "POST",
+        f"{GRAPH}/applicationTemplates/{TEMPLATES['non-gallery']}/instantiate",
+        worker.token(signin.GRAPH),
+        json.dumps({"displayName": name}).encode(),
+        Content_Type="application/json",
+    )
+    if status != 201:
+        raise PipelineError(f"could not create the half-made stand-in (HTTP {status})")
+    pair = json.loads(answer)
+    print(f"Created a stand-in for a template run that stopped early: {name}")
+    return f"{pair['application']['id']},{pair['servicePrincipal']['id']}"
+
+
 def orphan_drills(root: Path, env: Mapping[str, str], item: str) -> list[bool]:
     manifest = root / "applications" / f"{ORPHAN}.json"
+    template = root / "applications" / "drill-template.json"
 
-    def write(dev: dict) -> None:
+    def write(dev: dict, key: str = ORPHAN, created: str = "registration") -> None:
         body = {
-            "key": ORPHAN,
+            "key": key,
             "purpose": "Drill for an interrupted run",
             "businessOwner": "identity-team",
             "technicalOwner": "identity-team",
             "lifecycle": "active",
-            "createdFrom": "registration",
+            "createdFrom": created,
             "environments": {"dev": dev, "test": {}, "prod": {}},
         }
-        manifest.write_text(json.dumps(body), encoding="utf-8")
+        target = manifest if key == ORPHAN else template
+        target.write_text(json.dumps(body), encoding="utf-8")
 
     def plan() -> list[dict]:
         worker = job(root, "read", env)
@@ -167,8 +189,10 @@ def orphan_drills(root: Path, env: Mapping[str, str], item: str) -> list[bool]:
         return found
 
     def adopted() -> None:
+        # The application is taken over, and its enterprise application is made for it.
         found = plan()
-        if [plan_rules.action(c) for c in found] != ["adopt"]:
+        wanted = [("azuread_application", "adopt"), ("azuread_service_principal", "create")]
+        if sorted((c["type"], plan_rules.action(c)) for c in found) != wanted:
             raise PipelineError(
                 f"expected one adoption, got {[plan_rules.summary(c) for c in found]}"
             )
@@ -197,9 +221,19 @@ def orphan_drills(root: Path, env: Mapping[str, str], item: str) -> list[bool]:
         guarded = expect_refusal(
             "an application idac-deploy does not own cannot be adopted", plan, "different owner"
         )
-        return [refused, recovered, guarded]
+        # The stand-in from create_half_made is still in Dev, named as Terraform names an
+        # application from a template before it renames it.
+        manifest.unlink()
+        write({}, key="drill-template", created="nonGallery")
+        half = expect_refusal(
+            "a template run that stopped before renaming is not repeated as a duplicate",
+            plan,
+            "half-made application from a template",
+        )
+        return [refused, recovered, guarded, half]
     finally:
         manifest.unlink(missing_ok=True)
+        template.unlink(missing_ok=True)
 
 
 def write_attempt(
@@ -370,19 +404,6 @@ def enterprise_drills(root: Path, env: Mapping[str, str]) -> list[bool]:
             pipeline.sleep(pipeline.LOOK_EVERY)
         return []
 
-    def delete(path: str) -> bool:
-        """True once Entra confirms that the object is gone.
-
-        Just after an object is made, Entra can answer "not found" before it has recorded the
-        object everywhere. So a "not found" counts only when it is seen again after a wait.
-        """
-        for look in range(1, pipeline.LOOKS + 1):
-            status = call("DELETE", path)[0]
-            if status == 204 or (status == 404 and look > 1 and call("GET", path)[0] == 404):
-                return True
-            pipeline.sleep(pipeline.LOOK_EVERY)
-        return False
-
     def clear_earlier_runs() -> None:
         """Delete what an earlier run left behind, if idac-deploy owns it."""
         query = f"?$filter=startswith(displayName,'{ENTERPRISE_DRILL}')&$select=id"
@@ -395,7 +416,7 @@ def enterprise_drills(root: Path, env: Mapping[str, str]) -> list[bool]:
                 path = f"{kind}/{item['id']}"
                 if owners(path) != [deploy]:
                     print(f"Left alone {path}, which idac-deploy does not own")
-                elif delete(path):
+                elif deleted(token, path):
                     print(f"Removed {path}, which an earlier run left behind")
                 else:
                     print(f"An administrator must delete {path}, which an earlier run left behind")
@@ -487,7 +508,7 @@ def enterprise_drills(root: Path, env: Mapping[str, str]) -> list[bool]:
     finally:
         # Enterprise applications first, then the applications that hold them.
         paths = [f"servicePrincipals/{s}" for s in enterprise] + [f"applications/{a}" for a in apps]
-        remaining = [path for path in paths if not delete(path)]
+        remaining = [path for path in paths if not deleted(token, path)]
         if remaining:
             print(f"An administrator must delete what the drill left: {', '.join(remaining)}")
         else:
@@ -496,12 +517,33 @@ def enterprise_drills(root: Path, env: Mapping[str, str]) -> list[bool]:
     return results
 
 
-def remove_orphan(root: Path, env: Mapping[str, str], item: str) -> None:
+def deleted(token: str, path: str) -> bool:
+    """Delete one object, and return True once Entra confirms it is gone.
+
+    Just after an object is made, Entra can answer "not found" before it has recorded the
+    object everywhere. So a "not found" counts only when it is seen again after a wait.
+    """
+    for look in range(1, pipeline.LOOKS + 1):
+        status = signin.call("DELETE", f"{GRAPH}/{path}", token)[0]
+        if status == 204 or (
+            status == 404 and look > 1 and signin.call("GET", f"{GRAPH}/{path}", token)[0] == 404
+        ):
+            return True
+        pipeline.sleep(pipeline.LOOK_EVERY)
+    return False
+
+
+def remove_orphan(root: Path, env: Mapping[str, str], item: str, half_made: str) -> None:
+    """Delete the stand-ins, the half-made one's enterprise application first."""
     worker = job(root, "deploy", env)
-    status, _ = signin.call("DELETE", f"{GRAPH}/applications/{item}", worker.token(signin.GRAPH))
-    if status not in (204, 404):
-        raise PipelineError(f"could not remove the stand-in application (HTTP {status})")
-    print("Removed the stand-in application")
+    token = worker.token(signin.GRAPH)
+    paths = [f"applications/{item}"] if item else []
+    if half_made:
+        app, sp = half_made.split(",")
+        paths = [f"servicePrincipals/{sp}", f"applications/{app}", *paths]
+    if left := [path for path in paths if not deleted(token, path)]:
+        raise PipelineError(f"an administrator must delete the stand-ins: {', '.join(left)}")
+    print(f"Removed the stand-ins: {len(paths)} object(s)")
 
 
 def run(root: Path, name: str, env: Mapping[str, str] = os.environ) -> int:
@@ -511,7 +553,9 @@ def run(root: Path, name: str, env: Mapping[str, str] = os.environ) -> int:
         elif name == "deploy":
             results = deploy_drills(root, env)
         elif name == "orphan-create":
+            # One at a time, so the first is removed even if the second cannot be made.
             pipeline.write_output(env, {"orphan": create_orphan(root, env)})
+            pipeline.write_output(env, {"half_made": create_half_made(root, env)})
             return 0
         elif name == "orphan-check":
             results = orphan_drills(root, env, env["ORPHAN_ID"])
@@ -520,7 +564,7 @@ def run(root: Path, name: str, env: Mapping[str, str] = os.environ) -> int:
         elif name == "enterprise":
             results = enterprise_drills(root, env)
         else:
-            remove_orphan(root, env, env["ORPHAN_ID"])
+            remove_orphan(root, env, env.get("ORPHAN_ID", ""), env.get("HALF_MADE", ""))
             return 0
     except (PipelineError, RuntimeError, OSError) as error:
         print(f"STOPPED  {error}")

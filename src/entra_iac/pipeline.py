@@ -296,6 +296,29 @@ def application_problems(app: dict, owners: list[str], trusts: int, deploy_id: s
     return problems
 
 
+def enterprise_problems(enterprise: dict, owners: list[str], deploy_id: str) -> list[str]:
+    problems = []
+    if owners != [deploy_id]:
+        problems.append("its enterprise application has an owner other than the pipeline")
+    if enterprise.get("appRoleAssignmentRequired") is not True:
+        problems.append("its enterprise application lets people in without being given access")
+    if enterprise["passwordCredentials"] or enterprise["keyCredentials"]:
+        problems.append("its enterprise application has a secret or certificate")
+    return problems
+
+
+def enterprise_applications(token: str, client_id: str) -> list[dict]:
+    """An application's enterprise applications, looking again for a while if none shows yet."""
+    where = urllib.parse.quote(f"appId eq '{client_id}'", safe="'")
+    fields = "id,appRoleAssignmentRequired,passwordCredentials,keyCredentials"
+    for look in range(1, LOOKS + 1):
+        found = graph_get(token, f"servicePrincipals?$filter={where}&$select={fields}")["value"]
+        if found or look == LOOKS:
+            return found
+        sleep(LOOK_EVERY)
+    return []
+
+
 def visible_applications(job: Job, keys: set[str]) -> list[dict]:
     """List the applications, looking again for a while if an expected one is not there yet."""
     for look in range(1, LOOKS + 1):
@@ -312,11 +335,7 @@ def verify(job: Job) -> None:
         raise PipelineError(problem)
     if left := job.make_plan():
         raise PipelineError("changes remain: " + "; ".join(plan_rules.summary(c) for c in left))
-    expected = {
-        key
-        for key, app in job.repo.applications.items()
-        if app["lifecycle"] == "active" and app["createdFrom"] == "registration"
-    }
+    expected = {key for key, app in job.repo.applications.items() if app["lifecycle"] == "active"}
     found = visible_applications(job, expected)
     token, lines, problems = job.token(GRAPH), [], []
 
@@ -335,9 +354,24 @@ def verify(job: Job) -> None:
             len(read(f"{item}/federatedIdentityCredentials")["value"]),
             job.manifest["deployObjectId"],
         )
+        client = matches[0]["appId"]
+        enterprise = enterprise_applications(token, client)
+        if len(enterprise) != 1:
+            wrong.append(f"expected one enterprise application, found {len(enterprise)}")
+        else:
+            sp = enterprise[0]
+            owners = graph_get(token, f"servicePrincipals/{sp['id']}/owners?$select=id")["value"]
+            wrong += enterprise_problems(
+                sp, [o["id"] for o in owners], job.manifest["deployObjectId"]
+            )
         problems += [f"{key}: {reason}" for reason in wrong]
         if not wrong:
-            lines.append(f"{key}: exists once, with no secrets and only the pipeline as owner")
+            lines.append(
+                f"{key}: exists once, with no secrets and only the pipeline as owner; "
+                "its enterprise application requires access to be given"
+            )
+            # The same application has different IDs in each tenant. These are not secret.
+            lines.append(f"{key}: application {item}, client {client}, enterprise {sp['id']}")
     if problems:
         raise PipelineError("; ".join(problems))
     report(job.env, f"Verified {job.environment}", ["no changes remain", *lines])
