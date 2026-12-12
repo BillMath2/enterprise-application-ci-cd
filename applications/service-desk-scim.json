@@ -1,0 +1,13 @@
+{
+  "key": "service-desk-scim",
+  "purpose": "Provisioning of accounts into the sample service desk web app",
+  "businessOwner": "it-operations",
+  "technicalOwner": "identity-team",
+  "lifecycle": "active",
+  "createdFrom": "nonGallery",
+  "environments": {
+    "dev": {},
+    "test": {},
+    "prod": {}
+  }
+}

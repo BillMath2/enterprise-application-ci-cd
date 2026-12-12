@@ -205,6 +205,13 @@ def graph(monkeypatch, **changed):
     app = {"signInAudience": "AzureADMyOrg", "passwordCredentials": [], "keyCredentials": []}
 
     def call(method, url, token, **headers):
+        if "servicePrincipals?$filter=" in url:
+            client = url.split("%20eq%20'")[1].split("'")[0]
+            usual = [{**ENTERPRISE, "id": f"s{client[1:]}"}]
+            return 200, json.dumps({"value": changed.get("enterprise", usual)}).encode()
+        if "/servicePrincipals/" in url and url.endswith("/owners?$select=id"):
+            owners = changed.get("enterprise_owners", [{"id": DEPLOY}])
+            return 200, json.dumps({"value": owners}).encode()
         if url.endswith("/owners?$select=id"):
             return 200, json.dumps({"value": changed.get("owners", [{"id": DEPLOY}])}).encode()
         if url.endswith("/federatedIdentityCredentials"):
@@ -216,32 +223,83 @@ def graph(monkeypatch, **changed):
 
 
 DEPLOY = "71aeccec-4784-4b19-b609-76f825274398"
-FOUND = {"id": "1", "displayName": "service-desk", "notes": "idac:service-desk"}
+ENTERPRISE = {"appRoleAssignmentRequired": True, "passwordCredentials": [], "keyCredentials": []}
+# One application for each file in applications/, as a tenant would hold them.
+ALL = [
+    {"id": str(n), "appId": f"c{n}", "displayName": key, "notes": f"idac:{key}"}
+    for n, key in enumerate(["saml-demo", "service-desk", "service-desk-scim"], start=1)
+]
+FOUND = ALL[1]
 
 
-def test_verify_passes_for_a_correct_application(make, monkeypatch, tmp_path):
+def test_verify_passes_for_correct_applications(make, monkeypatch, tmp_path, capsys):
     graph(monkeypatch)
-    pipeline.verify(make("read", changes=(), existing=[FOUND])[0])
+    pipeline.verify(make("read", changes=(), existing=ALL)[0])
     assert output(tmp_path) == {"verified": "true"}
+    out = capsys.readouterr().out
+    assert "service-desk: application 2, client c2, enterprise s2" in out
+    assert out.count("its enterprise application requires access to be given") == 3
 
 
 @pytest.mark.parametrize(
     ("existing", "changed", "reason"),
     [
-        ([], {}, "found 0"),
-        ([FOUND, FOUND], {}, "found 2"),
-        ([FOUND], {"owners": [{"id": DEPLOY}, {"id": "x"}]}, "owner other than"),
-        ([FOUND], {"owners": []}, "owner other than"),
-        ([FOUND], {"trusts": [{}]}, "trusts an outside identity"),
-        ([FOUND], {"app": {"passwordCredentials": [{}]}}, "secret or certificate"),
-        ([FOUND], {"app": {"signInAudience": "AzureADMultipleOrgs"}}, "other tenants"),
+        ([a for a in ALL if a is not FOUND], {}, "service-desk: expected one application, found 0"),
+        ([*ALL, FOUND], {}, "service-desk: expected one application, found 2"),
+        (ALL, {"owners": [{"id": DEPLOY}, {"id": "x"}]}, "has an owner other than"),
+        (ALL, {"owners": []}, "has an owner other than"),
+        (ALL, {"trusts": [{}]}, "trusts an outside identity"),
+        (ALL, {"app": {"passwordCredentials": [{}]}}, "has a secret or certificate"),
+        (ALL, {"app": {"signInAudience": "AzureADMultipleOrgs"}}, "other tenants"),
+        (ALL, {"enterprise": []}, "expected one enterprise application, found 0"),
+        (
+            ALL,
+            {"enterprise": [ENTERPRISE, ENTERPRISE]},
+            "expected one enterprise application, found 2",
+        ),
+        (ALL, {"enterprise_owners": []}, "its enterprise application has an owner other than"),
+        (
+            ALL,
+            {"enterprise_owners": [{"id": DEPLOY}, {"id": "x"}]},
+            "its enterprise application has an owner other than",
+        ),
+        (
+            ALL,
+            {"enterprise": [{**ENTERPRISE, "id": "s", "appRoleAssignmentRequired": False}]},
+            "lets people in without being given access",
+        ),
+        (
+            ALL,
+            {"enterprise": [{**ENTERPRISE, "id": "s", "keyCredentials": [{}]}]},
+            "its enterprise application has a secret or certificate",
+        ),
     ],
 )
-def test_verify_checks_the_real_application(make, monkeypatch, tmp_path, existing, changed, reason):
+def test_verify_checks_the_real_applications(
+    make, monkeypatch, tmp_path, existing, changed, reason
+):
     graph(monkeypatch, **changed)
     with pytest.raises(PipelineError, match=reason):
         pipeline.verify(make("read", changes=(), existing=existing)[0])
     assert output(tmp_path) == {}
+
+
+def test_verify_waits_for_a_new_enterprise_application_to_appear(
+    make, monkeypatch, tmp_path, waits
+):
+    graph(monkeypatch)
+    usual = pipeline.signin.call
+    answers = iter([[], [{**ENTERPRISE, "id": "s2"}]])
+
+    def call(method, url, token, **headers):
+        if "appId%20eq%20'c2'" in url:
+            return 200, json.dumps({"value": next(answers)}).encode()
+        return usual(method, url, token, **headers)
+
+    monkeypatch.setattr(pipeline.signin, "call", call)
+    pipeline.verify(make("read", changes=(), existing=ALL)[0])
+    assert output(tmp_path) == {"verified": "true"}
+    assert waits == [10]
 
 
 def test_a_job_cannot_use_the_wrong_identity(make):
@@ -252,7 +310,7 @@ def test_a_job_cannot_use_the_wrong_identity(make):
 def test_verify_waits_for_a_new_application_to_appear(make, monkeypatch, tmp_path, waits):
     graph(monkeypatch)
     job = make("read", changes=())[0]
-    answers = iter([[], [], [FOUND]])
+    answers = iter([[], [], ALL])
     monkeypatch.setattr(Job, "applications", lambda self: next(answers))
     pipeline.verify(job)
     assert output(tmp_path) == {"verified": "true"}

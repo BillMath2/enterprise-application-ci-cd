@@ -1,0 +1,14 @@
+{
+  "key": "saml-demo",
+  "purpose": "Microsoft Entra SAML Toolkit, to test sign-in with SAML",
+  "businessOwner": "identity-team",
+  "technicalOwner": "identity-team",
+  "lifecycle": "active",
+  "createdFrom": "gallery",
+  "templateId": "229946b9-a9fb-45b8-9531-efa47453ac9e",
+  "environments": {
+    "dev": {},
+    "test": {},
+    "prod": {}
+  }
+}

@@ -230,6 +230,52 @@ def test_an_identity_belongs_to_one_tenant_only(sandbox, field, value):
     expect(sandbox, "is already used by dev")
 
 
+@pytest.mark.parametrize(
+    ("created", "template", "reason"),
+    [
+        ("gallery", None, "a gallery application needs its templateId"),
+        (
+            "nonGallery",
+            "229946b9-a9fb-45b8-9531-efa47453ac9e",
+            "templateId is only for gallery applications",
+        ),
+        (
+            "registration",
+            "229946b9-a9fb-45b8-9531-efa47453ac9e",
+            "templateId is only for gallery applications",
+        ),
+    ],
+)
+def test_only_a_gallery_application_names_its_template(sandbox, created, template, reason):
+    app = other_app("from-a-template")
+    app["createdFrom"] = created
+    if template:
+        app["templateId"] = template
+    sandbox.add("applications/from-a-template.json", app)
+    expect(sandbox, f"applications/from-a-template.json: {reason}")
+
+
+@pytest.mark.parametrize("created", ["gallery", "nonGallery"])
+def test_a_template_application_cannot_set_redirects_yet(sandbox, created):
+    app = other_app("from-a-template", redirectUris=["https://app.example.com/signin"])
+    app["createdFrom"] = created
+    if created == "gallery":
+        app["templateId"] = "229946b9-a9fb-45b8-9531-efa47453ac9e"
+    sandbox.add("applications/from-a-template.json", app)
+    expect(sandbox, "redirectUris on an application from a template is not applied until Phase 4")
+
+
+def test_applications_from_templates_are_accepted(sandbox):
+    gallery = {**other_app("from-the-gallery"), "createdFrom": "gallery"}
+    gallery["templateId"] = "229946b9-a9fb-45b8-9531-efa47453ac9e"
+    sandbox.add("applications/from-the-gallery.json", gallery)
+    sandbox.add(
+        "applications/not-in-the-gallery.json",
+        {**other_app("not-in-the-gallery"), "createdFrom": "nonGallery"},
+    )
+    assert sandbox.problems() == []
+
+
 # Permissions
 
 

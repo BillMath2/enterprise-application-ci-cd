@@ -45,6 +45,11 @@
         "nonGallery"
       ]
     },
+    "templateId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "description": "The gallery template, for a gallery application only. A non-gallery application always uses Microsoft's Custom template."
+    },
     "signOn": {
       "type": "object",
       "additionalProperties": false,

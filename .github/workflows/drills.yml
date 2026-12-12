@@ -63,6 +63,7 @@ jobs:
       id-token: write
     outputs:
       orphan: ${{ steps.create.outputs.orphan }}
+      half_made: ${{ steps.create.outputs.half_made }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -136,10 +137,10 @@ jobs:
           AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
           STATE_STORAGE_ACCOUNT: ${{ vars.STATE_STORAGE_ACCOUNT }}
 
-  # Removes the stand-in even if a check failed.
+  # Removes the stand-ins even if a check failed. A half-made one would stop every release in Dev.
   orphan-remove:
     needs: [orphan-create, orphan-check, credentials]
-    if: always() && needs.orphan-create.outputs.orphan != ''
+    if: always() && (needs.orphan-create.outputs.orphan != '' || needs.orphan-create.outputs.half_made != '')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: dev
@@ -157,3 +158,4 @@ jobs:
           AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
           STATE_STORAGE_ACCOUNT: ${{ vars.STATE_STORAGE_ACCOUNT }}
           ORPHAN_ID: ${{ needs.orphan-create.outputs.orphan }}
+          HALF_MADE: ${{ needs.orphan-create.outputs.half_made }}

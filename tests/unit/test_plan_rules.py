@@ -149,3 +149,38 @@ def test_summary_names_fields_but_never_values():
         {"resource_changes": [resource(["update"], LIVE, {**LIVE, "notes": "private value"})]}
     )
     assert plan_rules.summary(change) == f"update {ADDRESS} (notes)"
+
+
+# Enterprise applications, and applications made from templates
+
+SP_ADDRESS = 'module.application["service-desk"].azuread_service_principal.this'
+SP = {"client_id": "c1", "app_role_assignment_required": True, "owners": [DEPLOY]}
+HALF_MADE = {"displayName": "TERRAFORM_INSTANTIATE_0b4e", "notes": None}
+
+
+def enterprise(actions, before=None, after=None):
+    return resource(
+        actions, before=before, after=after, address=SP_ADDRESS, type="azuread_service_principal"
+    )
+
+
+def test_an_enterprise_application_can_be_made_and_is_never_a_duplicate(policies):
+    # Entra allows one enterprise application per application, so there is nothing to compare.
+    existing = [{"displayName": "service-desk", "notes": "idac:service-desk"}, HALF_MADE]
+    assert check(policies, enterprise(["create"], after=SP), existing=existing) == []
+
+
+def test_an_enterprise_application_is_never_deleted(policies):
+    (problem,) = check(policies, enterprise(["delete"], before={**SP, "object_id": ITEM}))
+    assert "Retire it" in problem
+
+
+def test_a_half_made_application_from_a_template_stops_every_new_application(policies):
+    (problem,) = check(policies, resource(["create"], after=APP), existing=[HALF_MADE])
+    assert "half-made application from a template, TERRAFORM_INSTANTIATE_0b4e" in problem
+
+
+def test_a_real_duplicate_is_named_before_a_half_made_application(policies):
+    existing = [HALF_MADE, {"displayName": "renamed", "notes": "idac:service-desk"}]
+    (problem,) = check(policies, resource(["create"], after=APP), existing=existing)
+    assert "already exists" in problem

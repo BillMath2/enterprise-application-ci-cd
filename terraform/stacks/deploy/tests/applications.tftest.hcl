@@ -1,6 +1,14 @@
 # Runs against an imitation provider, so it needs no sign-in and creates nothing.
 
-mock_provider "azuread" {}
+mock_provider "azuread" {
+  # The imitation invents random values, but an enterprise application needs a real-looking
+  # client ID for its application.
+  mock_resource "azuread_application" {
+    defaults = {
+      client_id = "00000000-0000-0000-0000-0000000000c1"
+    }
+  }
+}
 
 variables {
   environment      = "dev"
@@ -17,7 +25,7 @@ run "every_active_manifest_becomes_one_application" {
   command = plan
 
   assert {
-    condition     = keys(module.application) == ["sample-app"]
+    condition     = keys(module.application) == ["sample-app", "sample-custom", "sample-gallery"]
     error_message = "The applications do not match the manifests."
   }
 }
@@ -34,23 +42,94 @@ run "the_pipeline_is_the_only_owner" {
     manifest = {
       key          = "example"
       purpose      = "Example application"
+      createdFrom  = "registration"
       environments = { dev = { redirectUris = ["https://example.com/signin"] } }
     }
   }
 
   assert {
-    condition     = azuread_application.this.owners == toset(["00000000-0000-0000-0000-0000000000dd"])
+    condition     = azuread_application.this[0].owners == toset(["00000000-0000-0000-0000-0000000000dd"])
     error_message = "Only idac-deploy may own a managed application."
   }
 
   assert {
-    condition     = azuread_application.this.sign_in_audience == "AzureADMyOrg" && length(azuread_application.this.password) == 0
+    condition     = azuread_application.this[0].sign_in_audience == "AzureADMyOrg" && length(azuread_application.this[0].password) == 0
     error_message = "The application must be single-tenant and have no password."
   }
 
   assert {
-    condition     = azuread_application.this.notes == "idac:example"
+    condition     = azuread_application.this[0].notes == "idac:example"
     error_message = "The key must be written to the application."
+  }
+
+  assert {
+    condition = (
+      azuread_service_principal.this.owners == toset(["00000000-0000-0000-0000-0000000000dd"]) &&
+      azuread_service_principal.this.app_role_assignment_required &&
+      azuread_service_principal.this.notes == "idac:example"
+    )
+    error_message = "Its enterprise application must be owned by idac-deploy alone, and closed until access is given."
+  }
+
+  assert {
+    condition     = !azuread_service_principal.this.use_existing && azuread_service_principal.this.feature_tags[0].enterprise
+    error_message = "A registered application's enterprise application must be made, and listed under Enterprise applications."
+  }
+}
+
+run "an_application_from_a_template_takes_over_the_enterprise_application_it_comes_with" {
+  command = apply
+
+  module {
+    source = "../../modules/application"
+  }
+
+  variables {
+    owner_object_id = "00000000-0000-0000-0000-0000000000dd"
+    manifest = {
+      key          = "example"
+      purpose      = "Example application"
+      createdFrom  = "nonGallery"
+      environments = { dev = {} }
+    }
+  }
+
+  assert {
+    condition     = azuread_application.from_template[0].template_id == "8adf8e6e-67b2-4cf2-a259-e3dc5476c621"
+    error_message = "A non-gallery application must be made from Microsoft's Custom template."
+  }
+
+  assert {
+    condition = (
+      azuread_service_principal.this.use_existing &&
+      azuread_service_principal.this.owners == toset(["00000000-0000-0000-0000-0000000000dd"]) &&
+      azuread_service_principal.this.app_role_assignment_required
+    )
+    error_message = "The template's enterprise application must be taken over, owned by idac-deploy alone, and closed."
+  }
+}
+
+run "a_gallery_application_uses_its_own_template" {
+  command = apply
+
+  module {
+    source = "../../modules/application"
+  }
+
+  variables {
+    owner_object_id = "00000000-0000-0000-0000-0000000000dd"
+    manifest = {
+      key          = "example"
+      purpose      = "Example application"
+      createdFrom  = "gallery"
+      templateId   = "229946b9-a9fb-45b8-9531-efa47453ac9e"
+      environments = { dev = {} }
+    }
+  }
+
+  assert {
+    condition     = azuread_application.from_template[0].template_id == "229946b9-a9fb-45b8-9531-efa47453ac9e"
+    error_message = "A gallery application must be made from the template its file names."
   }
 }
 
@@ -65,8 +144,9 @@ run "each_tenant_gets_only_its_own_redirects" {
     environment     = "test"
     owner_object_id = "00000000-0000-0000-0000-0000000000dd"
     manifest = {
-      key     = "example"
-      purpose = "Example application"
+      key         = "example"
+      purpose     = "Example application"
+      createdFrom = "registration"
       environments = {
         dev  = { redirectUris = ["https://example.dev.invalid/signin"] }
         test = { redirectUris = ["https://example.test.invalid/signin"] }
@@ -76,7 +156,7 @@ run "each_tenant_gets_only_its_own_redirects" {
   }
 
   assert {
-    condition     = azuread_application.this.web[0].redirect_uris == toset(["https://example.test.invalid/signin"])
+    condition     = azuread_application.this[0].web[0].redirect_uris == toset(["https://example.test.invalid/signin"])
     error_message = "An application must get the redirects of its own tenant, and no other."
   }
 }
