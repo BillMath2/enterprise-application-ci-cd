@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 
-from entra_iac.repository import ENVIRONMENTS, Problem, Repository
+from entra_iac.repository import ENVIRONMENTS, NON_GALLERY, TEMPLATES, Problem, Repository
 
 # The ["key"] or [0] part of a Terraform address.
 INDEX = re.compile(r'\["(?:[^"\\]|\\.)*"\]|\[\d+\]')
@@ -150,7 +150,16 @@ def check_applications(repo: Repository) -> list[Problem]:
             problems.append(Problem(path, "a gallery application needs its templateId"))
         if app["createdFrom"] != "gallery" and "templateId" in app:
             problems.append(Problem(path, "templateId is only for gallery applications"))
-        # Terraform leaves a template's sign-in addresses alone, so it would not apply these.
+        # Terraform sends the template's own settings, or it would clear them, so it must know them.
+        template = {"gallery": app.get("templateId"), "nonGallery": NON_GALLERY}.get(
+            app["createdFrom"]
+        )
+        if template and template not in repo.templates:
+            problems.append(
+                Problem(path, f"what template {template} sets is not recorded in {TEMPLATES}")
+            )
+        # Terraform gives an application from a template the template's own sign-in addresses,
+        # so it would not apply these.
         if app["createdFrom"] != "registration" and any(
             "redirectUris" in settings for settings in app["environments"].values()
         ):

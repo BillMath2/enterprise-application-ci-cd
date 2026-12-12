@@ -72,7 +72,7 @@ run "the_pipeline_is_the_only_owner" {
   }
 
   assert {
-    condition     = !azuread_service_principal.this.use_existing && azuread_service_principal.this.feature_tags[0].enterprise
+    condition     = !azuread_service_principal.this.use_existing && azuread_service_principal.this.tags == toset(["WindowsAzureActiveDirectoryIntegratedApp"])
     error_message = "A registered application's enterprise application must be made, and listed under Enterprise applications."
   }
 }
@@ -107,6 +107,25 @@ run "an_application_from_a_template_takes_over_the_enterprise_application_it_com
     )
     error_message = "The template's enterprise application must be taken over, owned by idac-deploy alone, and closed."
   }
+
+  # The provider writes these right after the template makes the pair, so they must be the
+  # template's own, or they would be cleared.
+  assert {
+    condition = (
+      azuread_application.from_template[0].web[0].homepage_url == "https://account.activedirectory.windowsazure.com:444/applications/default.aspx?metadata=customappsso|ISV9.1|primary|z" &&
+      length(azuread_application.from_template[0].web[0].redirect_uris) == 0 &&
+      azuread_application.from_template[0].api[0].requested_access_token_version == 2
+    )
+    error_message = "An application from the Custom template must keep the template's home page and token version."
+  }
+
+  assert {
+    condition = azuread_service_principal.this.tags == toset([
+      "WindowsAzureActiveDirectoryCustomSingleSignOnApplication",
+      "WindowsAzureActiveDirectoryIntegratedApp",
+    ])
+    error_message = "The enterprise application must keep the Custom template's tags."
+  }
 }
 
 run "a_gallery_application_uses_its_own_template" {
@@ -130,6 +149,16 @@ run "a_gallery_application_uses_its_own_template" {
   assert {
     condition     = azuread_application.from_template[0].template_id == "229946b9-a9fb-45b8-9531-efa47453ac9e"
     error_message = "A gallery application must be made from the template its file names."
+  }
+
+  assert {
+    condition = (
+      azuread_application.from_template[0].web[0].homepage_url == "https://samltoolkit.azurewebsites.net/SAML/Consume?metadata=samltoolkit|ISV9.2|primary|z" &&
+      azuread_application.from_template[0].web[0].redirect_uris == toset(["https://samltoolkit.azurewebsites.net/SAML/Consume"]) &&
+      azuread_application.from_template[0].api[0].requested_access_token_version == 2 &&
+      azuread_service_principal.this.tags == toset(["WindowsAzureActiveDirectoryIntegratedApp"])
+    )
+    error_message = "An application from the SAML Toolkit's template must keep the template's settings and tags."
   }
 }
 

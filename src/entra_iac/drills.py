@@ -21,7 +21,7 @@ GRAPH = "https://graph.microsoft.com/v1.0"
 IDENTITY_NOTES = "Created by bootstrap/terraform. Do not edit by hand."
 # Microsoft's application templates. "Custom" is the one for any application not in the gallery.
 TEMPLATES = {
-    "non-gallery": "8adf8e6e-67b2-4cf2-a259-e3dc5476c621",
+    "non-gallery": repository.NON_GALLERY,
     "gallery": "229946b9-a9fb-45b8-9531-efa47453ac9e",  # Microsoft Entra SAML Toolkit
 }
 # Every application the enterprise drill makes has a name that starts with this.
@@ -39,6 +39,27 @@ def expect_refusal(label: str, attempt: Callable[[], object], reason: str) -> bo
         return False
     print(f"FAIL  {label}: it was allowed")
     return False
+
+
+def template_settings(application: dict, enterprise: dict) -> dict:
+    """What a template set, in the form templates.json records it."""
+    web, api = application.get("web") or {}, application.get("api") or {}
+    return {
+        "homePageUrl": web.get("homePageUrl"),
+        "redirectUris": sorted(web.get("redirectUris") or []),
+        "requestedAccessTokenVersion": api.get("requestedAccessTokenVersion"),
+        "enterpriseTags": sorted(enterprise.get("tags") or []),
+    }
+
+
+def settings_differ(recorded: dict, found: dict) -> list[str]:
+    """The settings a template no longer sets as templates.json records them."""
+    wanted = {
+        **recorded,
+        "redirectUris": sorted(recorded["redirectUris"]),
+        "enterpriseTags": sorted(recorded["enterpriseTags"]),
+    }
+    return [name for name, value in found.items() if wanted.get(name) != value]
 
 
 def job(root: Path, identity: str, env: Mapping[str, str]) -> Job:
@@ -382,8 +403,8 @@ def refused_by_policy(label: str, status: int, answer: bytes, left: list) -> boo
 
 def enterprise_drills(root: Path, env: Mapping[str, str]) -> list[bool]:
     """Make each kind of enterprise application Phase 2 needs, as idac-deploy, and check who
-    owns it. Then try to add a secret to one. Everything made is deleted, and so is anything
-    an earlier run left behind."""
+    owns it, and that each template still sets what templates.json records. Then try to add a
+    secret to one. Everything made is deleted, and so is anything an earlier run left behind."""
     worker = job(root, "deploy", env)
     token = worker.token(signin.GRAPH)
     deploy = worker.manifest["deployObjectId"]
@@ -420,6 +441,30 @@ def enterprise_drills(root: Path, env: Mapping[str, str]) -> list[bool]:
                     print(f"Removed {path}, which an earlier run left behind")
                 else:
                     print(f"An administrator must delete {path}, which an earlier run left behind")
+
+    def read(path: str) -> dict:
+        # A new object can take a moment to show everywhere.
+        for look in range(1, pipeline.LOOKS + 1):
+            status, answer = call("GET", path)
+            if status == 200:
+                return json.loads(answer)
+            if look < pipeline.LOOKS:
+                pipeline.sleep(pipeline.LOOK_EVERY)
+        return {}
+
+    def as_recorded(kind: str, template: str, app: str, sp: str) -> bool:
+        label = f"the {kind} template still sets what {repository.TEMPLATES} records"
+        recorded = worker.repo.templates.get(template)
+        if recorded is None:
+            print(f"FAIL  {label}: it is not recorded there")
+            return False
+        application = read(f"applications/{app}?$select=web,api")
+        found = template_settings(application, read(f"servicePrincipals/{sp}?$select=tags"))
+        if differ := settings_differ(recorded, found):
+            print(f"FAIL  {label}: it now sets {', '.join(differ)} differently: {found}")
+            return False
+        print(f"PASS  {label}")
+        return True
 
     def owned(label: str, app: str, sp: str) -> bool:
         mine, theirs = owners(f"applications/{app}"), owners(f"servicePrincipals/{sp}")
@@ -481,9 +526,12 @@ def enterprise_drills(root: Path, env: Mapping[str, str]) -> list[bool]:
                 results.append(False)
                 continue
             pair = json.loads(answer)
-            apps.append(pair["application"]["id"])
-            enterprise.append(pair["servicePrincipal"]["id"])
-            results.append(owned(label, pair["application"]["id"], pair["servicePrincipal"]["id"]))
+            app_id, sp_id = pair["application"]["id"], pair["servicePrincipal"]["id"]
+            apps.append(app_id)
+            enterprise.append(sp_id)
+            results.append(owned(label, app_id, sp_id))
+            # Terraform gives an application from this template the settings recorded for it.
+            results.append(as_recorded(kind, template, app_id, sp_id))
 
         if not enterprise:
             print("FAIL  no enterprise application could be made, so nothing more can be tried")

@@ -296,12 +296,18 @@ def application_problems(app: dict, owners: list[str], trusts: int, deploy_id: s
     return problems
 
 
+# The tag that lists an enterprise application under Enterprise applications in the admin center.
+LISTED = "WindowsAzureActiveDirectoryIntegratedApp"
+
+
 def enterprise_problems(enterprise: dict, owners: list[str], deploy_id: str) -> list[str]:
     problems = []
     if owners != [deploy_id]:
         problems.append("its enterprise application has an owner other than the pipeline")
     if enterprise.get("appRoleAssignmentRequired") is not True:
         problems.append("its enterprise application lets people in without being given access")
+    if LISTED not in (enterprise.get("tags") or []):
+        problems.append("its enterprise application is not listed under Enterprise applications")
     if enterprise["passwordCredentials"] or enterprise["keyCredentials"]:
         problems.append("its enterprise application has a secret or certificate")
     return problems
@@ -310,7 +316,7 @@ def enterprise_problems(enterprise: dict, owners: list[str], deploy_id: str) -> 
 def enterprise_applications(token: str, client_id: str) -> list[dict]:
     """An application's enterprise applications, looking again for a while if none shows yet."""
     where = urllib.parse.quote(f"appId eq '{client_id}'", safe="'")
-    fields = "id,appRoleAssignmentRequired,passwordCredentials,keyCredentials"
+    fields = "id,appRoleAssignmentRequired,passwordCredentials,keyCredentials,tags"
     for look in range(1, LOOKS + 1):
         found = graph_get(token, f"servicePrincipals?$filter={where}&$select={fields}")["value"]
         if found or look == LOOKS:
@@ -368,7 +374,7 @@ def verify(job: Job) -> None:
         if not wrong:
             lines.append(
                 f"{key}: exists once, with no secrets and only the pipeline as owner; "
-                "its enterprise application requires access to be given"
+                "its enterprise application is listed and requires access to be given"
             )
             # The same application has different IDs in each tenant. These are not secret.
             lines.append(f"{key}: application {item}, client {client}, enterprise {sp['id']}")

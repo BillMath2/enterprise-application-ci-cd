@@ -19,7 +19,7 @@ flowchart TB
 | --- | --- | --- |
 | Plan | `idac-read` | Works out the changes, checks them against the rules in `policies/`, and saves the plan to evidence |
 | Deploy | `idac-deploy` | Runs only when there is something to change. Plans again, stops if anything differs or the plan is over 24 hours old, refuses an older commit, records its start, applies, and records its finish |
-| Verify | `idac-read` | Always runs. Nothing may be left to change, and each application must exist once, have no secrets, and have only the pipeline as its owner |
+| Verify | `idac-read` | Always runs. Nothing may be left to change. Each application must exist once, have no secrets, and have only the pipeline as its owner, and so must its enterprise application, which must also require assignment. It prints each application's IDs in that tenant |
 
 Each tenant has its own queue, so only one release runs in a tenant at a time and none is cancelled. A tenant starts only after the one before it reports `verified`. In Prod, the deploy step waits for an approval that administrators cannot bypass.
 
@@ -34,8 +34,8 @@ flowchart LR
   subgraph T["Entra tenant"]
     R["idac-read"]
     W["idac-deploy"]
-    APPS["Applications<br/>owned by idac-deploy"]
-    ALL["All applications"]
+    APPS["Applications and their enterprise applications<br/>owned by idac-deploy"]
+    ALL["All applications and enterprise applications"]
     subgraph SA["Storage account"]
       SB[("state-bootstrap")]
       SD[("state-deploy")]
@@ -55,6 +55,35 @@ flowchart LR
 `state-bootstrap` holds the state of the identities themselves. Only the administrator can open it.
 
 Each tenant also has a rule of its own, set by an administrator: Entra refuses any new client secret, and any certificate longer than a year, on an application or enterprise application made after December 10, 2026. That covers everything the pipeline owns. Entra enforces it, so it holds even for an administrator, or for a job that gets past the pipeline's checks.
+
+## Applications in each tenant
+
+An app registration defines an application. Its enterprise application, which Microsoft Graph calls a service principal, is that application's presence in one tenant: people are given access to it, and later phases attach permissions, single sign-on, and provisioning to it. Each file in `applications/` gives every tenant one of each.
+
+```mermaid
+flowchart LR
+  subgraph REPO["applications/ in the repository"]
+    F1["service-desk.json<br/>createdFrom: registration"]
+    F2["saml-demo.json<br/>createdFrom: gallery"]
+    F3["service-desk-scim.json<br/>createdFrom: nonGallery"]
+  end
+  subgraph T["Each tenant: Dev, Test and Prod"]
+    A1["service-desk<br/>app registration"] --> E1["service-desk<br/>enterprise application"]
+    A2["saml-demo<br/>app registration"] --- E2["saml-demo<br/>enterprise application"]
+    A3["service-desk-scim<br/>app registration"] --- E3["service-desk-scim<br/>enterprise application"]
+  end
+  F1 -->|"Terraform creates the registration,<br/>then its enterprise application"| A1
+  F2 -->|"Entra makes both from the<br/>Microsoft Entra SAML Toolkit template"| A2
+  F3 -->|"Entra makes both from the<br/>non-gallery template"| A3
+```
+
+| Every object | Rule |
+| --- | --- |
+| App registration | Owned by `idac-deploy` alone. Its note holds `idac:` and the file's name, so a run can find a copy that Terraform did not record |
+| Enterprise application | Owned by `idac-deploy` alone, and listed under **Enterprise applications** in the admin center. Assignment is required, so nobody can sign in until they are given access |
+| Either, in each tenant | Has its own IDs. The same file gives Dev, Test, and Prod different objects, listed in the [Phase 2 guide](phases/phase-2-guide.md#2-enterprise-applications) |
+
+For an application made from a template, one call makes both halves, so Terraform never creates either half by itself. It asks Entra to make the pair, then takes over the enterprise application that Entra made. A template also sets a home page, sign-in addresses, a token version, and tags of its own. Terraform writes those as it takes the pair over, so [`templates.json`](../terraform/modules/application/templates.json) records each template's values and Terraform writes them back; a drill checks that the templates still set them. Terraform leaves the template's roles and `user_impersonation` scope as they are, because no file describes them yet.
 
 ## Trust
 
@@ -85,7 +114,7 @@ Everything the pipeline and its administrators hold. The same set exists in each
 | `idac-read` | Graph `Application.Read.All` | The tenant's applications | Plans and verification | Read only |
 | `idac-read` | Storage Blob Data Reader | `state-deploy` | Reads deployment state | Read only. Plans run without a lock |
 | `idac-read` | Storage Blob Data Contributor | `evidence` | Adds plans and records | A 90-day retention policy stops it changing or deleting records. The policy is unlocked, so an administrator can remove it at teardown |
-| `idac-deploy` | Graph `Application.ReadWrite.OwnedBy` | Applications it owns, and new ones it creates | Creates and updates managed applications | Cannot touch applications it does not own, which a drill tests. Cannot add a client secret even to its own, because of the tenant's rule. Not a directory role |
+| `idac-deploy` | Graph `Application.ReadWrite.OwnedBy` | Applications and enterprise applications it owns, and new ones it creates | Creates and updates managed applications and their enterprise applications | Cannot touch applications it does not own, which a drill tests. Cannot add a client secret even to its own, because of the tenant's rule. Not a directory role. As an owner, it can give access to its own applications; the pipeline never does, and the [threat model](threat-model.md) records this as accepted |
 | `idac-deploy` | Storage Blob Data Contributor | `state-deploy` | Writes deployment state | Versions are kept, and deletes can be recovered for 30 days |
 | `idac-deploy` | Storage Blob Data Contributor | `evidence` | Adds start and finish records | The same 90-day retention policy |
 | Everyday administrator | Global Administrator | The tenant | Setup and repairs, the tenant's rule against secrets, and preparing an application for the pipeline to take over. Never used by the pipeline | Passkey and MFA |
@@ -100,5 +129,5 @@ No identity holds a directory role, a client secret, or a certificate, and the t
 ## Where to read more
 
 - [Threat model](threat-model.md) and [decisions](decisions/)
-- [Phase 0 guide](phases/phase-0-guide.md) and [Phase 1 guide](phases/phase-1-guide.md), with every step by hand
+- [Phase 0](phases/phase-0-guide.md), [Phase 1](phases/phase-1-guide.md), and [Phase 2](phases/phase-2-guide.md) guides, with every step by hand
 - [Setup](../bootstrap/README.md), and the runbooks for an [interrupted release](runbooks/interrupted-release.md) and for [taking over an existing application](runbooks/import-an-application.md)

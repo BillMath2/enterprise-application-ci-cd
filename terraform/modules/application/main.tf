@@ -30,6 +30,14 @@ locals {
     var.manifest.createdFrom == "nonGallery" ? local.non_gallery : null
   )
 
+  # What the template sets, which Terraform must send back or it clears it. CI refuses a
+  # template that is not recorded in templates.json.
+  template = local.template_id == null ? null : jsondecode(file("${path.module}/templates.json")).templates[local.template_id]
+
+  # The tag that lists an enterprise application under Enterprise applications in the admin
+  # center. One made from a template keeps the template's own tags, which include it.
+  enterprise_tags = local.template == null ? ["WindowsAzureActiveDirectoryIntegratedApp"] : local.template.enterpriseTags
+
   # A template makes the enterprise application together with the application, and an
   # application being taken over may already have one. Either way it is taken over, not made.
   enterprise_exists = local.template_id != null || can(var.manifest.environments[var.environment].adoptObjectId)
@@ -66,9 +74,9 @@ moved {
 }
 
 # An application made from one of Microsoft's templates, which also makes its enterprise
-# application. The template sets its own roles, scope, and sign-in addresses. Terraform leaves
-# them as they are, rather than remove them on the next release; later phases manage them with
-# resources of their own.
+# application. Right after the template makes the pair, the provider writes the application's
+# home page, sign-in addresses, and token version, and would clear what the template set.
+# So it is given the template's own values, from templates.json.
 resource "azuread_application" "from_template" {
   count = local.template_id == null ? 0 : 1
 
@@ -81,8 +89,19 @@ resource "azuread_application" "from_template" {
   notes                   = "idac:${var.manifest.key}"
   prevent_duplicate_names = true
 
+  web {
+    homepage_url  = local.template.homePageUrl
+    redirect_uris = local.template.redirectUris
+  }
+
+  api {
+    requested_access_token_version = local.template.requestedAccessTokenVersion
+  }
+
+  # The template's roles and its user_impersonation scope stay as it made them. No file
+  # describes them yet, so Terraform would otherwise remove them.
   lifecycle {
-    ignore_changes = [app_role, api, web]
+    ignore_changes = [app_role, api[0].oauth2_permission_scope]
   }
 }
 
@@ -94,13 +113,9 @@ resource "azuread_service_principal" "this" {
   notes                        = "idac:${var.manifest.key}"
   use_existing                 = local.enterprise_exists
 
-  # List it under Enterprise applications in the admin center. A template sets its own tags.
-  dynamic "feature_tags" {
-    for_each = local.template_id == null ? [true] : []
-    content {
-      enterprise = true
-    }
-  }
+  # The provider writes the tags whenever it makes or takes over an enterprise application, so
+  # it must be given the ones that list it, or the template's own.
+  tags = local.enterprise_tags
 }
 
 output "client_id" {

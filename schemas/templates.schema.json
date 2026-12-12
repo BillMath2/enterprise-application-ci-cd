@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "What each of Microsoft's application templates sets",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "about",
+    "templates"
+  ],
+  "properties": {
+    "about": {
+      "type": "string",
+      "minLength": 1
+    },
+    "templates": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "homePageUrl",
+          "redirectUris",
+          "requestedAccessTokenVersion",
+          "enterpriseTags"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "homePageUrl": {
+            "type": "string",
+            "pattern": "^https://[^\\s]+$"
+          },
+          "redirectUris": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^https://[^\\s]+$"
+            }
+          },
+          "requestedAccessTokenVersion": {
+            "enum": [
+              1,
+              2
+            ]
+          },
+          "enterpriseTags": {
+            "description": "Every enterprise application must be listed under Enterprise applications, which this tag does",
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "contains": {
+              "const": "WindowsAzureActiveDirectoryIntegratedApp"
+            }
+          }
+        }
+      }
+    }
+  }
+}

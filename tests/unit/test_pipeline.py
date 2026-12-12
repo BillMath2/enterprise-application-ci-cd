@@ -223,7 +223,12 @@ def graph(monkeypatch, **changed):
 
 
 DEPLOY = "71aeccec-4784-4b19-b609-76f825274398"
-ENTERPRISE = {"appRoleAssignmentRequired": True, "passwordCredentials": [], "keyCredentials": []}
+ENTERPRISE = {
+    "appRoleAssignmentRequired": True,
+    "passwordCredentials": [],
+    "keyCredentials": [],
+    "tags": [pipeline.LISTED],
+}
 # One application for each file in applications/, as a tenant would hold them.
 ALL = [
     {"id": str(n), "appId": f"c{n}", "displayName": key, "notes": f"idac:{key}"}
@@ -238,7 +243,7 @@ def test_verify_passes_for_correct_applications(make, monkeypatch, tmp_path, cap
     assert output(tmp_path) == {"verified": "true"}
     out = capsys.readouterr().out
     assert "service-desk: application 2, client c2, enterprise s2" in out
-    assert out.count("its enterprise application requires access to be given") == 3
+    assert out.count("its enterprise application is listed and requires access to be given") == 3
 
 
 @pytest.mark.parametrize(
@@ -272,6 +277,24 @@ def test_verify_passes_for_correct_applications(make, monkeypatch, tmp_path, cap
             ALL,
             {"enterprise": [{**ENTERPRISE, "id": "s", "keyCredentials": [{}]}]},
             "its enterprise application has a secret or certificate",
+        ),
+        (
+            ALL,
+            {"enterprise": [{**ENTERPRISE, "id": "s", "tags": []}]},
+            "its enterprise application is not listed under Enterprise applications",
+        ),
+        (
+            ALL,
+            {
+                "enterprise": [
+                    {
+                        **ENTERPRISE,
+                        "id": "s",
+                        "tags": ["WindowsAzureActiveDirectoryCustomSingleSignOnApplication"],
+                    }
+                ]
+            },
+            "its enterprise application is not listed under Enterprise applications",
         ),
     ],
 )

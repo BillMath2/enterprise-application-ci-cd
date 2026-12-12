@@ -1,8 +1,10 @@
 import json
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from entra_iac import drills
+from entra_iac import drills, repository
 from entra_iac.pipeline import PipelineError
 
 
@@ -193,8 +195,30 @@ OWNED = (200, b'{"value": [{"id": "dep"}]}')
 NOTHING = (200, b'{"value": []}')
 
 
+# What the real templates.json records, which the drill compares with what Entra made.
+RECORDED = json.loads((Path(__file__).parents[2] / repository.TEMPLATES).read_text("utf-8"))[
+    "templates"
+]
+
+
 class EnterpriseWorker(Worker):
     manifest = {"clientIds": {"read": "r", "deploy": "d"}, "deployObjectId": DEPLOY_ID}
+    repo = SimpleNamespace(templates=RECORDED)
+
+
+def made_from(template: str) -> tuple[tuple[int, bytes], tuple[int, bytes]]:
+    """What Entra answers for the application and enterprise application a template made."""
+    recorded = RECORDED[template]
+    application = {
+        "web": {"homePageUrl": recorded["homePageUrl"], "redirectUris": recorded["redirectUris"]},
+        "api": {"requestedAccessTokenVersion": recorded["requestedAccessTokenVersion"]},
+    }
+    enterprise = {"tags": list(reversed(recorded["enterpriseTags"]))}
+    return (200, json.dumps(application).encode()), (200, json.dumps(enterprise).encode())
+
+
+CUSTOM_APP, CUSTOM_SP = made_from(drills.TEMPLATES["non-gallery"])
+GALLERY_APP, GALLERY_SP = made_from(drills.TEMPLATES["gallery"])
 
 
 def tenant(monkeypatch, *changes):
@@ -206,6 +230,10 @@ def tenant(monkeypatch, *changes):
     usual = [
         # The most specific first: creating an enterprise application shares its address prefix.
         ("GET", "startswith(displayName", NOTHING),
+        ("GET", "applications/a2?$select=web,api", CUSTOM_APP),
+        ("GET", "servicePrincipals/s2?$select=tags", CUSTOM_SP),
+        ("GET", "applications/a3?$select=web,api", GALLERY_APP),
+        ("GET", "servicePrincipals/s3?$select=tags", GALLERY_SP),
         ("POST", "s1/addPassword", (400, POLICY_ERROR)),
         ("GET", "s1?$select=passwordCredentials", (200, b'{"passwordCredentials": []}')),
         ("GET", "/owners", OWNED),
@@ -249,8 +277,10 @@ def deleted(calls):
 
 def test_enterprise_applications_behave_as_phase_2_needs(monkeypatch, tmp_path, capsys):
     calls = tenant(monkeypatch)
-    assert drills.enterprise_drills(tmp_path, {}) == [True] * 4
+    assert drills.enterprise_drills(tmp_path, {}) == [True] * 6
     out = capsys.readouterr().out
+    assert "PASS  the gallery template still sets what " in out
+    assert "PASS  the non-gallery template still sets what " in out
     assert "Removed the drill's 3 application(s) and 3 enterprise application(s)" in out
     # Enterprise applications go first, then the applications that hold them.
     assert deleted(calls) == [
@@ -272,7 +302,7 @@ def test_an_enterprise_application_idac_deploy_does_not_own_fails(monkeypatch, t
 def test_a_template_that_cannot_be_used_fails_and_the_rest_still_run(monkeypatch, tmp_path, capsys):
     refused = (400, b'{"error": {"code": "Request_BadRequest"}}')
     tenant(monkeypatch, ("POST", "229946b9", refused))
-    assert drills.enterprise_drills(tmp_path, {}) == [True, True, False, True]
+    assert drills.enterprise_drills(tmp_path, {}) == [True, True, True, False, True]
     assert "could not make one (HTTP 400: Request_BadRequest)" in capsys.readouterr().out
 
 
@@ -284,7 +314,7 @@ def test_a_secret_on_an_enterprise_application_that_was_allowed_is_removed(
         ("POST", "s1/addPassword", (200, SECRET)),
         ("POST", "s1/removePassword", (204, b"")),
     )
-    assert drills.enterprise_drills(tmp_path, {})[3] is False
+    assert drills.enterprise_drills(tmp_path, {})[-1] is False
     assert ("POST", f"{drills.GRAPH}/servicePrincipals/s1/removePassword") in calls
     out = capsys.readouterr().out
     assert "it was allowed, and was undone" in out
@@ -366,7 +396,40 @@ def test_an_enterprise_application_that_cannot_be_added_is_reported_and_the_rest
 
 def test_an_enterprise_application_that_takes_a_moment_is_still_added(monkeypatch, tmp_path):
     tenant(monkeypatch, ("POST", "/servicePrincipals$", [(403, DENIED), (201, b'{"id": "s1"}')]))
-    assert drills.enterprise_drills(tmp_path, {}) == [True] * 4
+    assert drills.enterprise_drills(tmp_path, {}) == [True] * 6
+
+
+def test_a_template_that_now_sets_something_else_fails(monkeypatch, tmp_path, capsys):
+    changed = {"web": {"homePageUrl": "https://example.com/", "redirectUris": []}, "api": {}}
+    tenant(
+        monkeypatch,
+        ("GET", "applications/a3?$select=web,api", (200, json.dumps(changed).encode())),
+    )
+    results = drills.enterprise_drills(tmp_path, {})
+    assert results == [True, True, True, True, False, True]
+    out = capsys.readouterr().out
+    assert "the gallery template still sets what" in out
+    assert "it now sets homePageUrl, redirectUris, requestedAccessTokenVersion differently" in out
+
+
+def test_a_template_that_is_not_recorded_fails(monkeypatch, tmp_path, capsys):
+    tenant(monkeypatch)
+    only_custom = {drills.TEMPLATES["non-gallery"]: RECORDED[drills.TEMPLATES["non-gallery"]]}
+    monkeypatch.setattr(EnterpriseWorker, "repo", SimpleNamespace(templates=only_custom))
+    assert drills.enterprise_drills(tmp_path, {}) == [True, True, True, True, False, True]
+    assert "it is not recorded there" in capsys.readouterr().out
+
+
+def test_tag_and_address_order_do_not_matter():
+    recorded = RECORDED[drills.TEMPLATES["non-gallery"]]
+    application = {
+        "web": {"homePageUrl": recorded["homePageUrl"], "redirectUris": []},
+        "api": {"requestedAccessTokenVersion": 2},
+    }
+    enterprise = {"tags": sorted(recorded["enterpriseTags"], reverse=True)}
+    found = drills.template_settings(application, enterprise)
+    assert drills.settings_differ(recorded, found) == []
+    assert drills.settings_differ(recorded, {**found, "enterpriseTags": []}) == ["enterpriseTags"]
 
 
 def test_without_any_enterprise_application_nothing_more_is_tried(monkeypatch, tmp_path, capsys):
