@@ -605,14 +605,29 @@ def app_policy(shell: Shell, apply: bool) -> None:
     if failed := [rule[3] for rule in RULES if not in_force(after, *rule[:3])]:
         raise BootstrapError(f"set, but not confirmed: {'; '.join(failed)}")
     # Microsoft sets a rule for identifier URIs itself. Leaving it out of the change must
-    # not remove it.
-    old, new = ((p.get("applicationRestrictions") or {}) for p in (before, after))
-    if old.get("identifierUris") != new.get("identifierUris"):
+    # not change its settings.
+    old, new = (
+        (p.get("applicationRestrictions") or {}).get("identifierUris") for p in (before, after)
+    )
+    if without_marker(old) != without_marker(new):
         raise BootstrapError(
             "the rule for identifier URIs changed. Compare it in the admin center "
             "(Enterprise apps > Application policies) with the evidence in the guide"
         )
     print("  set     and read back")
+    if old != new:
+        print(f"  note    the rule for identifier URIs is unchanged, but {MARKER} is now false")
+
+
+# Entra's read-only record of whether Microsoft or an administrator last set a rule. Any change
+# to the policy makes it false, even for a rule the change left out (found in Dev).
+MARKER = "isStateSetByMicrosoft"
+
+
+def without_marker(value: object) -> object:
+    if isinstance(value, dict):
+        return {k: without_marker(v) for k, v in value.items() if k != MARKER}
+    return value
 
 
 def run(root: Path, manifest: dict, environment: str, step: str, apply: bool) -> int:

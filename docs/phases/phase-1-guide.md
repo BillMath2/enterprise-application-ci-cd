@@ -13,8 +13,8 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`.
 | 1 | [What the pipeline manages in an application](#1-what-the-pipeline-manages-in-an-application) | ✅ Built |
 | 2 | [Checks on every pull request](#2-checks-on-every-pull-request) | ✅ Built |
 | 3 | [Taking over an existing application](#3-taking-over-an-existing-application) | ✅ Built |
-| 4 | [Entra refuses new client secrets](#4-entra-refuses-new-client-secrets) | ⏳ Built, not yet set in the tenants |
-| 5 | [Drills: what idac-deploy cannot do](#5-drills-what-idac-deploy-cannot-do) | ⏳ Built, not yet run |
+| 4 | [Entra refuses new client secrets](#4-entra-refuses-new-client-secrets) | ✅ Dev. ⏳ Test and Prod |
+| 5 | [Drills: what idac-deploy cannot do](#5-drills-what-idac-deploy-cannot-do) | ✅ Dev |
 | 6 | [The first approved edit, and a queue behind it](#6-the-first-approved-edit-and-a-queue-behind-it) | ⏳ Not yet done |
 | 7 | [Problems found, and how they were fixed](#7-problems-found-and-how-they-were-fixed) | Ongoing |
 | 8 | [How to undo it](#8-how-to-undo-it) | Reference |
@@ -102,9 +102,9 @@ The plan, signed in as `idac-read`, refuses to take over an application unless:
 
 ## 4. Entra refuses new client secrets
 
-⏳ **Built, not yet set in the tenants.**
+✅ **Set in Dev on December 12, 2026.** ⏳ Test and Prod.
 
-**What it will be:** each tenant's own rule for applications, its default app management policy, with three restrictions. Each is set the same way for applications and for enterprise applications, as the admin center expects:
+**What exists:** each tenant's own rule for applications, its default app management policy, with three restrictions. Each is set the same way for applications and for enterprise applications, as the admin center expects:
 
 | Restriction | Admin center name | Value |
 | --- | --- | --- |
@@ -115,11 +115,54 @@ They apply to applications made after December 10, 2026. Everything the pipeline
 
 **Why:** the pipeline's checks stop a secret in a file, but not someone with access to the tenant. This rule is enforced by Entra, so it holds even for an administrator, or if CI were bypassed. It does not cover federated credentials, which is why ownership still matters. Microsoft lists app management policies as available without extra licences. [App management policies](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/configure-app-management-policies), [Workload ID features](https://learn.microsoft.com/en-us/entra/workload-id/workload-identities-faqs)
 
-Microsoft has already set one rule in each tenant, which refuses identifier URIs without a unique tenant identifier. This change leaves it as it is.
+Microsoft had already set one rule in each tenant, which refuses identifier URIs without a unique tenant identifier. This change keeps its settings. Entra does now record it as set by the administrator rather than by Microsoft: see section 7.
+
+**With the script,** as an administrator signed in to the tenant with `az login`. The first command only shows what would change:
+
+```powershell
+entra-iac bootstrap dev app-policy
+entra-iac bootstrap dev app-policy --apply
+```
+
+It reads the rule back afterwards, and stops if Microsoft's rule for identifier URIs has different settings.
+
+**By hand, from the command line.** This replaces the tenant's lists of password and certificate restrictions, which were empty in all three tenants. If a tenant has others, add them to the lists first.
+
+```powershell
+$rules = @'
+{
+  "passwordCredentials": [
+    { "restrictionType": "passwordAddition", "state": "enabled", "maxLifetime": null,
+      "restrictForAppsCreatedAfterDateTime": "2026-12-10T00:00:00Z" },
+    { "restrictionType": "symmetricKeyAddition", "state": "enabled", "maxLifetime": null,
+      "restrictForAppsCreatedAfterDateTime": "2026-12-10T00:00:00Z" }
+  ],
+  "keyCredentials": [
+    { "restrictionType": "asymmetricKeyLifetime", "state": "enabled", "maxLifetime": "P365D",
+      "restrictForAppsCreatedAfterDateTime": "2026-12-10T00:00:00Z" }
+  ]
+}
+'@
+"{`"isEnabled`": true, `"applicationRestrictions`": $rules, `"servicePrincipalRestrictions`": $rules}" | Set-Content -Encoding ascii policy.json
+az rest --method PATCH --uri https://graph.microsoft.com/v1.0/policies/defaultAppManagementPolicy --headers "Content-Type=application/json" --body '@policy.json'
+```
+
+**In the admin center,** the same rules are under **Entra ID** > **Enterprise apps** > **Application policies**: **Block password addition** and **Restrict max certificate lifetime**. The admin center has no start date, so rules set there cover every application, including Prod's earlier ones. Use it to view the rules; the command line sets them exactly as here.
+
+**Check:**
+
+- `entra-iac bootstrap <environment> app-policy` shows `ready` for all three restrictions.
+- Try to add a client secret to `service-desk`: **App registrations** > `service-desk` > **Certificates & secrets** > **New client secret**. Entra refuses. From the command line, the refusal is `HTTP 400` with the code `CredentialTypeNotAllowedAsPerAppPolicy`.
+
+| Tenant | Set | Result |
+| --- | --- | --- |
+| Dev | December 12, 2026 | All three restrictions read back as set. Microsoft's identifier URI rule kept its settings. The drill in section 5 was refused with `CredentialTypeNotAllowedAsPerAppPolicy` |
+| Test | ⏳ | |
+| Prod | ⏳ | |
 
 ## 5. Drills: what idac-deploy cannot do
 
-⏳ **Built, not yet run.** The **Drills** workflow gains a `credentials` job, and the interrupted-run drill gains one case.
+✅ **Run in Dev on December 12, 2026, and all passed,** in run 48979801123. The **Drills** workflow gained a `credentials` job, and the interrupted-run drill gained one case. Start it as in Phase 0: **Actions** > **Drills** > **Run workflow**.
 
 | Drill | Signs in as | Passes if |
 | --- | --- | --- |
@@ -131,6 +174,10 @@ Microsoft has already set one rule in each tenant, which refuses identifier URIs
 | Take over `idac-read`'s application | `idac-read` | The plan refuses, because `idac-deploy` does not own it |
 
 If Entra ever allowed one of these, the drill would undo it at once, never print the secret, and fail. A secret it made would also stop working within the hour.
+
+**Result:** 14 of 14 drills passed, including Phase 0's. The four attempts on objects `idac-deploy` does not own were refused with `HTTP 403`. The secret on its own application was refused with `HTTP 400: CredentialTypeNotAllowedAsPerAppPolicy`. The takeover of `idac-read`'s application was refused by the plan. Afterwards Dev held only `idac-read`, `idac-deploy`, and `service-desk`, with no secrets or certificates, each pipeline identity trusting only its own GitHub environment. The drill's own application was deleted.
+
+**By hand:** these drills sign in as `idac-deploy`, which only a GitHub job can do, so they cannot be repeated by hand. An administrator can change any application, so for an administrator only the tenant rule refuses: try adding a client secret to `service-desk`, as in section 4.
 
 ## 6. The first approved edit, and a queue behind it
 
@@ -148,7 +195,10 @@ While Prod waits for approval, two more releases are started. They must wait the
 
 ## 7. Problems found, and how they were fixed
 
-None yet.
+| Problem | Cause | Fix |
+| --- | --- | --- |
+| The admin center can refuse to edit a rule that was set from the command line | It expects each rule to be set the same way for applications and for enterprise applications, and shows "modified outside of this interface" otherwise | The step sets both. Found in Microsoft's documentation, before anything was set |
+| Setting the rule in Dev stopped at its own last check | Any change to the policy makes Entra record Microsoft's identifier URI rule as set by the administrator: its read-only `isStateSetByMicrosoft` turned false. The rule's settings did not change, and it is still on. Microsoft no longer decides that rule's on or off state in Dev | The check now compares the rule's settings, and reports the marker instead of stopping. The new restrictions had been set and read back before it stopped |
 
 ## 8. How to undo it
 
