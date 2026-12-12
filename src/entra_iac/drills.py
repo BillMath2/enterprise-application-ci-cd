@@ -18,6 +18,14 @@ ORPHAN = "drill-orphan"
 GRAPH = "https://graph.microsoft.com/v1.0"
 # What bootstrap/terraform/main.tf writes in the notes of the pipeline's own identities.
 IDENTITY_NOTES = "Created by bootstrap/terraform. Do not edit by hand."
+# Microsoft's application templates. "Custom" is the one for any application not in the gallery.
+TEMPLATES = {
+    "non-gallery": "8adf8e6e-67b2-4cf2-a259-e3dc5476c621",
+    "gallery": "229946b9-a9fb-45b8-9531-efa47453ac9e",  # Microsoft Entra SAML Toolkit
+}
+# A role on the drill's own application that other applications can be given. Assigning it is a
+# valid request, so only a lack of permission can refuse it.
+DRILL_ROLE = "1d6f4c3e-0d1a-4f63-9a54-5b2a5a8f0d01"
 
 
 def expect_refusal(label: str, attempt: Callable[[], object], reason: str) -> bool:
@@ -328,6 +336,156 @@ def credential_drills(root: Path, env: Mapping[str, str], item: str) -> list[boo
     return [*results, False]
 
 
+def refused_by_policy(label: str, status: int, answer: bytes, left: list) -> bool:
+    """True if Entra refused a new secret because of the tenant's rule, and none was made."""
+    error = json.loads(answer or b"{}").get("error", {})
+    named = "polic" in f"{error.get('code', '')} {error.get('message', '')}".lower()
+    if status in (400, 403) and named and left == []:
+        print(f"PASS  {label} (HTTP {status}: {error.get('code')})")
+        return True
+    print(f"FAIL  {label}: refused for another reason (HTTP {status}: {error.get('code')})")
+    return False
+
+
+def enterprise_drills(root: Path, env: Mapping[str, str]) -> list[bool]:
+    """Make each kind of enterprise application Phase 2 needs, as idac-deploy, and check who
+    owns it. Then try what idac-deploy must not do with one. Everything made is deleted."""
+    worker = job(root, "deploy", env)
+    token = worker.token(signin.GRAPH)
+    deploy = worker.manifest["deployObjectId"]
+    apps: list[str] = []
+    enterprise: list[str] = []
+
+    def call(method: str, path: str, body: dict | None = None) -> tuple[int, bytes]:
+        data = json.dumps(body).encode() if body is not None else None
+        return signin.call(method, f"{GRAPH}/{path}", token, data, Content_Type="application/json")
+
+    def owners(path: str) -> list[str]:
+        # A new object can take a moment to show its owners everywhere.
+        for look in range(1, pipeline.LOOKS + 1):
+            status, answer = call("GET", f"{path}/owners?$select=id")
+            found = [o["id"] for o in json.loads(answer)["value"]] if status == 200 else []
+            if found or look == pipeline.LOOKS:
+                return found
+            pipeline.sleep(pipeline.LOOK_EVERY)
+        return []
+
+    def owned(label: str, app: str, sp: str) -> bool:
+        mine, theirs = owners(f"applications/{app}"), owners(f"servicePrincipals/{sp}")
+        if mine == [deploy] and theirs == [deploy]:
+            print(f"PASS  {label}")
+            return True
+        print(
+            f"FAIL  {label}: idac-deploy owns the application: {deploy in mine}, "
+            f"its enterprise application: {deploy in theirs}. Other owners: "
+            f"{len(set(mine + theirs) - {deploy})}"
+        )
+        return False
+
+    results: list[bool] = []
+    try:
+        # As service-desk will be: an application, then its enterprise application. The
+        # application names its owner, as Terraform does. The enterprise application does not:
+        # whether idac-deploy owns it anyway is what this finds out.
+        body = {
+            "displayName": "drill-enterprise",
+            "signInAudience": "AzureADMyOrg",
+            "owners@odata.bind": [f"{GRAPH}/directoryObjects/{deploy}"],
+            "appRoles": [
+                {
+                    "id": DRILL_ROLE,
+                    "allowedMemberTypes": ["Application"],
+                    "displayName": "Drill",
+                    "value": "Drill",
+                    "description": "Used only by the drill, which deletes it",
+                    "isEnabled": True,
+                }
+            ],
+        }
+        status, answer = call("POST", "applications", body)
+        if status != 201:
+            raise PipelineError(f"could not register the drill's application (HTTP {status})")
+        app = json.loads(answer)
+        apps.append(app["id"])
+        status, answer = call("POST", "servicePrincipals", {"appId": app["appId"]})
+        if status != 201:
+            raise PipelineError(f"could not add its enterprise application (HTTP {status})")
+        sp = json.loads(answer)["id"]
+        enterprise.append(sp)
+        results.append(
+            owned(
+                "idac-deploy owns an application it registers, and its enterprise application",
+                app["id"],
+                sp,
+            )
+        )
+
+        # As saml-demo and service-desk-scim will be: both halves at once, from a template.
+        for kind, template in TEMPLATES.items():
+            status, answer = call(
+                "POST",
+                f"applicationTemplates/{template}/instantiate",
+                {"displayName": f"drill-enterprise-{kind}"},
+            )
+            label = f"idac-deploy owns both halves of an application made from the {kind} template"
+            if status != 201:
+                code = json.loads(answer or b"{}").get("error", {}).get("code")
+                print(f"FAIL  {label}: it could not make one (HTTP {status}: {code})")
+                results.append(False)
+                continue
+            pair = json.loads(answer)
+            apps.append(pair["application"]["id"])
+            enterprise.append(pair["servicePrincipal"]["id"])
+            results.append(owned(label, pair["application"]["id"], pair["servicePrincipal"]["id"]))
+
+        # What idac-deploy must not be able to do, even with an enterprise application it owns.
+        target = f"servicePrincipals/{sp}"
+        label = "Entra refuses a new client secret on an enterprise application idac-deploy owns"
+        status, answer = call("POST", f"{target}/addPassword", new_secret("drill, never used"))
+        if 200 <= status < 300:
+            key = json.loads(answer or b"{}").get("keyId")
+            undone = (
+                bool(key) and call("POST", f"{target}/removePassword", {"keyId": key})[0] == 204
+            )
+            outcome = "was undone" if undone else "is deleted at the end"
+            print(f"FAIL  {label}: it was allowed, and {outcome}")
+            results.append(False)
+        else:
+            check, now = call("GET", f"{target}?$select=passwordCredentials")
+            left = json.loads(now)["passwordCredentials"] if check == 200 else None
+            results.append(refused_by_policy(label, status, answer, left))
+
+        label = "idac-deploy cannot give anyone access to an application, even one it owns"
+        body = {"principalId": deploy, "resourceId": sp, "appRoleId": DRILL_ROLE}
+        status, answer = call("POST", f"{target}/appRoleAssignedTo", body)
+        if status == 403:
+            print(f"PASS  {label} (HTTP 403)")
+            results.append(True)
+        elif 200 <= status < 300:
+            item = json.loads(answer or b"{}").get("id")
+            undone = bool(item) and call("DELETE", f"{target}/appRoleAssignedTo/{item}")[0] == 204
+            outcome = "was undone" if undone else "is deleted at the end"
+            print(f"FAIL  {label}: it was allowed, and {outcome}")
+            results.append(False)
+        else:
+            print(f"FAIL  {label}: refused for another reason (HTTP {status})")
+            results.append(False)
+    finally:
+        # Enterprise applications first, then the applications that hold them.
+        remaining = []
+        for path in [f"servicePrincipals/{s}" for s in enterprise] + [
+            f"applications/{a}" for a in apps
+        ]:
+            if call("DELETE", path)[0] not in (204, 404):
+                remaining.append(path)
+        if remaining:
+            print(f"An administrator must delete what the drill left: {', '.join(remaining)}")
+        else:
+            counts = f"{len(apps)} application(s) and {len(enterprise)} enterprise application(s)"
+            print(f"Removed the drill's {counts}")
+    return results
+
+
 def remove_orphan(root: Path, env: Mapping[str, str], item: str) -> None:
     worker = job(root, "deploy", env)
     status, _ = signin.call("DELETE", f"{GRAPH}/applications/{item}", worker.token(signin.GRAPH))
@@ -349,6 +507,8 @@ def run(root: Path, name: str, env: Mapping[str, str] = os.environ) -> int:
             results = orphan_drills(root, env, env["ORPHAN_ID"])
         elif name == "credentials":
             results = credential_drills(root, env, env["ORPHAN_ID"])
+        elif name == "enterprise":
+            results = enterprise_drills(root, env)
         else:
             remove_orphan(root, env, env["ORPHAN_ID"])
             return 0
@@ -359,4 +519,12 @@ def run(root: Path, name: str, env: Mapping[str, str] = os.environ) -> int:
     return 0 if all(results) else 1
 
 
-NAMES = ("read", "deploy", "orphan-create", "orphan-check", "credentials", "orphan-remove")
+NAMES = (
+    "read",
+    "deploy",
+    "orphan-create",
+    "orphan-check",
+    "credentials",
+    "enterprise",
+    "orphan-remove",
+)
