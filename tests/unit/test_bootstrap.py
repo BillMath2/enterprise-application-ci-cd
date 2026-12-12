@@ -336,3 +336,36 @@ def test_a_rule_counts_only_if_it_is_the_same(given, same):
 def test_a_rule_for_applications_only_does_not_count():
     policy = {"isEnabled": True, "applicationRestrictions": {"keyCredentials": [RULE]}}
     assert not bootstrap.in_force(policy, "keyCredentials", "asymmetricKeyLifetime", "P365D")
+
+
+def changed_microsoft_rule(**settings):
+    """A tenant that applies the change, and also changes Microsoft's identifier URI rule."""
+
+    def after(sent):
+        policy = applied(sent)
+        uris = policy["applicationRestrictions"]["identifierUris"]
+        rule = {**uris["uriAdditionWithoutUniqueTenantIdentifier"], **settings}
+        uris = {**uris, "uriAdditionWithoutUniqueTenantIdentifier": rule}
+        policy["applicationRestrictions"] = {
+            **policy["applicationRestrictions"],
+            "identifierUris": uris,
+        }
+        return policy
+
+    return after
+
+
+def test_microsofts_marker_turning_false_is_reported_not_refused(capsys):
+    # Seen in Dev on December 12, 2026: the rule's settings stayed, but the marker changed.
+    shell, _ = tenant_policy(changed_microsoft_rule(isStateSetByMicrosoft=False))
+    bootstrap.app_policy(shell, apply=True)
+    out = capsys.readouterr().out
+    assert "set     and read back" in out
+    assert "isStateSetByMicrosoft is now false" in out
+
+
+@pytest.mark.parametrize("settings", [{"state": "disabled"}, {"excludeSaml": False}])
+def test_a_changed_setting_in_microsofts_rule_is_an_error(settings):
+    shell, _ = tenant_policy(changed_microsoft_rule(**settings))
+    with pytest.raises(BootstrapError, match="identifier URIs changed"):
+        bootstrap.app_policy(shell, apply=True)
