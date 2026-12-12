@@ -54,12 +54,42 @@ def check_environments(repo: Repository) -> list[Problem]:
                     )
                 )
             seen.setdefault(env[field], name)
+    # Each identity exists in one tenant only, so its IDs can appear only once.
+    ids: dict[str, str] = {}
+    for name, env in repo.environments.items():
+        fields = {f"clientIds.{k}": v for k, v in env.get("clientIds", {}).items()}
+        if "deployObjectId" in env:
+            fields["deployObjectId"] = env["deployObjectId"]
+        for field, value in fields.items():
+            if value in ids:
+                problems.append(
+                    Problem(f"environments/{name}.json", f"{field} is already used by {ids[value]}")
+                )
+            ids.setdefault(value, f"{name} {field}")
     return problems
 
 
-def redirect_uri_problem(uri: str, environment: str) -> str | None:
+# Entra limits for redirect addresses: https://learn.microsoft.com/entra/identity-platform/reply-url
+LONGEST_REDIRECT = 256
+UNSUPPORTED = set("!$'(),;")
+LOOPBACK = ("localhost", "127.0.0.1")
+
+
+def owner(host: str, domains: dict[str, str]) -> str | None:
+    """The environment whose domain holds this host. Dev and Test are inside Prod's domain."""
+    found = [(len(d), e) for e, d in domains.items() if host == d or host.endswith(f".{d}")]
+    return max(found)[1] if found else None
+
+
+def redirect_uri_problem(uri: str, environment: str, domains: dict[str, str]) -> str | None:
     if "*" in uri:
         return "must not contain a wildcard"
+    if not uri.isascii() or any(c.isspace() for c in uri):
+        return "must use plain characters, with no spaces"
+    if UNSUPPORTED & set(uri):
+        return "contains a character Entra does not accept: ! $ ' ( ) , ;"
+    if len(uri) > LONGEST_REDIRECT:
+        return f"is longer than {LONGEST_REDIRECT} characters"
     try:
         parts = urlsplit(uri)
         host = parts.hostname
@@ -71,29 +101,47 @@ def redirect_uri_problem(uri: str, environment: str) -> str | None:
         return "must not contain a username or password"
     if parts.fragment:
         return "must not contain a # fragment"
+    if (other := owner(host, domains)) not in (None, environment):
+        return f"is in the {other} domain"
     if parts.scheme == "https":
         return None
-    if parts.scheme == "http" and host == "localhost" and environment == "dev":
+    if parts.scheme == "http" and host in LOOPBACK and environment == "dev":
         return None
-    return "must use https (http is allowed only for localhost in dev)"
+    return "must use https (http is allowed only for localhost or 127.0.0.1 in dev)"
+
+
+# "idac-" names the pipeline's own identities, and the drills use "drill-".
+RESERVED_KEYS = ("idac-", "drill-")
+# The schema already describes these, but nothing applies them yet. Refuse them until a phase
+# does, so that a file never promises what the tenant will not have.
+NOT_APPLIED_YET = {"graphPermissions": "Phase 3", "roles": "Phase 4", "signOn": "Phase 4"}
 
 
 def check_applications(repo: Repository) -> list[Problem]:
     problems = []
+    domains = {name: env["customDomain"] for name, env in repo.environments.items()}
+    seen: dict[str, str] = {}
     for name, app in repo.applications.items():
         path = f"applications/{name}.json"
         if app["key"] != name:
             problems.append(Problem(path, f'key "{app["key"]}" must match the file name'))
-        seen: dict[str, str] = {}
+        if app["key"].startswith(RESERVED_KEYS):
+            problems.append(Problem(path, f'key "{app["key"]}" starts with a reserved name'))
+        for field in sorted(set(NOT_APPLIED_YET) & set(app)):
+            problems.append(Problem(path, f"{field} is not applied until {NOT_APPLIED_YET[field]}"))
         for environment, settings in app["environments"].items():
             for uri in settings.get("redirectUris", []):
-                if reason := redirect_uri_problem(uri, environment):
+                if reason := redirect_uri_problem(uri, environment, domains):
                     problems.append(Problem(path, f"{environment} redirect {uri} {reason}"))
+                # A sign-in sent to an address another application or tenant also uses
+                # could be read there.
                 if uri in seen:
                     problems.append(
-                        Problem(path, f"{environment} reuses a redirect from {seen[uri]}: {uri}")
+                        Problem(
+                            path, f"{environment} redirect {uri} is already used by {seen[uri]}"
+                        )
                     )
-                seen.setdefault(uri, environment)
+                seen.setdefault(uri, f"{name} in {environment}")
     return problems
 
 

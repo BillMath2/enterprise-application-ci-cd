@@ -16,7 +16,7 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("check-tenants", help="check that each domain matches its tenant ID")
     setup = commands.add_parser("bootstrap", help="set up one tenant (administrator only)")
     setup.add_argument("environment", choices=repository.ENVIRONMENTS)
-    setup.add_argument("step", choices=("storage", "identities", "github"))
+    setup.add_argument("step", choices=("storage", "identities", "github", "app-policy"))
     setup.add_argument("--apply", action="store_true", help="make the changes")
     test = commands.add_parser("signin-test", help="used by GitHub to test its own sign-in")
     test.add_argument("environment", choices=repository.ENVIRONMENTS)

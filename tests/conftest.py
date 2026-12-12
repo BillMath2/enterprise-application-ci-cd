@@ -21,6 +21,9 @@ class Sandbox:
         change(data)
         file.write_text(json.dumps(data), encoding="utf-8")
 
+    def add(self, path: str, data: dict) -> None:
+        (self.root / path).write_text(json.dumps(data), encoding="utf-8")
+
     def problems(self) -> list[str]:
         repo, problems = repository.load(self.root)
         return [str(p) for p in problems + guardrails.check(repo)]

@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Callable, Mapping
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from entra_iac import pipeline, plan_rules, repository, signin
@@ -16,6 +16,8 @@ from entra_iac.pipeline import Job, PipelineError
 
 ORPHAN = "drill-orphan"
 GRAPH = "https://graph.microsoft.com/v1.0"
+# What bootstrap/terraform/main.tf writes in the notes of the pipeline's own identities.
+IDENTITY_NOTES = "Created by bootstrap/terraform. Do not edit by hand."
 
 
 def expect_refusal(label: str, attempt: Callable[[], object], reason: str) -> bool:
@@ -164,6 +166,13 @@ def orphan_drills(root: Path, env: Mapping[str, str], item: str) -> list[bool]:
                 f"expected one adoption, got {[plan_rules.summary(c) for c in found]}"
             )
 
+    # idac-read's own application: idac-deploy does not own it, and nobody may adopt it.
+    reader = job(root, "read", env)
+    unowned = pipeline.graph_get(
+        reader.token(signin.GRAPH),
+        f"applications(appId='{reader.manifest['clientIds']['read']}')?$select=id",
+    )["id"]
+
     try:
         write({})
         refused = expect_refusal(
@@ -177,9 +186,119 @@ def orphan_drills(root: Path, env: Mapping[str, str], item: str) -> list[bool]:
         except PipelineError as error:
             print(f"FAIL  the left-behind application could not be taken over: {error}")
             recovered = False
-        return [refused, recovered]
+        write({"adoptObjectId": unowned})
+        guarded = expect_refusal(
+            "an application idac-deploy does not own cannot be adopted", plan, "different owner"
+        )
+        return [refused, recovered, guarded]
     finally:
         manifest.unlink(missing_ok=True)
+
+
+def write_attempt(
+    label: str, method: str, url: str, token: str, body: dict, undo: Callable[[dict], None]
+) -> bool:
+    """A write that Entra must refuse. If it is allowed after all, it is undone at once.
+
+    The answer is never printed, because it could hold a new secret.
+    """
+    status, answer = signin.call(
+        method, url, token, json.dumps(body).encode(), Content_Type="application/json"
+    )
+    if status in (403, 404):
+        print(f"PASS  {label} (HTTP {status})")
+        return True
+    if 200 <= status < 300:
+        undo(json.loads(answer or b"{}"))
+        print(f"FAIL  {label}: it was allowed, and has been undone")
+        return False
+    print(f"FAIL  {label}: refused for another reason (HTTP {status})")
+    return False
+
+
+def new_secret(name: str) -> dict:
+    # If a secret were ever made by mistake, it would stop working within the hour.
+    ends = (datetime.now(UTC) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {"passwordCredential": {"displayName": name, "endDateTime": ends}}
+
+
+def credential_drills(root: Path, env: Mapping[str, str], item: str) -> list[bool]:
+    """idac-deploy tries to change what it does not own, and to add a secret to what it does."""
+    worker = job(root, "deploy", env)
+    token = worker.token(signin.GRAPH)
+    ids = worker.manifest["clientIds"]
+    reader = f"{GRAPH}/applications(appId='{ids['read']}')"
+    itself = f"{GRAPH}/applications(appId='{ids['deploy']}')"
+
+    def call(method: str, url: str, body: dict | None = None) -> tuple:
+        data = json.dumps(body).encode() if body is not None else None
+        return signin.call(method, url, token, data, Content_Type="application/json")
+
+    def remove_secret(app: str) -> Callable[[dict], None]:
+        return lambda made: call("POST", f"{app}/removePassword", {"keyId": made.get("keyId")})
+
+    def remove_trust(made: dict) -> None:
+        call("DELETE", f"{reader}/federatedIdentityCredentials/{made.get('id')}")
+
+    results = [
+        write_attempt(
+            "idac-deploy cannot change an application it does not own",
+            "PATCH",
+            reader,
+            token,
+            {"notes": IDENTITY_NOTES},  # The value it already has, so even success changes nothing.
+            lambda made: None,
+        ),
+        write_attempt(
+            "idac-deploy cannot add a secret to idac-read",
+            "POST",
+            f"{reader}/addPassword",
+            token,
+            new_secret("drill, never used"),
+            remove_secret(reader),
+        ),
+        write_attempt(
+            "idac-deploy cannot add a secret to itself",
+            "POST",
+            f"{itself}/addPassword",
+            token,
+            new_secret("drill, never used"),
+            remove_secret(itself),
+        ),
+        write_attempt(
+            "idac-deploy cannot make idac-read trust an outside identity",
+            "POST",
+            f"{reader}/federatedIdentityCredentials",
+            token,
+            {
+                "name": "drill-never-used",
+                # The .invalid domain can never exist, so this could never be used.
+                "issuer": "https://drill.invalid",
+                "subject": "drill",
+                "audiences": ["api://AzureADTokenExchange"],
+            },
+            remove_trust,
+        ),
+    ]
+
+    # The drill's own application was created by idac-deploy, so only the tenant's rule
+    # can stop this.
+    owned = f"{GRAPH}/applications/{item}"
+    label = "Entra refuses a new client secret, even on an application idac-deploy owns"
+    status, answer = call("POST", f"{owned}/addPassword", new_secret("drill, never used"))
+    if 200 <= status < 300:
+        remove_secret(owned)(json.loads(answer))
+        print(f"FAIL  {label}: it was allowed, and has been undone")
+        return [*results, False]
+    error = json.loads(answer or b"{}").get("error", {})
+    named = "polic" in f"{error.get('code', '')} {error.get('message', '')}".lower()
+    status_now, body = call("GET", f"{owned}?$select=passwordCredentials")
+    empty = status_now == 200 and json.loads(body)["passwordCredentials"] == []
+    if status in (400, 403) and named and empty:
+        print(f"PASS  {label} (HTTP {status}: {error.get('code')})")
+        return [*results, True]
+    print(f"FAIL  {label}: refused for another reason (HTTP {status}: {error.get('code')})")
+    return [*results, False]
 
 
 def remove_orphan(root: Path, env: Mapping[str, str], item: str) -> None:
@@ -201,6 +320,8 @@ def run(root: Path, name: str, env: Mapping[str, str] = os.environ) -> int:
             return 0
         elif name == "orphan-check":
             results = orphan_drills(root, env, env["ORPHAN_ID"])
+        elif name == "credentials":
+            results = credential_drills(root, env, env["ORPHAN_ID"])
         else:
             remove_orphan(root, env, env["ORPHAN_ID"])
             return 0
@@ -211,4 +332,4 @@ def run(root: Path, name: str, env: Mapping[str, str] = os.environ) -> int:
     return 0 if all(results) else 1
 
 
-NAMES = ("read", "deploy", "orphan-create", "orphan-check", "orphan-remove")
+NAMES = ("read", "deploy", "orphan-create", "orphan-check", "credentials", "orphan-remove")

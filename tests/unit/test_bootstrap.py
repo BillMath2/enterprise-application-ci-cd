@@ -202,3 +202,137 @@ def test_github_environment_that_administrators_can_bypass_is_refused():
     manifest = {"clientIds": {"read": "r", "deploy": "d"}}
     with pytest.raises(BootstrapError, match="can still bypass"):
         bootstrap.github(FakeShell(answer), DEV, manifest, "o/r", apply=True)
+
+
+# The tenant's own rule for applications
+
+# What each tenant held on December 12, 2026, before this step.
+MICROSOFT_RULE = {
+    "nonDefaultUriAddition": None,
+    "uriAdditionWithoutUniqueTenantIdentifier": {
+        "state": "enabled",
+        "isStateSetByMicrosoft": True,
+        "restrictForAppsCreatedAfterDateTime": "0001-01-01T00:00:00Z",
+        "excludeAppsReceivingV2Tokens": True,
+        "excludeSaml": True,
+        "excludeActors": None,
+    },
+}
+BEFORE = {
+    "isEnabled": True,
+    "applicationRestrictions": {
+        "passwordCredentials": [],
+        "keyCredentials": [],
+        "identifierUris": MICROSOFT_RULE,
+    },
+    "servicePrincipalRestrictions": {"passwordCredentials": [], "keyCredentials": []},
+}
+TARGETS = ("applicationRestrictions", "servicePrincipalRestrictions")
+
+
+def tenant_policy(after=None):
+    """Answer like Graph: the policy before the change, then the one after it."""
+    state = {"policy": BEFORE, "sent": None}
+
+    def answer(tool, args):
+        if "PATCH" in args:
+            body = args[args.index("--body") + 1].lstrip("@")
+            with open(body, encoding="utf-8") as file:
+                state["sent"] = json.load(file)
+            state["policy"] = after(state["sent"]) if after else BEFORE
+            return Result(0, "", "")
+        return state["policy"]
+
+    return FakeShell(answer), state
+
+
+def applied(sent):
+    """What a tenant that keeps every restriction it is not sent would hold."""
+    policy = {"isEnabled": True}
+    for target in TARGETS:
+        policy[target] = {**BEFORE[target], **sent[target]}
+    return policy
+
+
+def test_the_preview_changes_nothing(capsys):
+    shell, state = tenant_policy()
+    bootstrap.app_policy(shell, apply=False)
+    assert state["sent"] is None
+    assert capsys.readouterr().out.count("missing") == 3
+
+
+def test_new_secrets_are_blocked_and_certificates_limited(capsys):
+    shell, state = tenant_policy(applied)
+    bootstrap.app_policy(shell, apply=True)
+    sent = state["sent"]
+    assert "identifierUris" not in sent["applicationRestrictions"], "Microsoft's rule is left alone"
+    for target in TARGETS:
+        rules = {r["restrictionType"]: r for kind in sent[target].values() for r in kind}
+        assert set(rules) == {"passwordAddition", "symmetricKeyAddition", "asymmetricKeyLifetime"}
+        assert rules["asymmetricKeyLifetime"]["maxLifetime"] == "P365D"
+        assert {r["restrictForAppsCreatedAfterDateTime"] for r in rules.values()} == {
+            "2026-12-10T00:00:00Z"
+        }
+    assert "set     and read back" in capsys.readouterr().out
+
+
+def test_nothing_is_sent_when_the_rules_are_already_in_force():
+    shell, state = tenant_policy(applied)
+    bootstrap.app_policy(shell, apply=True)
+    first = state["policy"]
+    shell, state = tenant_policy()
+    state["policy"] = first
+    bootstrap.app_policy(shell, apply=True)
+    assert state["sent"] is None
+
+
+def test_other_restrictions_are_kept():
+    lifetime = {"restrictionType": "passwordLifetime", "maxLifetime": "P30D"}
+    policy = {**BEFORE, "servicePrincipalRestrictions": {"passwordCredentials": [lifetime]}}
+    sent = bootstrap.wanted_restrictions(policy)["servicePrincipalRestrictions"]
+    assert lifetime in sent["passwordCredentials"]
+    assert len(sent["passwordCredentials"]) == 3
+
+
+def test_a_change_that_does_not_stick_is_an_error():
+    shell, _ = tenant_policy()  # The tenant answers, but keeps the old policy.
+    with pytest.raises(BootstrapError, match="not confirmed"):
+        bootstrap.app_policy(shell, apply=True)
+
+
+def test_losing_microsofts_rule_for_identifier_uris_is_an_error():
+    def replaced(sent):
+        return {"isEnabled": True, **{t: sent[t] for t in TARGETS}}
+
+    shell, _ = tenant_policy(replaced)
+    with pytest.raises(BootstrapError, match="identifier URIs changed"):
+        bootstrap.app_policy(shell, apply=True)
+
+
+RULE = {
+    "restrictionType": "asymmetricKeyLifetime",
+    "maxLifetime": "P365D",
+    "restrictForAppsCreatedAfterDateTime": "2026-12-10T00:00:00Z",
+}
+
+
+@pytest.mark.parametrize(
+    ("given", "same"),
+    [
+        ({"maxLifetime": "P365DT0H0M0S"}, True),
+        ({"restrictForAppsCreatedAfterDateTime": "2026-12-10T00:00:00.0000000Z"}, True),
+        ({"maxLifetime": "P366D"}, False),
+        ({"restrictForAppsCreatedAfterDateTime": "2026-12-11T00:00:00Z"}, False),
+        ({"state": "disabled"}, False),
+    ],
+)
+def test_a_rule_counts_only_if_it_is_the_same(given, same):
+    policy = {"isEnabled": True}
+    for target in TARGETS:
+        policy[target] = {"keyCredentials": [{**RULE, **given}]}
+    assert bootstrap.in_force(policy, "keyCredentials", "asymmetricKeyLifetime", "P365D") is same
+
+
+def test_a_rule_for_applications_only_does_not_count():
+    policy = {"isEnabled": True, "applicationRestrictions": {"keyCredentials": [RULE]}}
+    assert not bootstrap.in_force(policy, "keyCredentials", "asymmetricKeyLifetime", "P365D")

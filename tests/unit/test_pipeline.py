@@ -264,3 +264,86 @@ def test_verify_waits_about_a_minute_at_most(make, monkeypatch, tmp_path, waits)
     with pytest.raises(PipelineError, match="found 0"):
         pipeline.verify(make("read", changes=())[0])
     assert sum(waits) <= 60
+
+
+# Adopting an application that already exists
+
+APP_ID, CLIENT, SP = "1" * 8 + "-0000-0000-0000-" + "0" * 12, "c" * 8, "s" * 8
+ADOPT = {
+    **CREATE,
+    "change": {
+        "actions": ["update"],
+        "importing": {"id": f"/applications/{APP_ID}"},
+        "before": {
+            "object_id": APP_ID,
+            "client_id": CLIENT,
+            "notes": "idac:service-desk",
+            "owners": [DEPLOY],
+        },
+        "after": {"object_id": APP_ID, "notes": "idac:service-desk", "owners": [DEPLOY]},
+        "after_unknown": {},
+    },
+}
+
+
+def tenant(monkeypatch, app=None, trusts=(), enterprise=None, owners=(DEPLOY,)):
+    """Answer Graph as a tenant holding the application to adopt would."""
+    seen = []
+
+    def call(method, url, token, *args, **headers):
+        seen.append(url)
+        if f"servicePrincipals(appId='{CLIENT}')" in url:
+            if enterprise is None:
+                return 404, b'{"error": {"code": "Request_ResourceNotFound"}}'
+            return 200, json.dumps({"id": SP, **enterprise}).encode()
+        if url.endswith(f"servicePrincipals/{SP}/owners?$select=id"):
+            return 200, json.dumps({"value": [{"id": o} for o in owners]}).encode()
+        if url.endswith("/federatedIdentityCredentials"):
+            return 200, json.dumps({"value": list(trusts)}).encode()
+        empty = {"passwordCredentials": [], "keyCredentials": []}
+        return 200, json.dumps({**empty, **(app or {})}).encode()
+
+    monkeypatch.setattr(pipeline.signin, "call", call)
+    monkeypatch.setattr(Job, "token", lambda self, resource: "token")
+    return seen
+
+
+NO_CREDENTIALS = {"passwordCredentials": [], "keyCredentials": []}
+
+
+@pytest.mark.parametrize("enterprise", [None, NO_CREDENTIALS])
+def test_a_prepared_application_can_be_adopted(make, monkeypatch, tmp_path, enterprise):
+    tenant(monkeypatch, enterprise=enterprise)
+    pipeline.plan(make("read", changes=[ADOPT])[0])
+    assert output(tmp_path)["deploy_changes"] == "true"
+
+
+@pytest.mark.parametrize(
+    ("answers", "reason"),
+    [
+        ({"app": {"passwordCredentials": [{}]}}, "to adopt has a secret or certificate"),
+        ({"app": {"keyCredentials": [{}]}}, "to adopt has a secret or certificate"),
+        ({"trusts": [{}]}, "trusts an outside identity"),
+        ({"enterprise": NO_CREDENTIALS, "owners": ()}, "only owner of its enterprise application"),
+        (
+            {"enterprise": NO_CREDENTIALS, "owners": (DEPLOY, "someone")},
+            "only owner of its enterprise application",
+        ),
+        (
+            {"enterprise": {**NO_CREDENTIALS, "keyCredentials": [{}]}},
+            "enterprise application has a secret",
+        ),
+    ],
+)
+def test_an_unprepared_application_is_not_adopted(make, monkeypatch, tmp_path, answers, reason):
+    tenant(monkeypatch, **answers)
+    with pytest.raises(PipelineError, match=reason):
+        pipeline.plan(make("read", changes=[ADOPT])[0])
+    assert output(tmp_path) == {}
+
+
+def test_only_the_plan_job_reads_objects_the_pipeline_does_not_own(make, monkeypatch):
+    seen = tenant(monkeypatch)
+    job, _ = make("deploy", changes=[ADOPT])
+    job.refuse_unsafe(plan_rules.changes({"resource_changes": [ADOPT]}))
+    assert seen == []

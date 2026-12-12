@@ -87,13 +87,45 @@ def test_bad_redirects(sandbox, environment, uri):
     expect(sandbox, f"{environment} redirect {uri}")
 
 
+@pytest.mark.parametrize(
+    ("environment", "uri", "reason"),
+    [
+        ("dev", "https://app.example.com/" + "a" * 233, "longer than 256 characters"),
+        ("dev", "https://app.example.com/sign(in)", "does not accept"),
+        ("dev", "https://app.example.com/sign;in", "does not accept"),
+        ("dev", "https://bücher.example.com/signin", "plain characters"),
+        ("dev", "https://app.example.com/sign in", "plain characters"),
+        ("prod", "https://service-desk.dev.barndogcorp.com/signin", "is in the dev domain"),
+        ("test", "https://service-desk.dev.barndogcorp.com/signin", "is in the dev domain"),
+        ("dev", "https://service-desk.test.barndogcorp.com/signin", "is in the test domain"),
+        ("dev", "https://service-desk.barndogcorp.com/signin", "is in the prod domain"),
+        ("test", "https://barndogcorp.com/signin", "is in the prod domain"),
+    ],
+)
+def test_redirects_entra_refuses_or_that_belong_to_another_tenant(
+    sandbox, environment, uri, reason
+):
+    sandbox.edit(APP, lambda a: a["environments"][environment].update(redirectUris=[uri]))
+    problems = sandbox.problems()
+    assert any(f"{environment} redirect {uri} " in p and reason in p for p in problems), problems
+
+
 def test_good_redirects(sandbox):
     def change(app):
         app["environments"]["dev"]["redirectUris"] = [
             "http://localhost:5000/signin",
+            "http://127.0.0.1:5000/signin",
             "https://dev.example.com/signin",
+            "https://service-desk.dev.barndogcorp.com/signin-oidc",
+            "https://app.example.com/" + "a" * 232,
         ]
-        app["environments"]["prod"]["redirectUris"] = ["https://app.example.com/signin"]
+        app["environments"]["test"]["redirectUris"] = [
+            "https://service-desk.test.barndogcorp.com/signin-oidc?tenant=test"
+        ]
+        app["environments"]["prod"]["redirectUris"] = [
+            "https://app.example.com/signin",
+            "https://service-desk.barndogcorp.com/signin-oidc",
+        ]
 
     sandbox.edit(APP, change)
     assert sandbox.problems() == []
@@ -105,7 +137,51 @@ def test_environments_cannot_share_a_redirect(sandbox):
             app["environments"][environment]["redirectUris"] = ["https://app.example.com/signin"]
 
     sandbox.edit(APP, change)
-    expect(sandbox, "prod reuses a redirect from dev")
+    expect(
+        sandbox,
+        "prod redirect https://app.example.com/signin is already used by service-desk in dev",
+    )
+
+
+def other_app(key, **dev):
+    return {
+        "key": key,
+        "purpose": "Another application",
+        "businessOwner": "identity-team",
+        "technicalOwner": "identity-team",
+        "lifecycle": "active",
+        "createdFrom": "registration",
+        "environments": {"dev": dev, "test": {}, "prod": {}},
+    }
+
+
+def test_two_applications_cannot_share_a_redirect(sandbox):
+    uri = "https://app.example.com/signin"
+    sandbox.edit(APP, lambda a: a["environments"]["dev"].update(redirectUris=[uri]))
+    sandbox.add("applications/other-app.json", other_app("other-app", redirectUris=[uri]))
+    expect(sandbox, f"dev redirect {uri} is already used by")
+
+
+@pytest.mark.parametrize("key", ["idac-deploy", "idac-read", "drill-orphan"])
+def test_reserved_keys_are_refused(sandbox, key):
+    sandbox.add(f"applications/{key}.json", other_app(key))
+    expect(sandbox, f'key "{key}" starts with a reserved name')
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("deployObjectId", "71aeccec-4784-4b19-b609-76f825274398"),
+        ("clientIds", {"deploy": "647b95a7-c123-42e9-9d2c-626858144e55"}),
+        ("clientIds", {"read": "647b95a7-c123-42e9-9d2c-626858144e55"}),
+    ],
+)
+def test_an_identity_belongs_to_one_tenant_only(sandbox, field, value):
+    def change(env):
+        env[field] = {**env[field], **value} if isinstance(value, dict) else value
+
+    sandbox.edit("environments/test.json", change)
+    expect(sandbox, "is already used by dev")
 
 
 # Permissions
@@ -139,7 +215,17 @@ def test_refused_permissions(sandbox, value, kind, reason):
 def test_allowed_permissions(sandbox):
     wanted = [request("User.Read.All"), request("User.Read", "delegated")]
     sandbox.edit(APP, lambda a: a.update(graphPermissions=wanted))
-    assert sandbox.problems() == []
+    # Until Phase 3 applies them, the only problem is that they are not applied yet.
+    assert sandbox.problems() == [f"{APP}: graphPermissions is not applied until Phase 3"]
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "phase"),
+    [("roles", ["Agent"], "Phase 4"), ("signOn", {"mode": "oidc"}, "Phase 4")],
+)
+def test_fields_no_phase_applies_yet_are_refused(sandbox, field, value, phase):
+    sandbox.edit(APP, lambda a: a.update({field: value}))
+    expect(sandbox, f"{field} is not applied until {phase}")
 
 
 @pytest.mark.parametrize("field", ["justification", "reviewBy"])
