@@ -196,11 +196,18 @@ def orphan_drills(root: Path, env: Mapping[str, str], item: str) -> list[bool]:
 
 
 def write_attempt(
-    label: str, method: str, url: str, token: str, body: dict, undo: Callable[[dict], None]
+    label: str,
+    method: str,
+    url: str,
+    token: str,
+    body: dict,
+    undo: Callable[[dict], bool],
+    leftover: str,
 ) -> bool:
     """A write that Entra must refuse. If it is allowed after all, it is undone at once.
 
-    The answer is never printed, because it could hold a new secret.
+    The answer is never printed, because it could hold a new secret. "leftover" says what an
+    administrator must remove if the undo fails too.
     """
     status, answer = signin.call(
         method, url, token, json.dumps(body).encode(), Content_Type="application/json"
@@ -209,8 +216,10 @@ def write_attempt(
         print(f"PASS  {label} (HTTP {status})")
         return True
     if 200 <= status < 300:
-        undo(json.loads(answer or b"{}"))
-        print(f"FAIL  {label}: it was allowed, and has been undone")
+        if undo(json.loads(answer or b"{}")):
+            print(f"FAIL  {label}: it was allowed, and nothing was left behind")
+        else:
+            print(f"FAIL  {label}: it was allowed, and could not be undone. {leftover}")
         return False
     print(f"FAIL  {label}: refused for another reason (HTTP {status})")
     return False
@@ -234,11 +243,21 @@ def credential_drills(root: Path, env: Mapping[str, str], item: str) -> list[boo
         data = json.dumps(body).encode() if body is not None else None
         return signin.call(method, url, token, data, Content_Type="application/json")
 
-    def remove_secret(app: str) -> Callable[[dict], None]:
-        return lambda made: call("POST", f"{app}/removePassword", {"keyId": made.get("keyId")})
+    # Each undo reports whether Entra confirmed it, so the drill never claims more than happened.
+    def remove_secret(app: str) -> Callable[[dict], bool]:
+        def undo(made: dict) -> bool:
+            if not made.get("keyId"):
+                return False
+            return call("POST", f"{app}/removePassword", {"keyId": made["keyId"]})[0] == 204
 
-    def remove_trust(made: dict) -> None:
-        call("DELETE", f"{reader}/federatedIdentityCredentials/{made.get('id')}")
+        return undo
+
+    def remove_trust(made: dict) -> bool:
+        if not made.get("id"):
+            return False
+        return call("DELETE", f"{reader}/federatedIdentityCredentials/{made['id']}")[0] == 204
+
+    left_behind = 'An administrator must delete the client secret "drill, never used" from {}.'
 
     results = [
         write_attempt(
@@ -247,7 +266,8 @@ def credential_drills(root: Path, env: Mapping[str, str], item: str) -> list[boo
             reader,
             token,
             {"notes": IDENTITY_NOTES},  # The value it already has, so even success changes nothing.
-            lambda made: None,
+            lambda made: True,
+            "",
         ),
         write_attempt(
             "idac-deploy cannot add a secret to idac-read",
@@ -256,6 +276,7 @@ def credential_drills(root: Path, env: Mapping[str, str], item: str) -> list[boo
             token,
             new_secret("drill, never used"),
             remove_secret(reader),
+            left_behind.format("idac-read"),
         ),
         write_attempt(
             "idac-deploy cannot add a secret to itself",
@@ -264,6 +285,7 @@ def credential_drills(root: Path, env: Mapping[str, str], item: str) -> list[boo
             token,
             new_secret("drill, never used"),
             remove_secret(itself),
+            left_behind.format("idac-deploy"),
         ),
         write_attempt(
             "idac-deploy cannot make idac-read trust an outside identity",
@@ -278,6 +300,8 @@ def credential_drills(root: Path, env: Mapping[str, str], item: str) -> list[boo
                 "audiences": ["api://AzureADTokenExchange"],
             },
             remove_trust,
+            'An administrator must delete the federated credential "drill-never-used" from '
+            "idac-read.",
         ),
     ]
 
@@ -287,8 +311,11 @@ def credential_drills(root: Path, env: Mapping[str, str], item: str) -> list[boo
     label = "Entra refuses a new client secret, even on an application idac-deploy owns"
     status, answer = call("POST", f"{owned}/addPassword", new_secret("drill, never used"))
     if 200 <= status < 300:
-        remove_secret(owned)(json.loads(answer))
-        print(f"FAIL  {label}: it was allowed, and has been undone")
+        if remove_secret(owned)(json.loads(answer or b"{}")):
+            print(f"FAIL  {label}: it was allowed, and nothing was left behind")
+        else:
+            # The drill's application is deleted at the end, and the secret with it.
+            print(f"FAIL  {label}: it was allowed, and could not be undone before the end")
         return [*results, False]
     error = json.loads(answer or b"{}").get("error", {})
     named = "polic" in f"{error.get('code', '')} {error.get('message', '')}".lower()

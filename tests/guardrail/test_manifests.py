@@ -155,6 +155,52 @@ def other_app(key, **dev):
     }
 
 
+@pytest.mark.parametrize(
+    ("dev", "prod"),
+    [
+        ("https://APP.example.net/callback", "https://app.example.net/callback"),
+        ("HTTPS://app.example.net/callback", "https://app.example.net/callback"),
+        ("https://app.example.net:443/callback", "https://app.example.net/callback"),
+        ("https://app.example.net", "https://app.example.net/"),
+    ],
+)
+def test_two_spellings_of_one_address_count_as_one(sandbox, dev, prod):
+    def change(app):
+        app["environments"]["dev"]["redirectUris"] = [dev]
+        app["environments"]["prod"]["redirectUris"] = [prod]
+
+    sandbox.edit(APP, change)
+    expect(sandbox, f"prod redirect {prod} is already used by service-desk in dev")
+
+
+def test_entra_ignores_the_port_of_a_localhost_address(sandbox):
+    two = ["http://localhost:5000/signin", "http://localhost:6000/signin"]
+    sandbox.edit(APP, lambda a: a["environments"]["dev"].update(redirectUris=two))
+    expect(
+        sandbox, "dev redirect http://localhost:6000/signin is already used by service-desk in dev"
+    )
+
+
+def test_a_different_path_or_port_is_a_different_address(sandbox):
+    def change(app):
+        app["environments"]["dev"]["redirectUris"] = ["https://app.example.net:8443/callback"]
+        app["environments"]["prod"]["redirectUris"] = [
+            "https://app.example.net/callback",
+            "https://app.example.net/Callback",
+        ]
+
+    sandbox.edit(APP, change)
+    assert sandbox.problems() == []
+
+
+@pytest.mark.parametrize(
+    "uri", ["https://app.example.net:garbage/callback", "https://app.example.net:70000/callback"]
+)
+def test_a_port_must_be_a_number_in_range(sandbox, uri):
+    sandbox.edit(APP, lambda a: a["environments"]["dev"].update(redirectUris=[uri]))
+    expect(sandbox, f"dev redirect {uri} is not a valid address")
+
+
 def test_two_applications_cannot_share_a_redirect(sandbox):
     uri = "https://app.example.com/signin"
     sandbox.edit(APP, lambda a: a["environments"]["dev"].update(redirectUris=[uri]))

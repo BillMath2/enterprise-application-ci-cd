@@ -93,6 +93,7 @@ def redirect_uri_problem(uri: str, environment: str, domains: dict[str, str]) ->
     try:
         parts = urlsplit(uri)
         host = parts.hostname
+        _ = parts.port  # Reading it checks that any port is a number in range.
     except ValueError:
         return "is not a valid address"
     if not host or "<" in uri:
@@ -108,6 +109,20 @@ def redirect_uri_problem(uri: str, environment: str, domains: dict[str, str]) ->
     if parts.scheme == "http" and host in LOOPBACK and environment == "dev":
         return None
     return "must use https (http is allowed only for localhost or 127.0.0.1 in dev)"
+
+
+def same_address(uri: str) -> str:
+    """One spelling for every way of writing the address Entra would send a sign-in to.
+
+    Scheme and host ignore case, a default port is the same as none, and Entra ignores the
+    port of a localhost address. The path and query keep their case, as Entra matches them.
+    """
+    parts = urlsplit(uri)
+    scheme, host, port = parts.scheme.lower(), parts.hostname or "", parts.port
+    default = {"https": 443, "http": 80}.get(scheme)
+    shown = "" if host in LOOPBACK or port in (None, default) else f":{port}"
+    query = f"?{parts.query}" if parts.query else ""
+    return f"{scheme}://{host}{shown}{parts.path or '/'}{query}"
 
 
 # "idac-" names the pipeline's own identities, and the drills use "drill-".
@@ -133,15 +148,17 @@ def check_applications(repo: Repository) -> list[Problem]:
             for uri in settings.get("redirectUris", []):
                 if reason := redirect_uri_problem(uri, environment, domains):
                     problems.append(Problem(path, f"{environment} redirect {uri} {reason}"))
+                    continue
                 # A sign-in sent to an address another application or tenant also uses
                 # could be read there.
-                if uri in seen:
+                key = same_address(uri)
+                if key in seen:
                     problems.append(
                         Problem(
-                            path, f"{environment} redirect {uri} is already used by {seen[uri]}"
+                            path, f"{environment} redirect {uri} is already used by {seen[key]}"
                         )
                     )
-                seen.setdefault(uri, f"{name} in {environment}")
+                seen.setdefault(key, f"{name} in {environment}")
     return problems
 
 

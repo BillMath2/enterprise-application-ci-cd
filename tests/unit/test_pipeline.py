@@ -300,7 +300,11 @@ def tenant(monkeypatch, app=None, trusts=(), enterprise=None, owners=(DEPLOY,)):
             return 200, json.dumps({"value": [{"id": o} for o in owners]}).encode()
         if url.endswith("/federatedIdentityCredentials"):
             return 200, json.dumps({"value": list(trusts)}).encode()
-        empty = {"passwordCredentials": [], "keyCredentials": []}
+        empty = {
+            "createdDateTime": "2026-12-11T18:26:25Z",
+            "passwordCredentials": [],
+            "keyCredentials": [],
+        }
         return 200, json.dumps({**empty, **(app or {})}).encode()
 
     monkeypatch.setattr(pipeline.signin, "call", call)
@@ -321,6 +325,9 @@ def test_a_prepared_application_can_be_adopted(make, monkeypatch, tmp_path, ente
 @pytest.mark.parametrize(
     ("answers", "reason"),
     [
+        ({"app": {"createdDateTime": "2026-12-01T09:00:00Z"}}, "older than the tenant's rule"),
+        ({"app": {"createdDateTime": "2026-12-10T00:00:00Z"}}, "older than the tenant's rule"),
+        ({"app": {"createdDateTime": None}}, "older than the tenant's rule"),
         ({"app": {"passwordCredentials": [{}]}}, "to adopt has a secret or certificate"),
         ({"app": {"keyCredentials": [{}]}}, "to adopt has a secret or certificate"),
         ({"trusts": [{}]}, "trusts an outside identity"),
