@@ -7,7 +7,7 @@ Use this when a release stops with **"an application with this key or name alrea
 A run probably created the application and then stopped before saving its ID. Do not delete it or rename the manifest.
 
 1. In the Entra admin center for that tenant, open **App registrations** and find the application by name.
-2. Check that **Notes** says `idac:` followed by the manifest's key, and that `idac-deploy` is the only owner. If either is wrong, the pipeline did not create this application. Stop and find out where it came from.
+2. Check that **Notes** says `idac:` followed by the manifest's key, and that `idac-deploy` is the only owner. If either is wrong, the pipeline did not create this application. Stop and find out where it came from. If the pipeline should manage it anyway, follow [Bring an existing application under the pipeline](import-an-application.md).
 3. Copy its **Object ID**, not its client ID.
 4. Add it to the manifest for that environment only:
 

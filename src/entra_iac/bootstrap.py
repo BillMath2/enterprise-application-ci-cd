@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 LOCATION = "eastus"
@@ -504,6 +506,115 @@ def github(shell: Shell, target: Target, manifest: dict, repository: str, apply:
             raise BootstrapError(f"administrators can still bypass {name}. Check it on GitHub.")
 
 
+# The tenant's own rule for applications
+
+
+POLICY = "https://graph.microsoft.com/v1.0/policies/defaultAppManagementPolicy"
+# Applications made before this keep working as they are, including Prod's sync application,
+# which renews its own certificate. Everything the pipeline owns was made later.
+RULES_FROM = "2026-12-10T00:00:00Z"
+RULES = (
+    ("passwordCredentials", "passwordAddition", None, "no new client secrets"),
+    ("passwordCredentials", "symmetricKeyAddition", None, "no new symmetric keys"),
+    ("keyCredentials", "asymmetricKeyLifetime", "P365D", "certificates last a year at most"),
+)
+# Each rule is set the same way for applications and for enterprise applications, which is
+# what the admin center expects. Otherwise it shows the rule but will not let anyone edit it.
+TARGETS = ("applicationRestrictions", "servicePrincipalRestrictions")
+
+
+def seconds(duration: str | None) -> float | None:
+    """An ISO 8601 duration such as P365D, so that two spellings of one length compare equal."""
+    if duration is None:
+        return None
+    match = re.fullmatch(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?)?", duration)
+    if not match:
+        return -1.0
+    days, hours, minutes, secs = (float(x or 0) for x in match.groups())
+    return ((days * 24 + hours) * 60 + minutes) * 60 + secs
+
+
+def moment(text: str | None) -> datetime | None:
+    """A time from Graph, which may add fractions of a second."""
+    try:
+        return datetime.fromisoformat(re.sub(r"\.\d+", "", text or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def in_force(policy: dict, kind: str, name: str, lifetime: str | None) -> bool:
+    """True only if the rule is on, exactly as wanted, for both kinds of object."""
+
+    def matches(rule: dict) -> bool:
+        return (
+            rule.get("state", "enabled") == "enabled"
+            and seconds(rule.get("maxLifetime")) == seconds(lifetime)
+            and moment(rule.get("restrictForAppsCreatedAfterDateTime")) == moment(RULES_FROM)
+        )
+
+    found = [
+        [r for r in (policy.get(target) or {}).get(kind) or [] if r.get("restrictionType") == name]
+        for target in TARGETS
+    ]
+    return policy.get("isEnabled") is True and all(
+        len(rules) == 1 and matches(rules[0]) for rules in found
+    )
+
+
+def wanted_restrictions(policy: dict) -> dict:
+    """Ours replace any of the same type. Every other restriction is sent back unchanged."""
+    body: dict[str, dict] = {}
+    for target in TARGETS:
+        found = policy.get(target) or {}
+        body[target] = {}
+        for kind in ("passwordCredentials", "keyCredentials"):
+            ours = {name for k, name, _, _ in RULES if k == kind}
+            kept = [r for r in found.get(kind) or [] if r.get("restrictionType") not in ours]
+            body[target][kind] = kept + [
+                {
+                    "restrictionType": name,
+                    "state": "enabled",
+                    "maxLifetime": lifetime,
+                    "restrictForAppsCreatedAfterDateTime": RULES_FROM,
+                }
+                for k, name, lifetime, _ in RULES
+                if k == kind
+            ]
+    return body
+
+
+def app_policy(shell: Shell, apply: bool) -> None:
+    """Entra itself refuses new client secrets, even from an administrator or a pipeline."""
+    before = shell.az("rest", "--method", "GET", "--url", POLICY)
+    missing = [rule for rule in RULES if not in_force(before, *rule[:3])]
+    for rule in RULES:
+        print(f"  {'missing' if rule in missing else 'ready  '} {rule[3]} ({rule[1]})")
+    print(f"          each for applications and enterprise apps made after {RULES_FROM}")
+    print("  kept    every other restriction, as it is")
+    if not (apply and missing):
+        return
+    body = {"isEnabled": True, **wanted_restrictions(before)}
+    with tempfile.TemporaryDirectory(prefix="idac-") as temp:
+        file = Path(temp) / "body.json"
+        file.write_text(json.dumps(body), encoding="utf-8")
+        shell.ok(
+            *("az", "rest", "--method", "PATCH", "--url", POLICY),
+            *("--headers", "Content-Type=application/json", "--body", f"@{file}"),
+        )
+    after = shell.az("rest", "--method", "GET", "--url", POLICY)
+    if failed := [rule[3] for rule in RULES if not in_force(after, *rule[:3])]:
+        raise BootstrapError(f"set, but not confirmed: {'; '.join(failed)}")
+    # Microsoft sets a rule for identifier URIs itself. Leaving it out of the change must
+    # not remove it.
+    old, new = ((p.get("applicationRestrictions") or {}) for p in (before, after))
+    if old.get("identifierUris") != new.get("identifierUris"):
+        raise BootstrapError(
+            "the rule for identifier URIs changed. Compare it in the admin center "
+            "(Enterprise apps > Application policies) with the evidence in the guide"
+        )
+    print("  set     and read back")
+
+
 def run(root: Path, manifest: dict, environment: str, step: str, apply: bool) -> int:
     shell = Shell()
     try:
@@ -517,6 +628,8 @@ def run(root: Path, manifest: dict, environment: str, step: str, apply: bool) ->
             first_state(shell, target, root, apply)
             if ids:
                 record(root, environment, ids)
+        elif step == "app-policy":
+            app_policy(shell, apply)
         else:
             github(shell, target, manifest, repository["nameWithOwner"], apply)
     except BootstrapError as error:

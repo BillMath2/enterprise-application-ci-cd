@@ -95,9 +95,30 @@ jobs:
           STATE_STORAGE_ACCOUNT: ${{ vars.STATE_STORAGE_ACCOUNT }}
           ORPHAN_ID: ${{ needs.orphan-create.outputs.orphan }}
 
-  # Removes the stand-in even if the check failed.
+  # idac-deploy tries to change what it does not own, and to add a secret to the stand-in.
+  credentials:
+    needs: orphan-create
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: dev
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: python -m entra_iac drill credentials
+        env:
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          STATE_STORAGE_ACCOUNT: ${{ vars.STATE_STORAGE_ACCOUNT }}
+          ORPHAN_ID: ${{ needs.orphan-create.outputs.orphan }}
+
+  # Removes the stand-in even if a check failed.
   orphan-remove:
-    needs: [orphan-create, orphan-check]
+    needs: [orphan-create, orphan-check, credentials]
     if: always() && needs.orphan-create.outputs.orphan != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10

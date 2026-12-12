@@ -10,7 +10,7 @@ The diagram shows the finished design. The status below shows what exists today.
 
 ## Status
 
-**Phase 0 of 10 is complete, and signed off on December 11, 2026.**
+**Phase 0 of 10 is complete, and signed off on December 11, 2026. Phase 1 is in progress:** see its [guide](docs/phases/phase-1-guide.md).
 
 | Built | Planned |
 | --- | --- |
@@ -28,7 +28,8 @@ Every merge to `main` starts promotion through Dev, Test and Prod. Each tenant m
 - A domain that does not belong to the tenant ID recorded for it
 - Two environments that share a tenant
 - A permission that is blocked, or that nobody has classified
-- A redirect address without HTTPS, with a wildcard, or shared between environments
+- A redirect address without HTTPS, with a wildcard, in another tenant's domain, or used twice
+- Two environments that share an identity, and keys reserved for the pipeline and the drills
 - A password or client secret, because no manifest has a field for one
 - Removing an application directly, or touching a protected object
 

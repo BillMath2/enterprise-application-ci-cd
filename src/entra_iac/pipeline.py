@@ -151,8 +151,44 @@ class Job:
             self.manifest["deployObjectId"],
             self.now.date(),
         )
+        if self.identity == "read":
+            # Only idac-read can see objects the pipeline does not own yet, so the plan job,
+            # which signs in as idac-read, checks them before anyone approves.
+            problems += self.adoption_problems(found)
         if problems:
             raise PipelineError("refused: " + "; ".join(problems))
+
+    def adoption_problems(self, found: list[dict]) -> list[str]:
+        """An application to adopt must already meet the rules, and so must its enterprise app.
+
+        An administrator prepares it first: see docs/runbooks/import-an-application.md.
+        """
+        adopting = [c for c in found if plan_rules.action(c) == "adopt"]
+        if not adopting:
+            return []
+        token, problems = self.token(GRAPH), []
+        for change in adopting:
+            where, before = change["address"], change["before"] or {}
+            app = f"applications/{before.get('object_id')}"
+            found_app = graph_get(token, f"{app}?$select=passwordCredentials,keyCredentials")
+            if found_app["passwordCredentials"] or found_app["keyCredentials"]:
+                problems.append(f"{where}: the application to adopt has a secret or certificate")
+            if graph_get(token, f"{app}/federatedIdentityCredentials")["value"]:
+                problems.append(f"{where}: the application to adopt trusts an outside identity")
+            sp = f"servicePrincipals(appId='{before.get('client_id')}')"
+            enterprise = graph_get(
+                token, f"{sp}?$select=id,passwordCredentials,keyCredentials", missing_ok=True
+            )
+            if enterprise is None:
+                continue  # It has no enterprise application yet.
+            owners = graph_get(token, f"servicePrincipals/{enterprise['id']}/owners?$select=id")
+            if [o["id"] for o in owners["value"]] != [self.manifest["deployObjectId"]]:
+                problems.append(
+                    f"{where}: idac-deploy must be the only owner of its enterprise application"
+                )
+            if enterprise["passwordCredentials"] or enterprise["keyCredentials"]:
+                problems.append(f"{where}: its enterprise application has a secret or certificate")
+        return problems
 
     def refuse_stale(self, evidence: Evidence) -> None:
         """Every commit that ever started changing this tenant must lead to this one."""
@@ -164,6 +200,16 @@ class Job:
             )
             if check.code != 0:
                 raise PipelineError(f"a newer or unrelated release already started: {commit[:7]}")
+
+
+def graph_get(token: str, path: str, missing_ok: bool = False) -> dict | None:
+    """Read one thing from Microsoft Graph. With missing_ok, None means it does not exist."""
+    status, body = signin.call("GET", f"{GRAPH}/v1.0/{path}", token)
+    if status == 404 and missing_ok:
+        return None
+    if status != 200:
+        raise PipelineError(f"could not read from Microsoft Graph (HTTP {status})")
+    return json.loads(body)
 
 
 def write_output(env: Mapping[str, str], values: dict[str, str]) -> None:
@@ -266,10 +312,7 @@ def verify(job: Job) -> None:
     token, lines, problems = job.token(GRAPH), [], []
 
     def read(path: str) -> dict:
-        status, body = signin.call("GET", f"{GRAPH}/v1.0/applications/{path}", token)
-        if status != 200:
-            raise PipelineError(f"could not read an application (HTTP {status})")
-        return json.loads(body)
+        return graph_get(token, f"applications/{path}")
 
     for key in sorted(expected):
         matches = [a for a in found if a.get("notes") == plan_rules.KEY_PREFIX + key]

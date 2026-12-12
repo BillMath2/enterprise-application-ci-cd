@@ -53,3 +53,30 @@ run "the_pipeline_is_the_only_owner" {
     error_message = "The key must be written to the application."
   }
 }
+
+run "each_tenant_gets_only_its_own_redirects" {
+  command = apply
+
+  module {
+    source = "../../modules/application"
+  }
+
+  variables {
+    environment     = "test"
+    owner_object_id = "00000000-0000-0000-0000-0000000000dd"
+    manifest = {
+      key     = "example"
+      purpose = "Example application"
+      environments = {
+        dev  = { redirectUris = ["https://example.dev.invalid/signin"] }
+        test = { redirectUris = ["https://example.test.invalid/signin"] }
+        prod = {}
+      }
+    }
+  }
+
+  assert {
+    condition     = azuread_application.this.web[0].redirect_uris == toset(["https://example.test.invalid/signin"])
+    error_message = "An application must get the redirects of its own tenant, and no other."
+  }
+}
