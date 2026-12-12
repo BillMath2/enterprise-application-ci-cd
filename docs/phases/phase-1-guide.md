@@ -165,7 +165,7 @@ az rest --method PATCH --uri https://graph.microsoft.com/v1.0/policies/defaultAp
 
 ## 5. Drills: what idac-deploy cannot do
 
-✅ **Run in Dev on December 12, 2026, and all passed,** in run 48979801123. The **Drills** workflow gained a `credentials` job, and the interrupted-run drill gained one case. Start it as in Phase 0: **Actions** > **Drills** > **Run workflow**.
+✅ **Run in Dev on December 12, 2026, and all passed,** in run 48979801123. After the review's fixes were merged, run 48995489955 passed all 14 again. The **Drills** workflow gained a `credentials` job, and the interrupted-run drill gained one case. Start it as in Phase 0: **Actions** > **Drills** > **Run workflow**.
 
 | Drill | Signs in as | Passes if |
 | --- | --- | --- |
