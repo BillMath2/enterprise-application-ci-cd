@@ -39,7 +39,7 @@ Terraform makes an application from a template in two steps. It first makes the 
 
 4. Run the release again. It makes the application from the start.
 
-The **Drills** workflow makes a pair like this on purpose, named `TERRAFORM_INSTANTIATE_drill-` followed by a few letters, and deletes it at the end. If a drill run says an administrator must delete it, remove it the same way.
+The **Drills** workflow makes a pair like this on purpose, named `TERRAFORM_INSTANTIATE_drill-` followed by eight random characters, and deletes it at the end. If a drill run says an administrator must delete it, remove it the same way.
 
 ## The state is locked
 
