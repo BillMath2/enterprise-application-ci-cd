@@ -1,6 +1,6 @@
 # Phase 2: what was built, and how to build it by hand
 
-**Built, released, and tested in all three tenants on December 12, 2026.** Codex reviews it next; its findings and sign-off will be recorded in section 6.
+**Signed off on December 12, 2026.** Everything in Phase 2 is built and tested in all three tenants. Codex reviewed it in three rounds, and all five of its findings were fixed: see section 6.
 
 Phase 2 gives each managed application an enterprise application in each tenant, closed until someone is given access, and adds two applications made from Microsoft's templates. Use this guide to review what was done, or to rebuild it without the scripts. It builds on [Phase 0](phase-0-guide.md) and [Phase 1](phase-1-guide.md), whose values are used here too.
 

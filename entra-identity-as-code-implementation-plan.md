@@ -413,7 +413,7 @@ For template applications, use `azuread_application` with `template_id`, plus `a
 - Each application has exactly one service principal in each tenant, with the right owner and assignment required. (Passed December 12, 2026. Every verification since release 49013263792 checks this in each tenant, and that each one is listed under **Enterprise applications**.)
 - A second run creates nothing new. (Passed December 12, 2026: release 49020654193, run after the repair, found nothing to change in any tenant.)
 - A run interrupted before the final name is written leads to one application, not two. (Passed December 12, 2026, in Dev. A drill left a pair under the temporary name, and the plan refused to make another until it was removed, in runs 49013726899 and 49020411844.)
-- The [Phase 2 guide](docs/phases/phase-2-guide.md) is complete, and Codex has reviewed everything built in this phase and signed off. (Pending.)
+- The [Phase 2 guide](docs/phases/phase-2-guide.md) is complete, and Codex has reviewed everything built in this phase and signed off. (Signed off December 12, 2026, after three rounds. Its five findings were fixed; none was a blocker. The largest: the enterprise drill passed even when it could not delete what it made, and the runbook had no recovery for an enterprise application that a run made but did not record.)
 
 **Evidence:** a diagram of applications and service principals, and an inventory showing different Dev, Test, and Prod IDs for the same logical application. (Both in place: the diagram is in the [architecture](docs/architecture.md#applications-in-each-tenant), and the inventory in the [Phase 2 guide](docs/phases/phase-2-guide.md#5-the-applications-in-each-tenant).)
 
