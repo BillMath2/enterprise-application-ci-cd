@@ -184,10 +184,11 @@ def test_a_refusal_must_leave_no_secret_behind(monkeypatch, tmp_path):
     assert drills.credential_drills(tmp_path, {}, "orphan")[-1] is False
 
 
-# Enterprise applications: who owns them, and what idac-deploy still cannot do
+# Enterprise applications: who owns them, and whether the tenant's rule covers them
 
 DEPLOY_ID = "dep"
 OWNED = (200, b'{"value": [{"id": "dep"}]}')
+NOTHING = (200, b'{"value": []}')
 
 
 class EnterpriseWorker(Worker):
@@ -197,13 +198,13 @@ class EnterpriseWorker(Worker):
 def tenant(monkeypatch, *changes):
     """Answer as a tenant where everything behaves as expected, apart from the changes given.
 
-    Each answer is (method, text in the URL, (status, body)). The first match wins. Text that
-    ends with "$" must end the URL.
+    Each answer is (method, text in the URL, (status, body)), or a list of answers given in
+    turn. The first match wins. Text that ends with "$" must end the URL.
     """
     usual = [
         # The most specific first: creating an enterprise application shares its address prefix.
+        ("GET", "startswith(displayName", NOTHING),
         ("POST", "s1/addPassword", (400, POLICY_ERROR)),
-        ("POST", "s1/appRoleAssignedTo", (403, DENIED)),
         ("GET", "s1?$select=passwordCredentials", (200, b'{"passwordCredentials": []}')),
         ("GET", "/owners", OWNED),
         (
@@ -217,16 +218,20 @@ def tenant(monkeypatch, *changes):
             (201, b'{"application": {"id": "a3"}, "servicePrincipal": {"id": "s3"}}'),
         ),
         ("POST", "/servicePrincipals$", (201, b'{"id": "s1"}')),
-        ("POST", "/applications", (201, b'{"id": "a1", "appId": "c1"}')),
+        ("POST", "/applications$", (201, b'{"id": "a1", "appId": "c1"}')),
         ("DELETE", "", (204, b"")),
     ]
     calls = []
+    turns = {}
 
     def call(method, url, token="", data=None, **headers):
         calls.append((method, url))
         for wanted, part, answer in [*changes, *usual]:
             found = url.endswith(part[:-1]) if part.endswith("$") else part in url
             if method == wanted and found:
+                if isinstance(answer, list):
+                    turn = turns.setdefault((method, part), iter(answer))
+                    return next(turn)
                 return answer
         return 404, b"{}"
 
@@ -236,14 +241,17 @@ def tenant(monkeypatch, *changes):
     return calls
 
 
+def deleted(calls):
+    return [url.rsplit("/", 2)[-2:] for method, url in calls if method == "DELETE"]
+
+
 def test_enterprise_applications_behave_as_phase_2_needs(monkeypatch, tmp_path, capsys):
     calls = tenant(monkeypatch)
-    assert drills.enterprise_drills(tmp_path, {}) == [True] * 5
+    assert drills.enterprise_drills(tmp_path, {}) == [True] * 4
     out = capsys.readouterr().out
     assert "Removed the drill's 3 application(s) and 3 enterprise application(s)" in out
-    deleted = [url.rsplit("/", 2)[-2:] for method, url in calls if method == "DELETE"]
     # Enterprise applications go first, then the applications that hold them.
-    assert deleted == [
+    assert deleted(calls) == [
         ["servicePrincipals", "s1"],
         ["servicePrincipals", "s2"],
         ["servicePrincipals", "s3"],
@@ -254,7 +262,7 @@ def test_enterprise_applications_behave_as_phase_2_needs(monkeypatch, tmp_path, 
 
 
 def test_an_enterprise_application_idac_deploy_does_not_own_fails(monkeypatch, tmp_path, capsys):
-    tenant(monkeypatch, ("GET", "servicePrincipals/s1/owners", (200, b'{"value": []}')))
+    tenant(monkeypatch, ("GET", "servicePrincipals/s1/owners", NOTHING))
     assert drills.enterprise_drills(tmp_path, {})[0] is False
     assert "its enterprise application: False" in capsys.readouterr().out
 
@@ -262,7 +270,7 @@ def test_an_enterprise_application_idac_deploy_does_not_own_fails(monkeypatch, t
 def test_a_template_that_cannot_be_used_fails_and_the_rest_still_run(monkeypatch, tmp_path, capsys):
     refused = (400, b'{"error": {"code": "Request_BadRequest"}}')
     tenant(monkeypatch, ("POST", "229946b9", refused))
-    assert drills.enterprise_drills(tmp_path, {}) == [True, True, False, True, True]
+    assert drills.enterprise_drills(tmp_path, {}) == [True, True, False, True]
     assert "could not make one (HTTP 400: Request_BadRequest)" in capsys.readouterr().out
 
 
@@ -281,16 +289,24 @@ def test_a_secret_on_an_enterprise_application_that_was_allowed_is_removed(
     assert "VERY-SECRET-VALUE" not in out
 
 
-def test_access_that_was_given_is_taken_back(monkeypatch, tmp_path, capsys):
-    calls = tenant(monkeypatch, ("POST", "s1/appRoleAssignedTo", (201, b'{"id": "g1"}')))
-    assert drills.enterprise_drills(tmp_path, {})[4] is False
-    assert ("DELETE", f"{drills.GRAPH}/servicePrincipals/s1/appRoleAssignedTo/g1") in calls
-    assert "it was allowed, and was undone" in capsys.readouterr().out
+def test_a_not_found_just_after_making_is_checked_again(monkeypatch, tmp_path, capsys):
+    # Entra has not recorded the new application everywhere yet: "not found" while it exists.
+    calls = tenant(
+        monkeypatch,
+        ("DELETE", "applications/a3", [(404, b"{}"), (204, b"")]),
+    )
+    drills.enterprise_drills(tmp_path, {})
+    assert deleted(calls).count(["applications", "a3"]) == 2
+    assert "Removed the drill's 3 application(s)" in capsys.readouterr().out
 
 
-def test_access_refused_for_another_reason_fails(monkeypatch, tmp_path):
-    tenant(monkeypatch, ("POST", "s1/appRoleAssignedTo", (400, b"{}")))
-    assert drills.enterprise_drills(tmp_path, {})[4] is False
+def test_a_not_found_counts_only_when_seen_again(monkeypatch, tmp_path, capsys):
+    # Gone already: "not found" on the first try and again after a wait.
+    calls = tenant(monkeypatch, ("DELETE", "applications/a3", (404, b"{}")))
+    drills.enterprise_drills(tmp_path, {})
+    assert deleted(calls).count(["applications", "a3"]) == 2
+    assert ("GET", f"{drills.GRAPH}/applications/a3") in calls
+    assert "Removed the drill's 3 application(s)" in capsys.readouterr().out
 
 
 def test_what_could_not_be_deleted_is_named(monkeypatch, tmp_path, capsys):
@@ -299,11 +315,35 @@ def test_what_could_not_be_deleted_is_named(monkeypatch, tmp_path, capsys):
     assert "must delete what the drill left: servicePrincipals/s2" in capsys.readouterr().out
 
 
+def test_leftovers_from_an_earlier_run_are_removed_first(monkeypatch, tmp_path, capsys):
+    earlier = (200, b'{"value": [{"id": "old1"}]}')
+    calls = tenant(monkeypatch, ("GET", "applications?$filter=startswith(displayName", earlier))
+    drills.enterprise_drills(tmp_path, {})
+    first_delete = next(i for i, c in enumerate(calls) if c[0] == "DELETE")
+    first_make = next(
+        i for i, c in enumerate(calls) if c == ("POST", f"{drills.GRAPH}/applications")
+    )
+    assert calls[first_delete][1].endswith("applications/old1")
+    assert first_delete < first_make
+    assert "Removed applications/old1, which an earlier run left behind" in capsys.readouterr().out
+
+
+def test_a_leftover_idac_deploy_does_not_own_is_left_alone(monkeypatch, tmp_path, capsys):
+    calls = tenant(
+        monkeypatch,
+        ("GET", "applications?$filter=startswith(displayName", (200, b'{"value": [{"id": "x1"}]}')),
+        ("GET", "applications/x1/owners", NOTHING),
+    )
+    drills.enterprise_drills(tmp_path, {})
+    assert not any(url.endswith("applications/x1") for method, url in calls if method == "DELETE")
+    assert "Left alone applications/x1, which idac-deploy does not own" in capsys.readouterr().out
+
+
 def test_nothing_is_left_when_the_first_step_fails(monkeypatch, tmp_path, capsys):
-    calls = tenant(monkeypatch, ("POST", "/applications", (403, b"{}")))
+    calls = tenant(monkeypatch, ("POST", "/applications$", (403, b"{}")))
     with pytest.raises(drills.PipelineError, match="could not register"):
         drills.enterprise_drills(tmp_path, {})
-    assert [c for c in calls if c[0] == "DELETE"] == []
+    assert deleted(calls) == []
     assert "Removed the drill's 0 application(s)" in capsys.readouterr().out
 
 
@@ -318,23 +358,13 @@ def test_an_enterprise_application_that_cannot_be_added_is_reported_and_the_rest
     # It tried for about a minute before calling the refusal final.
     tries = [c for c in calls if c[0] == "POST" and c[1].endswith("/servicePrincipals")]
     assert len(tries) == drills.pipeline.LOOKS
-    # The other attempts use the enterprise application a template made.
+    # The secret is then tried on the enterprise application a template made.
     assert ("POST", f"{drills.GRAPH}/servicePrincipals/s2/addPassword") in calls
 
 
 def test_an_enterprise_application_that_takes_a_moment_is_still_added(monkeypatch, tmp_path):
-    answers = iter([(403, DENIED), (201, b'{"id": "s1"}')])
-    calls = tenant(monkeypatch)
-    usual = drills.signin.call
-
-    def call(method, url, token="", data=None, **headers):
-        if method == "POST" and url.endswith("/servicePrincipals"):
-            calls.append((method, url))
-            return next(answers)
-        return usual(method, url, token, data, **headers)
-
-    monkeypatch.setattr(drills.signin, "call", call)
-    assert drills.enterprise_drills(tmp_path, {}) == [True] * 5
+    tenant(monkeypatch, ("POST", "/servicePrincipals$", [(403, DENIED), (201, b'{"id": "s1"}')]))
+    assert drills.enterprise_drills(tmp_path, {}) == [True] * 4
 
 
 def test_without_any_enterprise_application_nothing_more_is_tried(monkeypatch, tmp_path, capsys):
@@ -345,5 +375,5 @@ def test_without_any_enterprise_application_nothing_more_is_tried(monkeypatch, t
         ("POST", "8adf8e6e", refused),
         ("POST", "229946b9", refused),
     )
-    assert drills.enterprise_drills(tmp_path, {}) == [False] * 5
+    assert drills.enterprise_drills(tmp_path, {}) == [False] * 4
     assert "nothing more can be tried" in capsys.readouterr().out
