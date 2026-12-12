@@ -10,16 +10,19 @@ The diagram shows the finished design. The status below shows what exists today.
 
 ## Status
 
-**Phase 0 of 10 is complete, and signed off on December 11, 2026. Phase 1 is in progress:** see its [guide](docs/phases/phase-1-guide.md).
+**Phases 0 and 1 are complete, and were signed off on December 11 and 12, 2026.** See the [Phase 0](docs/phases/phase-0-guide.md) and [Phase 1](docs/phases/phase-1-guide.md) guides.
 
 | Built | Planned |
 | --- | --- |
-| Manifests for the three tenants and the first application | Everything in phases 1 to 10 |
+| Manifests for the three tenants and the first application | Everything in phases 2 to 10 |
 | Schemas and safety checks, with tests | |
 | Pull request checks that never sign in to a tenant | |
 | Private storage and two identities with no passwords, in each tenant | |
 | A release pipeline: plan, deploy, verify, through Dev, Test and Prod | |
 | Drills that try to break each control | |
+| Applications updated from reviewed files, with each tenant's own redirect addresses | |
+| A rule in each tenant that refuses new client secrets, even from an administrator | |
+| Taking over an existing application, once an administrator has prepared it | |
 
 Every merge to `main` starts promotion through Dev, Test and Prod. Each tenant must verify before the next starts. A Prod deployment that changes resources requires the owner's approval; a no-change release skips deployment.
 

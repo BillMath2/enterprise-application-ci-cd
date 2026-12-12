@@ -54,6 +54,8 @@ flowchart LR
 
 `state-bootstrap` holds the state of the identities themselves. Only the administrator can open it.
 
+Each tenant also has a rule of its own, set by an administrator: Entra refuses any new client secret, and any certificate longer than a year, on an application or enterprise application made after December 10, 2026. That covers everything the pipeline owns. Entra enforces it, so it holds even for an administrator, or for a job that gets past the pipeline's checks.
+
 ## Trust
 
 A job asks GitHub for a token, and Entra exchanges it for one of its own only if every value below matches. There are six trusts: two identities in each of the three tenants.
@@ -83,20 +85,20 @@ Everything the pipeline and its administrators hold. The same set exists in each
 | `idac-read` | Graph `Application.Read.All` | The tenant's applications | Plans and verification | Read only |
 | `idac-read` | Storage Blob Data Reader | `state-deploy` | Reads deployment state | Read only. Plans run without a lock |
 | `idac-read` | Storage Blob Data Contributor | `evidence` | Adds plans and records | A 90-day retention policy stops it changing or deleting records. The policy is unlocked, so an administrator can remove it at teardown |
-| `idac-deploy` | Graph `Application.ReadWrite.OwnedBy` | Applications it owns, and new ones it creates | Creates and updates managed applications | Cannot touch applications it does not own. Not a directory role |
+| `idac-deploy` | Graph `Application.ReadWrite.OwnedBy` | Applications it owns, and new ones it creates | Creates and updates managed applications | Cannot touch applications it does not own, which a drill tests. Cannot add a client secret even to its own, because of the tenant's rule. Not a directory role |
 | `idac-deploy` | Storage Blob Data Contributor | `state-deploy` | Writes deployment state | Versions are kept, and deletes can be recovered for 30 days |
 | `idac-deploy` | Storage Blob Data Contributor | `evidence` | Adds start and finish records | The same 90-day retention policy |
-| Everyday administrator | Global Administrator | The tenant | Setup and repairs. Never used by the pipeline | Passkey and MFA |
+| Everyday administrator | Global Administrator | The tenant | Setup and repairs, the tenant's rule against secrets, and preparing an application for the pipeline to take over. Never used by the pipeline | Passkey and MFA |
 | Everyday administrator | Owner | The tenant's subscription | Creates the storage and grants the roles above | |
 | Everyday administrator | Storage Blob Data Contributor | `state-bootstrap`, `state-deploy` | Runs the setup, creates the first state, restores state | |
 | Everyday administrator | Storage Blob Data Reader | `evidence` | Reads the evidence | Read only |
 | Emergency accounts | Global Administrator | The tenant | Recovery if the everyday administrator is locked out | Passkey only. Two in Prod, one each in Dev and Test |
 | Repository owner | Reviewer on `prod` | GitHub | Approves each Prod deploy | One approval per run |
 
-No identity holds a directory role, a client secret, or a certificate. Later phases add `idac-consent`, `idac-policy`, and `idac-agent`, each with its own environment and only the permissions that phase needs. The register is updated when they arrive.
+No identity holds a directory role, a client secret, or a certificate, and the tenant's rule stops anyone adding a client secret. Later phases add `idac-consent`, `idac-policy`, and `idac-agent`, each with its own environment and only the permissions that phase needs. The register is updated when they arrive.
 
 ## Where to read more
 
 - [Threat model](threat-model.md) and [decisions](decisions/)
-- [Phase 0 guide](phases/phase-0-guide.md), with every step by hand
-- [Setup](../bootstrap/README.md) and the [interrupted release runbook](runbooks/interrupted-release.md)
+- [Phase 0 guide](phases/phase-0-guide.md) and [Phase 1 guide](phases/phase-1-guide.md), with every step by hand
+- [Setup](../bootstrap/README.md), and the runbooks for an [interrupted release](runbooks/interrupted-release.md) and for [taking over an existing application](runbooks/import-an-application.md)

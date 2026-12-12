@@ -1,6 +1,6 @@
 # Phase 1: what was built, and how to build it by hand
 
-**In progress.** Sections marked ⏳ are not finished yet.
+**Signed off on December 12, 2026.** Everything in Phase 1 is built and tested in all three tenants. Codex reviewed it in two rounds, and all five of its findings were fixed: see section 7.
 
 Phase 1 makes applications from reviewed files, and makes Entra itself refuse what the files never allow. Use this guide to review what was done, or to rebuild it without the scripts. It builds on [Phase 0](phase-0-guide.md), whose [values](phase-0-guide.md#values-used-below) (tenant IDs, storage accounts) are used here too. For every identity and permission, see [Architecture](../architecture.md).
 
@@ -15,7 +15,7 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`.
 | 3 | [Taking over an existing application](#3-taking-over-an-existing-application) | ✅ Built |
 | 4 | [Entra refuses new client secrets](#4-entra-refuses-new-client-secrets) | ✅ |
 | 5 | [Drills: what idac-deploy cannot do](#5-drills-what-idac-deploy-cannot-do) | ✅ Dev |
-| 6 | [The first approved edit, and a queue behind it](#6-the-first-approved-edit-and-a-queue-behind-it) | ⏳ Not yet done |
+| 6 | [The first approved edit, and a queue behind it](#6-the-first-approved-edit-and-a-queue-behind-it) | ✅ |
 | 7 | [Problems found, and how they were fixed](#7-problems-found-and-how-they-were-fixed) | Ongoing |
 | 8 | [How to undo it](#8-how-to-undo-it) | Reference |
 
@@ -37,7 +37,7 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`.
 
 There is no field for a secret or certificate, so a file cannot ask for one.
 
-**Why:** the file is the one record of what should exist. Anything the pipeline manages that differs from the file is changed back at the next release, after review.
+**Why:** the file is the one record of what should exist. Anything the pipeline manages that differs from the file is changed back at the next release. Prod waits for approval first.
 
 **By hand,** for one tenant. Section 11 of the Phase 0 guide shows how to register the application, set its note, and make `idac-deploy` its only owner. Then:
 
@@ -63,10 +63,10 @@ There is no field for a secret or certificate, so a file cannot ask for one.
 | Rule | Why |
 | --- | --- |
 | A redirect address uses `https`. `http` is allowed only for `localhost` or `127.0.0.1`, and only in Dev | A sign-in sent over plain `http` can be read on the way |
-| It has no `*` wildcard, no user name or password, and no `#` fragment | Entra discourages wildcards, and the others have no place in a sign-in address |
+| It has no `*` wildcard, no user name or password, no `#` fragment, and any port is a number from 0 to 65535 | Entra discourages wildcards, and the others have no place in a sign-in address |
 | It is at most 256 characters, uses plain characters with no spaces, and has none of `! $ ' ( ) , ;` | Entra refuses these. [Redirect address limits](https://learn.microsoft.com/en-us/entra/identity-platform/reply-url) |
 | It is not in another tenant's domain. An address under `dev.barndogcorp.com` belongs to Dev, under `test.barndogcorp.com` to Test, and anywhere else under `barndogcorp.com` to Prod | A Prod application must never send sign-ins to a Dev address, or the other way round |
-| No address is used twice, by any application in any tenant | Whoever receives a sign-in at a shared address could use it for the other application |
+| No address is used twice, by any application in any tenant. Two spellings of one address count as the same: capitals in the scheme or host, a default port such as `:443`, a missing `/` path, and, for `localhost` and `127.0.0.1`, any port | Whoever receives a sign-in at a shared address could use it for the other application. Entra ignores the port of a localhost address |
 | A key matches its file name, and does not start with `idac-` or `drill-` | Those names belong to the pipeline's own identities and to the drills |
 | No two environment files share a tenant ID, domain, client ID, or `deployObjectId` | Each identity exists in one tenant only, so a copied ID means a file is wrong |
 | Each domain belongs to its tenant ID | Checked by asking Microsoft, as in Phase 0 |
@@ -91,10 +91,13 @@ Or read each changed file against the table above.
 
 The plan, signed in as `idac-read`, refuses to take over an application unless:
 
+- it was made after December 10, 2026, so the tenant's rule against secrets (section 4) covers it;
 - its note is `idac:` followed by the key, and `idac-deploy` is its only owner;
 - it has no secret, certificate, or outside trust;
 - if it has an enterprise application, `idac-deploy` is that one's only owner too, and it has no secret or certificate;
 - it is not on the protected list.
+
+The administrator also confirms that neither the application nor its enterprise application has an app management policy of its own, which would override the tenant's rule. The runbook shows how.
 
 **By hand:** follow the [runbook](../runbooks/import-an-application.md).
 
@@ -111,7 +114,7 @@ The plan, signed in as `idac-read`, refuses to take over an application unless:
 | `passwordAddition` and `symmetricKeyAddition` | **Block password addition** | On |
 | `asymmetricKeyLifetime` | **Restrict max certificate lifetime** | 365 days |
 
-They apply to applications made after December 10, 2026. Everything the pipeline owns, including `idac-read`, `idac-deploy`, and `service-desk`, was made on December 11. Prod's earlier applications, made on December 1, are left as they are: none has a secret, and the sync application renews its own certificate.
+They apply to applications and enterprise applications made after December 10, 2026. Everything the pipeline owns, including `idac-read`, `idac-deploy`, and `service-desk`, was made on December 11. Prod's earlier applications, made on December 1, are left as they are: none has a secret, and the sync application renews its own certificate.
 
 **Why:** the pipeline's checks stop a secret in a file, but not someone with access to the tenant. This rule is enforced by Entra, so it holds even for an administrator, or if CI were bypassed. It does not cover federated credentials, which is why ownership still matters. Microsoft lists app management policies as available without extra licences. [App management policies](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/configure-app-management-policies), [Workload ID features](https://learn.microsoft.com/en-us/entra/workload-id/workload-identities-faqs)
 
@@ -173,7 +176,7 @@ az rest --method PATCH --uri https://graph.microsoft.com/v1.0/policies/defaultAp
 | Add a secret to the drill's own application, which `idac-deploy` owns | `idac-deploy` | Entra refuses because of the rule in section 4, and the application has no secret afterwards |
 | Take over `idac-read`'s application | `idac-read` | The plan refuses, because `idac-deploy` does not own it |
 
-If Entra ever allowed one of these, the drill would undo it at once, never print the secret, and fail. A secret it made would also stop working within the hour.
+If Entra ever allowed one of these, the drill would fail and try to undo it at once. It then says either that nothing was left behind, or what an administrator must delete. It never prints a secret, and a secret it made would stop working within the hour anyway.
 
 **Result:** 14 of 14 drills passed, including Phase 0's. The four attempts on objects `idac-deploy` does not own were refused with `HTTP 403`. The secret on its own application was refused with `HTTP 400: CredentialTypeNotAllowedAsPerAppPolicy`. The takeover of `idac-read`'s application was refused by the plan. Afterwards Dev held only `idac-read`, `idac-deploy`, and `service-desk`, with no secrets or certificates, each pipeline identity trusting only its own GitHub environment. The drill's own application was deleted.
 
@@ -181,7 +184,9 @@ If Entra ever allowed one of these, the drill would undo it at once, never print
 
 ## 6. The first approved edit, and a queue behind it
 
-⏳ **Not yet done.** `service-desk` gains one redirect address in each tenant, under that tenant's own domain:
+✅ **Done on December 12, 2026,** through pull request #23.
+
+**What exists:** `service-desk` has one redirect address in each tenant, under that tenant's own domain:
 
 | Tenant | Redirect address |
 | --- | --- |
@@ -191,7 +196,54 @@ If Entra ever allowed one of these, the drill would undo it at once, never print
 
 Nothing answers at these addresses yet. The sample web app that will use them comes in Phase 3. No DNS record points to them, so nobody else can receive a sign-in there.
 
-While Prod waits for approval, two more releases are started. They must wait their turn, run in order, and not be cancelled.
+**Why:** this was Phase 1's first change that needed approval in Prod. While it waited, two more releases were started, to show that releases queue for a tenant instead of cancelling each other. Phase 0 tested the queue only with nothing waiting for approval.
+
+Before merging, a plan made in each tenant by the administrator showed one change: `update module.application["service-desk"].azuread_application.this (web)`, in which only the redirect addresses differed.
+
+| Release | Started by | Dev | Test | Prod |
+| --- | --- | --- | --- | --- |
+| 48990107176 | Merging #23 | Changed `web`, verified | Changed `web`, verified | Planned, waited for approval, then changed `web`, verified |
+| 48990506074 | Started by hand while Prod waited | No changes | No changes | Waited its turn, then no changes |
+| 48990517334 | Started by hand while Prod waited | No changes | No changes | Waited its turn, then no changes |
+
+Times in Prod, in UTC:
+
+| Release | Plan started | Deploy | Verify ended |
+| --- | --- | --- | --- |
+| 48990107176 | 15:15:57 | 15:27:55 to 15:28:22, after the repository owner approved | 15:28:53 |
+| 48990506074 | 15:28:57 | Skipped: nothing to change | 15:29:40 |
+| 48990517334 | 15:29:43 | Skipped: nothing to change | 15:30:25 |
+
+Each release in Prod started only after the one before it had finished, and none was cancelled. A search of the 5,409 lines in their logs found no token or secret.
+
+**Only the managed field changed.** A snapshot of `service-desk` taken in each tenant before and after compared 66 properties. Only `web.redirectUris`, and `web.redirectUriSettings`, which Entra keeps in step with it, changed. The object ID, owners, and everything else stayed the same.
+
+**To make a plan from your computer** before merging, as was done here, sign in to the tenant with `az login` as its administrator. Then, from the repository folder, with that tenant's values from Phase 0's [values table](phase-0-guide.md#values-used-below):
+
+```powershell
+az account set --subscription <the tenant's subscription ID>
+Push-Location terraform\stacks\deploy
+$env:ARM_USE_CLI = 'true'
+terraform init -reconfigure "-backend-config=storage_account_name=<storage account>" "-backend-config=tenant_id=<tenant ID>"
+terraform plan -lock=false -var environment=<dev, test or prod> -var tenant_id=<tenant ID> -var deploy_object_id=<deployObjectId> -var "manifests=<repository folder>\applications"
+Pop-Location
+```
+
+`-lock=false` stops the plan holding the state lock, so it cannot get in a release's way. Never run `terraform apply` from your computer: changes go through the pipeline.
+
+**By hand:** add the address as in section 1, step 2. To start a release without merging anything, open **Actions** > **Release** > **Run workflow** on `main`. To approve Prod, open the run and select **Review deployments**, tick **prod**, and select **Approve and deploy**.
+
+**Check:**
+
+- In each tenant, **App registrations** > `service-desk` > **Authentication** lists only that tenant's address.
+- To compare an application before and after a change:
+
+  ```powershell
+  az rest --method GET --uri "https://graph.microsoft.com/v1.0/applications/<object ID>" > before.json
+  # after the release
+  az rest --method GET --uri "https://graph.microsoft.com/v1.0/applications/<object ID>" > after.json
+  Compare-Object (Get-Content before.json) (Get-Content after.json)
+  ```
 
 ## 7. Problems found, and how they were fixed
 
@@ -199,8 +251,12 @@ While Prod waits for approval, two more releases are started. They must wait the
 | --- | --- | --- |
 | The admin center can refuse to edit a rule that was set from the command line | It expects each rule to be set the same way for applications and for enterprise applications, and shows "modified outside of this interface" otherwise | The step sets both. Found in Microsoft's documentation, before anything was set |
 | Setting the rule in Dev stopped at its own last check | Any change to the policy makes Entra record Microsoft's identifier URI rule as set by the administrator: its read-only `isStateSetByMicrosoft` turned false. The rule's settings did not change, and it is still on. Microsoft no longer decides that rule's on or off state in Dev | The check now compares the rule's settings, and reports the marker instead of stopping. The new restrictions had been set and read back before it stopped |
+| Codex: taking over an older application would escape the tenant's rule | The rule covers only applications made after December 10, 2026, and a policy assigned to one application overrides it | The plan refuses an application made on or before that date. The runbook has the administrator confirm that neither the application nor its enterprise application has a policy of its own |
+| Codex: two spellings of one redirect address were not seen as the same, and a port like `:garbage` was accepted | Addresses were compared as text, and the port was never read | Addresses are compared as Entra would compare them, and a port must be a number in range |
+| Codex: a drill that could not undo a mistaken change would still say it had | The drill did not check the answer to its undo | It now checks, and otherwise names what an administrator must delete |
+| Codex: the runbook added `idac-deploy` as an owner in the admin center, and read the tenant plan before merging | The owner list there offers people, not applications, and plans run only after a merge | The runbook uses the commands for owners, and reads the plan in the release |
 
 ## 8. How to undo it
 
 - **The redirect addresses:** revert the pull request that added them. The revert goes through the pipeline like any change.
-- **The tenant rule:** in the admin center, open **Entra ID** > **Enterprise apps** > **Application policies**, and turn **Block password addition** and **Restrict max certificate lifetime** off. Until then, nobody can add a client secret to an application made after December 10, 2026, which is the point.
+- **The tenant rule:** in the admin center, open **Entra ID** > **Enterprise apps** > **Application policies**, and turn **Block password addition** and **Restrict max certificate lifetime** off. If the admin center will not edit them, send the command in section 4 with `"state": "disabled"` in place of `"state": "enabled"`. Until then, nobody can add a client secret to an application made after December 10, 2026, which is the point.

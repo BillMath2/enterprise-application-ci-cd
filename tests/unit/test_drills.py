@@ -94,24 +94,75 @@ def test_every_refusal_passes(monkeypatch, tmp_path, capsys):
     assert "CredentialTypeNotAllowedAsPerAppPolicy" in capsys.readouterr().out
 
 
+REMOVED = (204, b"")
+
+
 def test_a_secret_that_was_allowed_is_removed_and_never_shown(monkeypatch, tmp_path, capsys):
-    answers = {**REFUSED, ("POST", "applications/orphan/addPassword"): (200, SECRET)}
+    answers = {
+        **REFUSED,
+        ("POST", "applications/orphan/addPassword"): (200, SECRET),
+        ("POST", "applications/orphan/removePassword"): REMOVED,
+    }
     calls = entra(monkeypatch, answers)
     assert drills.credential_drills(tmp_path, {}, "orphan")[-1] is False
-    assert (
-        "POST",
-        f"{drills.GRAPH}/applications/orphan/removePassword",
-        b'{"keyId": "k1"}',
-    ) in calls
-    assert "VERY-SECRET-VALUE" not in capsys.readouterr().out
+    removal = ("POST", f"{drills.GRAPH}/applications/orphan/removePassword", b'{"keyId": "k1"}')
+    assert removal in calls
+    out = capsys.readouterr().out
+    assert "nothing was left behind" in out
+    assert "VERY-SECRET-VALUE" not in out
 
 
 def test_a_write_to_an_identity_that_was_allowed_is_undone(monkeypatch, tmp_path, capsys):
-    answers = {**REFUSED, ("POST", "appId='r')/addPassword"): (200, SECRET)}
+    answers = {
+        **REFUSED,
+        ("POST", "appId='r')/addPassword"): (200, SECRET),
+        ("POST", "appId='r')/removePassword"): REMOVED,
+    }
     calls = entra(monkeypatch, answers)
     assert drills.credential_drills(tmp_path, {}, "orphan")[1] is False
     assert any(url.endswith("appId='r')/removePassword") for _, url, _ in calls)
-    assert "VERY-SECRET-VALUE" not in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "add a secret to idac-read: it was allowed, and nothing was left behind" in out
+    assert "VERY-SECRET-VALUE" not in out
+
+
+@pytest.mark.parametrize(
+    ("allowed", "removal", "shown"),
+    [
+        (
+            ("POST", "appId='r')/addPassword"),
+            ("POST", "appId='r')/removePassword"),
+            'must delete the client secret "drill, never used" from idac-read',
+        ),
+        (
+            ("POST", "appId='d')/addPassword"),
+            ("POST", "appId='d')/removePassword"),
+            'must delete the client secret "drill, never used" from idac-deploy',
+        ),
+        (
+            ("POST", "federatedIdentityCredentials"),
+            ("DELETE", "federatedIdentityCredentials/t1"),
+            'must delete the federated credential "drill-never-used" from idac-read',
+        ),
+    ],
+)
+@pytest.mark.parametrize("failure", [(403, b"{}"), (429, b"{}"), (500, b"{}")])
+def test_an_undo_that_fails_says_what_is_left(
+    monkeypatch, tmp_path, capsys, allowed, removal, shown, failure
+):
+    made = b'{"keyId": "k1", "id": "t1", "secretText": "VERY-SECRET-VALUE"}'
+    entra(monkeypatch, {**REFUSED, allowed: (200, made), removal: failure})
+    assert False in drills.credential_drills(tmp_path, {}, "orphan")
+    out = capsys.readouterr().out
+    assert "could not be undone" in out and shown in out
+    assert "nothing was left behind" not in out
+    assert "VERY-SECRET-VALUE" not in out
+
+
+def test_an_answer_without_an_id_cannot_be_undone(monkeypatch, tmp_path, capsys):
+    entra(monkeypatch, {**REFUSED, ("POST", "appId='r')/addPassword"): (200, b"{}")})
+    assert drills.credential_drills(tmp_path, {}, "orphan")[1] is False
+    assert "could not be undone" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(

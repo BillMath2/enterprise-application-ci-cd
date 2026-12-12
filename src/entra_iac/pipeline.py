@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from entra_iac import plan_rules, signin
-from entra_iac.bootstrap import Shell
+from entra_iac.bootstrap import RULES_FROM, Shell, moment
 from entra_iac.repository import Repository
 
 PLAN_LIFETIME = timedelta(hours=24)
@@ -170,7 +170,16 @@ class Job:
         for change in adopting:
             where, before = change["address"], change["before"] or {}
             app = f"applications/{before.get('object_id')}"
-            found_app = graph_get(token, f"{app}?$select=passwordCredentials,keyCredentials")
+            found_app = graph_get(
+                token, f"{app}?$select=createdDateTime,passwordCredentials,keyCredentials"
+            )
+            # The tenant's rule against secrets covers only applications made after RULES_FROM.
+            made = moment(found_app.get("createdDateTime"))
+            if made is None or made <= moment(RULES_FROM):
+                problems.append(
+                    f"{where}: the application to adopt is older than the tenant's rule "
+                    "against secrets, so nothing would stop a secret being added to it"
+                )
             if found_app["passwordCredentials"] or found_app["keyCredentials"]:
                 problems.append(f"{where}: the application to adopt has a secret or certificate")
             if graph_get(token, f"{app}/federatedIdentityCredentials")["value"]:
