@@ -10,7 +10,7 @@ The diagram shows the finished design. The status below shows what exists today.
 
 ## Status
 
-**Phase 0 of 10 is built, and under review.**
+**Phase 0 of 10 is complete, and signed off on December 11, 2026.**
 
 | Built | Planned |
 | --- | --- |
