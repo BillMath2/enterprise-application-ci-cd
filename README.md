@@ -10,11 +10,11 @@ The diagram shows the finished design. The status below shows what exists today.
 
 ## Status
 
-**Phases 0 and 1 are complete, and were signed off on December 11 and 12, 2026.** See the [Phase 0](docs/phases/phase-0-guide.md) and [Phase 1](docs/phases/phase-1-guide.md) guides.
+**Phases 0, 1 and 2 are complete, and were signed off on December 11 and 12, 2026.** See the [Phase 0](docs/phases/phase-0-guide.md), [Phase 1](docs/phases/phase-1-guide.md), and [Phase 2](docs/phases/phase-2-guide.md) guides.
 
 | Built | Planned |
 | --- | --- |
-| Manifests for the three tenants and the first application | Everything in phases 2 to 10 |
+| Manifests for the three tenants and three applications | Everything in phases 3 to 10 |
 | Schemas and safety checks, with tests | |
 | Pull request checks that never sign in to a tenant | |
 | Private storage and two identities with no passwords, in each tenant | |
@@ -23,6 +23,8 @@ The diagram shows the finished design. The status below shows what exists today.
 | Applications updated from reviewed files, with each tenant's own redirect addresses | |
 | A rule in each tenant that refuses new client secrets, even from an administrator | |
 | Taking over an existing application, once an administrator has prepared it | |
+| An enterprise application for each application in each tenant, closed until someone is given access | |
+| Applications made from Microsoft's gallery and non-gallery templates, keeping what the template sets | |
 
 Every merge to `main` starts promotion through Dev, Test and Prod. Each tenant must verify before the next starts. A Prod deployment that changes resources requires the owner's approval; a no-change release skips deployment.
 
@@ -35,6 +37,7 @@ Every merge to `main` starts promotion through Dev, Test and Prod. Each tenant m
 - Two environments that share an identity, and keys reserved for the pipeline and the drills
 - A password or client secret, because no manifest has a field for one
 - Removing an application directly, or touching a protected object
+- An application made from a template whose settings are not recorded
 
 ## How a release works
 
