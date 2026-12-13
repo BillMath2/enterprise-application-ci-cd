@@ -36,6 +36,7 @@ jobs:
       deploy_digest: ${{ steps.plan.outputs.deploy_digest }}
       consent_changes: ${{ steps.plan.outputs.consent_changes }}
       consent_digest: ${{ steps.plan.outputs.consent_digest }}
+      consent_targets: ${{ steps.plan.outputs.consent_targets }}
       planned_at: ${{ steps.plan.outputs.planned_at }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -98,6 +99,7 @@ jobs:
           AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
           STATE_STORAGE_ACCOUNT: ${{ vars.STATE_STORAGE_ACCOUNT }}
           CONSENT_DIGEST: ${{ needs.plan.outputs.consent_digest }}
+          CONSENT_TARGETS: ${{ needs.plan.outputs.consent_targets }}
           PLANNED_AT: ${{ needs.plan.outputs.planned_at }}
 
   # Always runs, because GitHub counts a skipped job as a success.

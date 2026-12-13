@@ -22,19 +22,34 @@ Sign in as the tenant's administrator. These commands are for PowerShell; replac
    az ad sp list --filter "appId eq '<client ID>'" --query "[].{name:displayName, enterprise:id}" -o table
    ```
 
-2. For an **application** permission, list its grants and delete the one to remove. Microsoft Graph's own ID for each permission is in `terraform/modules/application/graph-permissions.json`.
+2. For an **application** permission, list its grants. Microsoft Graph's own ID for each permission is in `terraform/modules/application/graph-permissions.json`.
 
    ```powershell
    az rest --method GET --url "https://graph.microsoft.com/v1.0/servicePrincipals/<enterprise ID>/appRoleAssignments" --query "value[].{assignment:id, permission:appRoleId, api:resourceDisplayName}" -o table
+   ```
+
+   Then delete the one to remove:
+
+   ```powershell
    az rest --method DELETE --url "https://graph.microsoft.com/v1.0/servicePrincipals/<enterprise ID>/appRoleAssignments/<assignment>"
    ```
 
-3. For a **delegated** permission, list its grant. All its delegated permissions share one grant, so write the list back without the one to remove, or delete the grant if it was the last:
+3. For a **delegated** permission, list its grant. All its delegated permissions share one grant:
 
    ```powershell
    az rest --method GET --url "https://graph.microsoft.com/v1.0/oauth2PermissionGrants?`$filter=clientId eq '<enterprise ID>'" --query "value[].{grant:id, consent:consentType, permissions:scope}" -o table
+   ```
+
+   **If other permissions remain,** write the list back without the one to remove:
+
+   ```powershell
    '{"scope": "<the permissions to keep, separated by spaces>"}' | Out-File body.json -Encoding ascii
    az rest --method PATCH --url "https://graph.microsoft.com/v1.0/oauth2PermissionGrants/<grant>" --headers "Content-Type=application/json" --body "@body.json"
+   ```
+
+   **Only if it was the last one,** delete the grant instead:
+
+   ```powershell
    az rest --method DELETE --url "https://graph.microsoft.com/v1.0/oauth2PermissionGrants/<grant>"
    ```
 
@@ -44,7 +59,7 @@ Sign in as the tenant's administrator. These commands are for PowerShell; replac
 
 ## Check that it is gone
 
-- Run the commands in steps 2 and 3 again. The permission must not be listed.
+- Run only the listing commands from steps 2 and 3 again, the ones with `--method GET`. The permission must not be listed.
 - For `service-desk`, ask the sample app in that tenant. Its address is in `checks/service-desk/addresses.json`, and it gets a new token for every call:
 
   ```powershell

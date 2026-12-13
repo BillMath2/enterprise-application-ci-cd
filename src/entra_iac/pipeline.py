@@ -96,6 +96,18 @@ class Job:
         # A new token each time, because a long step can outlive an old one.
         return Evidence(self.env["STATE_STORAGE_ACCOUNT"], self.token(STORAGE))
 
+    def owners(self, target: grants.Target) -> tuple[list[str], list[str]]:
+        """Who owns an application, and who owns its enterprise application."""
+        token = self.token(GRAPH)
+        found = [
+            graph_get(token, f"{kind}/{item}/owners?$select=id")["value"]
+            for kind, item in (
+                ("applications", target.application_id),
+                ("servicePrincipals", target.enterprise_id),
+            )
+        ]
+        return [o["id"] for o in found[0]], [o["id"] for o in found[1]]
+
     def grant_state(self) -> grants.State:
         """Every Graph grant of every managed application, read as this job's identity."""
         return grants.read_state(self.token(GRAPH), self.repo, self.applications())
@@ -288,6 +300,7 @@ def plan(job: Job) -> None:
         {
             **result,
             "digest": state.digest,
+            "targets": state.bound(),
             "changes": [described(job.repo, c) for c in state.changes],
         },
     )
@@ -302,6 +315,8 @@ def plan(job: Job) -> None:
             "deploy_digest": result["digest"],
             "consent_changes": "true" if state.changes else "false",
             "consent_digest": state.digest,
+            # The objects each grant goes to. The consent job holds the approval to these.
+            "consent_targets": json.dumps(state.bound(), sort_keys=True, separators=(",", ":")),
             "planned_at": result["plannedAt"],
         },
     )
@@ -337,17 +352,41 @@ def refuse_unsafe_grants(job: Job, state: grants.State) -> None:
     environment = job.repo.policies["protected-objects"]["environments"][job.environment]
     protected = {item["id"] for item in environment}
     own = set(job.manifest["clientIds"].values())
+    deploy = [job.manifest["deployObjectId"]]
     problems = []
     for item in state.changes:
         if item["action"] == "grant" and (
             reason := guardrails.permission_problem(tiers, item["permission"], item["type"])
         ):
             problems.append(f"{item['key']}: {reason}")
-        target = state.targets.get(item["key"])
-        if target and (target.enterprise_id in protected or target.client_id in own):
-            problems.append(f"{item['key']}: is protected, or is one of the pipeline's identities")
+    for key in sorted({c["key"] for c in state.changes}):
+        if (target := state.targets.get(key)) is None:
+            problems.append(f"{key}: has no enterprise application to hold its grants")
+            continue
+        ids = {target.application_id, target.enterprise_id}
+        if ids & protected or target.client_id in own:
+            problems.append(f"{key}: is protected, or is one of the pipeline's identities")
+        # Grants go only to an application the pipeline made and owns, never to one that has
+        # taken over a key's note.
+        if job.owners(target) != (deploy, deploy):
+            problems.append(f"{key}: idac-deploy must be the only owner of both its objects")
     if problems:
         raise PipelineError("refused: " + "; ".join(problems))
+
+
+def refuse_other_targets(job: Job, state: grants.State) -> None:
+    """The approval covers each change and the objects it goes to, as the plan saw them.
+
+    An application this release makes had no objects when the plan ran, so for it the plan
+    recorded none, and refuse_unsafe_grants checks who owns the one found now.
+    """
+    planned = json.loads(job.env.get("CONSENT_TARGETS") or "{}")
+    bound = {key: "" if planned.get(key) == "" else ids for key, ids in state.bound().items()}
+    if grants.digest(state.changes, bound) != job.env["CONSENT_DIGEST"]:
+        raise PipelineError(
+            "the grants, the files, or the objects they go to changed after the plan. "
+            "Run the plan again"
+        )
 
 
 def unconfirmed(job: Job) -> list[dict]:
@@ -364,8 +403,7 @@ def consent(job: Job) -> None:
     refuse_old_plan(job)
     job.refuse_stale(job.evidence)
     state = job.grant_state()
-    if state.digest != job.env["CONSENT_DIGEST"]:
-        raise PipelineError("the grants or the files changed after the plan. Run the plan again")
+    refuse_other_targets(job, state)
     refuse_unsafe_grants(job, state)
     record = f"consents/{job.commit}/{job.run}"
     job.evidence.add(f"{record}/started.json", {"at": job.now.isoformat()})

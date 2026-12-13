@@ -575,13 +575,15 @@ def consent_drill(root, monkeypatch):
 
     monkeypatch.setattr(drills.repository, "load", loaded)
     graph = grants.Graph("g", {}, {})
-    targets = {"service-desk": grants.Target("s2", "c2")}
+    targets = {"service-desk": grants.Target("s2", "c2", "2")}
 
     def state(self):
         found = {key: grants.NOTHING for key in grants.wanted(self.repo)}
         return grants.State(graph, targets, found, grants.plan(grants.wanted(self.repo), found))
 
     monkeypatch.setattr(Job, "grant_state", state)
+    deploy = loaded(root)[0].environments["dev"]["deployObjectId"]
+    monkeypatch.setattr(Job, "owners", lambda self, target: ([deploy], [deploy]))
     monkeypatch.setattr(Job, "token", lambda self, resource: "token")
     monkeypatch.setattr(Job, "evidence", property(lambda self: SimpleNamespace(names=lambda p: [])))
     applied = []

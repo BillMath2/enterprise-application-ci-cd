@@ -110,6 +110,20 @@ class Host:
             return None
         return self.show("containerapp", "show", "--name", self.n.app)
 
+    def logs_off(self) -> bool:
+        if (environment := self.environment()) is None:
+            return False
+        found = (environment.get("properties") or {}).get("appLogsConfiguration") or {}
+        return found.get("destination") in (None, "none")
+
+    def in_environment(self) -> bool:
+        """The app runs in this setup's environment, not in one made by hand or for another."""
+        found, wanted = self.app(), self.environment()
+        if not (found and wanted):
+            return False
+        where = (found.get("properties") or {}).get("managedEnvironmentId") or ""
+        return where.lower() == (wanted.get("id") or "").lower()
+
     def container(self) -> dict:
         found = self.app() or {}
         containers = (found.get("properties") or {}).get("template", {}).get("containers") or [{}]
@@ -130,6 +144,11 @@ def record(root: Path, environment: str, address: str) -> None:
     addresses = {**recorded(root), environment: address}
     text = json.dumps(dict(sorted(addresses.items())), indent=2) + "\n"
     (root / ADDRESSES).write_text(text, encoding="utf-8", newline="\n")
+
+
+def refuse(message: str) -> tuple[str, ...]:
+    """For a step that must not be put right automatically."""
+    raise BootstrapError(message)
 
 
 def sample_steps(host: Host, root: Path, client: str, wanted_image: str) -> list[Step]:
@@ -203,11 +222,19 @@ def sample_steps(host: Host, root: Path, client: str, wanted_image: str) -> list
             lambda: ("identity", "create", "--name", n.identity, "--location", LOCATION, *place),
         ),
         Step(
-            f"Container Apps environment {n.environment}, which keeps no logs",
+            f"Container Apps environment {n.environment}",
             lambda: host.environment() is not None,
             lambda: (
                 *("containerapp", "env", "create", "--name", n.environment),
                 *("--location", LOCATION, "--logs-destination", "none", *place),
+            ),
+        ),
+        Step(
+            "the environment keeps no logs",
+            host.logs_off,
+            lambda: (
+                *("containerapp", "env", "update", "--name", n.environment),
+                *("--logs-destination", "none", *place),
             ),
         ),
         Step(
@@ -220,6 +247,14 @@ def sample_steps(host: Host, root: Path, client: str, wanted_image: str) -> list
                 *("--min-replicas", "0", "--max-replicas", "1"),
                 *("--cpu", str(CPU), "--memory", MEMORY, "--env-vars"),
                 *(f"{k}={v}" for k, v in settings().items()),
+            ),
+        ),
+        Step(
+            f"it runs in {n.environment}",
+            host.in_environment,
+            lambda: refuse(
+                f"the container app {n.app} runs in another environment. Delete it, and run "
+                "this step again"
             ),
         ),
         Step(

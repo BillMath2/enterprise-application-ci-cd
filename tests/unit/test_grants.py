@@ -1,5 +1,6 @@
 """The grants a release plans, makes, and reads back, against an imitation of Microsoft Graph."""
 
+import http.client
 import json
 import urllib.parse
 
@@ -93,7 +94,7 @@ def test_what_the_files_ask_for_is_planned_as_new_grants(monkeypatch, repo):
         grants.change("service-desk", "grant", "application", "User.Read.All"),
         grants.change("service-desk", "grant", "delegated", "User.Read"),
     ]
-    assert state.targets["service-desk"] == grants.Target("s2", "c2")
+    assert state.targets["service-desk"] == grants.Target("s2", "c2", "2")
     assert state.targets["service-desk-scim"] is None
 
 
@@ -194,7 +195,7 @@ def test_two_applications_with_one_key_stop_the_plan(monkeypatch, repo):
 
 def state_with(found, changes):
     graph = grants.Graph(GRAPH_ID, {"User.Read.All": "r-users", "Group.Read.All": "r-groups"}, {})
-    targets = {"service-desk": grants.Target("s2", "c2")}
+    targets = {"service-desk": grants.Target("s2", "c2", "2")}
     return grants.State(graph, targets, {"service-desk": found}, changes)
 
 
@@ -285,3 +286,42 @@ def test_nothing_is_granted_to_an_application_without_an_enterprise_application(
     with pytest.raises(GrantError, match="has no enterprise application"):
         grants.apply("token", state, [].append)
     assert tenant.writes == []
+
+
+def test_an_approval_covers_the_objects_as_well_as_the_changes():
+    plan = [change("grant", "application", "User.Read.All")]
+    assert grants.digest(plan, {"service-desk": "2/s2"}) != grants.digest(
+        plan, {"service-desk": "9/s9"}
+    )
+    assert state_with(grants.NOTHING, plan).bound() == {"service-desk": "2/s2"}
+
+
+@pytest.mark.parametrize(
+    "plan",
+    [
+        [
+            change("grant", "application", "User.Read.All"),
+            change("grant", "application", "Group.Read.All"),
+        ],
+        [change("grant", "delegated", "User.Read")],
+    ],
+)
+@pytest.mark.parametrize(
+    "failure",
+    [TimeoutError("timed out"), http.client.IncompleteRead(b"{")],
+    ids=["no answer", "an answer cut off"],
+)
+def test_a_request_without_a_whole_answer_is_recorded_as_unknown(monkeypatch, repo, plan, failure):
+    sent = []
+
+    def broken(*args, **kwargs):
+        sent.append(args[:2])
+        raise failure
+
+    monkeypatch.setattr(grants.signin, "call", broken)
+    record = []
+    with pytest.raises(GrantError, match="may or may not have happened"):
+        grants.apply("token", state_with(grants.NOTHING, plan), record.append)
+    assert [(r["permission"], r["status"]) for r in record] == [(plan[0]["permission"], "unknown")]
+    # Nothing more is sent after a request whose outcome is not known.
+    assert len(sent) == 1

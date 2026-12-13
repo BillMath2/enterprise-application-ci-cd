@@ -5,6 +5,10 @@ exiting with 0 within LIMIT seconds. It is given the tenant and the application'
 runs with Python's standard library only, so it reaches the application from outside, as a
 browser would. Logs are public, so only its result and one short line of what it printed are
 shown.
+
+Checks are trusted repository scripts, not sandboxed programs: they can read the runner's files
+and use the network. What keeps them from a tenant is that this job has no credentials and
+cannot ask GitHub for a token.
 """
 
 from __future__ import annotations

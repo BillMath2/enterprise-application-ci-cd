@@ -14,6 +14,7 @@ Logs are public, so every message here names keys and permissions, never people.
 
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.parse
 from collections.abc import Callable
@@ -86,6 +87,11 @@ class Target:
 
     enterprise_id: str
     client_id: str
+    application_id: str
+
+    @property
+    def ids(self) -> str:
+        return f"{self.application_id}/{self.enterprise_id}"
 
 
 @dataclass(frozen=True)
@@ -152,7 +158,7 @@ def find_targets(token: str, applications: list[dict], keys: set[str]) -> dict[s
         found = read_all(
             token, f"servicePrincipals?$filter={where}&$select=id", f"the enterprise app of {key}"
         )
-        targets[key] = Target(found[0]["id"], client) if found else None
+        targets[key] = Target(found[0]["id"], client, matches[0]["id"]) if found else None
     return targets
 
 
@@ -174,6 +180,10 @@ def summary(item: dict) -> str:
     return f"{item['action']} {item['key']}: {item['permission']} ({item['type']})"
 
 
+def digest(changes: list[dict], bound: dict[str, str]) -> str:
+    return plan_rules.digest({"changes": changes, "targets": bound})
+
+
 @dataclass(frozen=True)
 class State:
     """Everything a plan, the consent job, and verify need to know about grants."""
@@ -183,9 +193,16 @@ class State:
     found: dict[str, Found]
     changes: list[dict]
 
+    def bound(self) -> dict[str, str]:
+        """The application and enterprise application each changed key's grants go to. An
+        application this release makes has none yet, which is written as ""."""
+        keys = sorted({c["key"] for c in self.changes})
+        return {key: t.ids if (t := self.targets.get(key)) else "" for key in keys}
+
     @property
     def digest(self) -> str:
-        return plan_rules.digest(self.changes)
+        """What an approval covers: each change, and the objects it goes to."""
+        return digest(self.changes, self.bound())
 
 
 def read_state(token: str, repo: Repository, applications: list[dict]) -> State:
@@ -204,10 +221,19 @@ def read_state(token: str, repo: Repository, applications: list[dict]) -> State:
     return State(graph, targets, found, plan(wanted_now, found))
 
 
+# A write that got no answer, because the connection failed or timed out. It may have happened.
+UNKNOWN = 0
+
+
 def write(token: str, method: str, path: str, body: dict | None, wanted_status: int) -> int:
+    """Entra's answer: the wanted status, its negative for anything else, or UNKNOWN."""
     data = json.dumps(body).encode() if body is not None else None
     headers = {"Content_Type": "application/json"} if body is not None else {}
-    status, _ = signin.call(method, f"{GRAPH}/{path}", token, data, **headers)
+    try:
+        status, _ = signin.call(method, f"{GRAPH}/{path}", token, data, **headers)
+    except (OSError, http.client.HTTPException):
+        # A timeout, a dropped connection, or an answer cut off part way, as IncompleteRead is.
+        return UNKNOWN
     return status if status == wanted_status else -status
 
 
@@ -224,7 +250,12 @@ def apply(token: str, state: State, record: Callable[[dict], None]) -> None:
     def done(items: list[dict], status: int) -> None:
         at = datetime.now(UTC).isoformat()
         for item in items:
-            record({**item, "status": abs(status), "at": at})
+            record({**item, "status": "unknown" if status == UNKNOWN else abs(status), "at": at})
+        if status == UNKNOWN:
+            raise GrantError(
+                f"no answer came to {summary(items[0])}, so it may or may not have happened. "
+                "The next plan shows what remains"
+            )
         if status < 0:
             raise GrantError(f"Entra refused to {summary(items[0])} (HTTP {-status})")
 

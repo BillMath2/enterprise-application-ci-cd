@@ -420,7 +420,7 @@ For template applications, use `azuread_application` with `template_id`, plus `a
 
 ### Phase 3 — Microsoft Graph permission configuration
 
-**Build:** `idac-consent`, a permission allowlist, and a Python adapter for grants. Every request records the API, permission, type, justification, and review date. Start the sample web app here as a small service that calls Graph as `service-desk` and reports whether it was allowed. From this phase `idac-read` also needs `Directory.Read.All`, the least privilege that can list delegated grants. [List delegated grants](https://learn.microsoft.com/en-us/graph/api/oauth2permissiongrant-list?view=graph-rest-1.0)
+**Build:** `idac-consent`, a permission allowlist, and a Python adapter for grants. Every request records the API, permission, type, justification, and review date. Start the sample web app here as a small service that calls Graph as `service-desk` and reports whether it was allowed. From this phase `idac-read` also needs `Directory.Read.All`, the least privilege that can list delegated grants. [List delegated grants](https://learn.microsoft.com/en-us/graph/api/oauth2permissiongrant-list?view=graph-rest-1.0) **Done December 13, 2026,** in all three tenants. `service-desk` asks for and is granted `User.Read.All` (application) and `User.Read` (delegated). The sample app runs on Azure Container Apps, because each subscription allows no free App Service plan.
 
 Treat these as three separate things: permissions an application asks for (`requiredResourceAccess`), application permissions it has been granted (app role assignments), and delegated permissions it has been granted (`oauth2PermissionGrants`). Removing a permission from a manifest proposes a revocation; only reading the grant back proves it. [Application grants](https://learn.microsoft.com/en-us/graph/api/serviceprincipal-post-approleassignedto?view=graph-rest-1.0), [Delegated grants](https://learn.microsoft.com/en-us/graph/api/oauth2permissiongrant-post?view=graph-rest-1.0)
 
@@ -447,13 +447,14 @@ The sample web app's checks are the first: it must be allowed what it was grante
 
 **Done when**
 
-- An application is refused a protected operation before consent, succeeds after approved consent, and is still refused anything it was not granted.
-- A request for a blocked or unlisted permission fails in CI, and the consent job also refuses it if CI is bypassed.
-- A revoked grant is gone when read back, and a call made with a new token is refused. Judge this by the call, not by decoding the token. Tokens already issued can keep working until they expire.
-- A failed read of any grant makes the plan incomplete and stops the release.
-- An application's failing check stops the release before the next tenant, and the job that runs the checks cannot sign in to any tenant.
+- An application is refused a protected operation before consent, succeeds after approved consent, and is still refused anything it was not granted. (Passed December 13, 2026, in run 49129727301: refused in Test and Prod before their grants, then allowed to read users and still refused groups in all three tenants.)
+- A request for a blocked or unlisted permission fails in CI, and the consent job also refuses it if CI is bypassed. (Passed: CI's tests, and the consent drill in run 49130920490.)
+- A revoked grant is gone when read back, and a call made with a new token is refused. Judge this by the call, not by decoding the token. Tokens already issued can keep working until they expire. (Passed December 13, 2026, in run 49132834376: a grant made by hand was revoked in all three tenants, read back as gone, and the sample app's next call was refused.)
+- A failed read of any grant makes the plan incomplete and stops the release. (Passed: unit tests, and the deploy drill in run 49130920490.)
+- An application's failing check stops the release before the next tenant, and the job that runs the checks cannot sign in to any tenant. (Passed December 13, 2026, in run 49132604942: Dev's check failed on purpose, and Test and Prod were skipped. The job held only read access to the repository.)
+- The [Phase 3 guide](docs/phases/phase-3-guide.md) is complete, and Codex has reviewed everything built in this phase and signed off. (Signed off December 13, 2026, after three rounds. Its eight findings were fixed; none was a blocker. The largest: an approval named each grant's key but not the objects it went to, so it now covers both, and grants go only to objects `idac-deploy` alone owns.)
 
-**Evidence:** a permission request, the approval, the resulting grants, allowed and refused API calls, a release stopped by a failing check, and a revocation runbook.
+**Evidence:** a permission request, the approval, the resulting grants, allowed and refused API calls, a release stopped by a failing check, and a revocation runbook. All are in the [Phase 3 guide](docs/phases/phase-3-guide.md) and the [revocation runbook](docs/runbooks/revoke-a-permission.md).
 
 ### Phase 4 — SAML and OIDC configuration
 

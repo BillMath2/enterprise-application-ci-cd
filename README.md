@@ -10,14 +10,14 @@ The diagram shows the finished design. The status below shows what exists today.
 
 ## Status
 
-**Phases 0, 1 and 2 are complete, and were signed off on December 11 and 12, 2026.** See the [Phase 0](docs/phases/phase-0-guide.md), [Phase 1](docs/phases/phase-1-guide.md), and [Phase 2](docs/phases/phase-2-guide.md) guides.
+**Phases 0 to 3 are complete, and were signed off on December 11, 12 and 13, 2026.** See the [Phase 0](docs/phases/phase-0-guide.md), [Phase 1](docs/phases/phase-1-guide.md), [Phase 2](docs/phases/phase-2-guide.md), and [Phase 3](docs/phases/phase-3-guide.md) guides.
 
 | Built | Planned |
 | --- | --- |
-| Manifests for the three tenants and three applications | Everything in phases 3 to 10 |
+| Manifests for the three tenants and three applications | Everything in phases 4 to 10 |
 | Schemas and safety checks, with tests | |
 | Pull request checks that never sign in to a tenant | |
-| Private storage and two identities with no passwords, in each tenant | |
+| Private storage and three identities with no passwords, in each tenant | |
 | A release pipeline: plan, deploy, verify, through Dev, Test and Prod | |
 | Drills that try to break each control | |
 | Applications updated from reviewed files, with each tenant's own redirect addresses | |
@@ -25,25 +25,32 @@ The diagram shows the finished design. The status below shows what exists today.
 | Taking over an existing application, once an administrator has prepared it | |
 | An enterprise application for each application in each tenant, closed until someone is given access | |
 | Applications made from Microsoft's gallery and non-gallery templates, keeping what the template sets | |
+| Microsoft Graph permissions asked for in files, and granted and revoked by an identity of their own, with your approval in Test and Prod | |
+| Each application's own checks, which must pass before a release moves to the next tenant | |
+| A sample app in each tenant that signs in with no secret and shows what its grants allow | |
 
-Every merge to `main` starts promotion through Dev, Test and Prod. Each tenant must verify before the next starts. A Prod deployment that changes resources requires the owner's approval; a no-change release skips deployment.
+Every merge to `main` starts promotion through Dev, Test and Prod. Each tenant must verify, and pass each application's own checks, before the next starts. A Prod deployment that changes resources requires the owner's approval, and so does a change to permissions in Test or Prod; a release with nothing to change skips both.
 
 ## What the checks refuse
 
 - A domain that does not belong to the tenant ID recorded for it
 - Two environments that share a tenant
-- A permission that is blocked, or that nobody has classified
+- A permission that is blocked, or that nobody has classified, or whose Microsoft Graph ID is not recorded
 - A redirect address without HTTPS, with a wildcard, in another tenant's domain, or used twice
 - Two environments that share an identity, and keys reserved for the pipeline and the drills
 - A password or client secret, because no manifest has a field for one
 - Removing an application directly, or touching a protected object
 - An application made from a template whose settings are not recorded
+- Two applications that trust the same managed identity
+- A check script that is missing, or not in its application's own folder
 
 ## How a release works
 
 1. **Plan** signs in as `idac-read`, which cannot change anything. It works out the changes and checks them against the rules.
 2. **Deploy** signs in as `idac-deploy`. It plans again and continues only if nothing has changed since step 1.
-3. **Verify** signs in as `idac-read` again. Nothing may be left to change, and the real application must have no secrets and no unexpected owner.
+3. **Grant** signs in as `idac-consent`, only when permissions change. It checks the allowed permissions again, grants and revokes, and reads the grants back.
+4. **Verify** signs in as `idac-read` again. Nothing may be left to change, and the real application must have no secrets, no unexpected owner, and exactly the grants its file asks for.
+5. **Check** runs each application's own checks, in a job that cannot sign in to any tenant.
 
 GitHub proves who it is each time, so there is no stored password. Logs are public and show field names but never values. Full plans go to private, write-once storage.
 

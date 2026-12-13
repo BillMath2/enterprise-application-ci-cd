@@ -178,7 +178,12 @@ def bypassed(root: Path, env: Mapping[str, str], value: str) -> Job:
         }
     )
     probe = Job(root, repo, "dev", "consent", env)
-    planned = {"CONSENT_DIGEST": probe.grant_state().digest, "PLANNED_AT": probe.now.isoformat()}
+    state = probe.grant_state()
+    planned = {
+        "CONSENT_DIGEST": state.digest,
+        "CONSENT_TARGETS": json.dumps(state.bound()),
+        "PLANNED_AT": probe.now.isoformat(),
+    }
     return Job(root, repo, "dev", "consent", {**env, **planned})
 
 
