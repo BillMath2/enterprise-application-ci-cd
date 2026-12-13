@@ -134,7 +134,10 @@ jobs:
   # nothing here can sign in to any tenant: a check reaches its application from outside.
   app-checks:
     needs: verify
-    if: needs.verify.outputs.verified == 'true'
+    # The status check matters: without one, GitHub skips this job whenever deploy or consent was
+    # skipped, as they are when there is nothing to change, and the release stops here unseen.
+    if: >-
+      !cancelled() && needs.verify.outputs.verified == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
