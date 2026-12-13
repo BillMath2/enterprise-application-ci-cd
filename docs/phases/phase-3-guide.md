@@ -52,7 +52,7 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`.
 **By hand,** as the tenant's administrator:
 
 1. In the admin center, go to **App registrations** > **New registration**. Name it `idac-consent`, for this organizational directory only, with no redirect address. In **Branding & properties**, set its notes to `Created by bootstrap/terraform. Do not edit by hand.` Add no owners: an owner could add a credential and act as it.
-2. Under **API permissions**, add three **application** permissions for Microsoft Graph: `AppRoleAssignment.ReadWrite.All`, `DelegatedPermissionGrant.ReadWrite.All`, and `Application.Read.All`. Then select **Grant admin consent**.
+2. Under **API permissions**, remove the delegated `User.Read` permission that the admin center adds to every new registration. Then add three **application** permissions for Microsoft Graph: `AppRoleAssignment.ReadWrite.All`, `DelegatedPermissionGrant.ReadWrite.All`, and `Application.Read.All`, and select **Grant admin consent**. Granting consent with `User.Read` still listed would grant that too.
 3. Under **Certificates & secrets** > **Federated credentials**, add one credential. Choose **GitHub Actions deploying Azure resources**, with organization `BillMath2`, repository `enterprise-application-ci-cd`, entity type **Environment**, and environment `<dev, test or prod>-consent`. Then change the subject to the permanent form, as for the other identities in Phase 0:
 
    ```text
@@ -72,10 +72,11 @@ foreach ($name in "idac-consent", "idac-read") {
   $sp = az ad sp list --display-name $name --query "[0].id" -o tsv
   Write-Output $name
   az rest --method GET --url "https://graph.microsoft.com/v1.0/servicePrincipals/$sp/appRoleAssignments" --query "value[?resourceId=='$graph'].appRoleId" -o tsv
+  az rest --method GET --url "https://graph.microsoft.com/v1.0/oauth2PermissionGrants?`$filter=clientId eq '$sp'" --query "length(value)"
 }
 ```
 
-`idac-consent` must show `06b708a9-e830-4db3-a914-8e69da51d44f`, `8e8e4742-1d95-4f68-9d56-6ee75648c72a`, and `9a5d68dd-52b0-4cc2-bd40-abcf44ac3a30`. `idac-read` must show `9a5d68dd-52b0-4cc2-bd40-abcf44ac3a30` and `7ab1d382-f21e-4acd-a863-ba3e13f7da61`, and nothing else.
+`idac-consent` must show `06b708a9-e830-4db3-a914-8e69da51d44f`, `8e8e4742-1d95-4f68-9d56-6ee75648c72a`, and `9a5d68dd-52b0-4cc2-bd40-abcf44ac3a30`. `idac-read` must show `9a5d68dd-52b0-4cc2-bd40-abcf44ac3a30` and `7ab1d382-f21e-4acd-a863-ba3e13f7da61`, and nothing else. Both must show `0` delegated grants.
 
 ## 2. Asking for Graph permissions
 
@@ -97,7 +98,7 @@ Terraform needs Microsoft Graph's own ID for each permission. They are the same 
 **Check:**
 
 ```powershell
-az ad app show --id <client ID> --query "requiredResourceAccess[].resourceAccess[].{id:id, type:type}" -o table
+az ad app show --id <client ID> --query "requiredResourceAccess[].resourceAccess[].{permission:id, kind:type}" -o table
 ```
 
 `service-desk` must show `df021288-bdef-4463-88db-98f22de89214` as a `Role` and `e1fe6dd8-ba31-4d61-89e7-88639da4683d` as a `Scope`.
@@ -216,7 +217,9 @@ Invoke-RestMethod "<address>/graph-access"
 
 In every release since, `service-desk`'s check has passed in each tenant, after verify. In run 49132604942, started by hand with **fail_dev_checks** ticked, Dev's checks job ran `service-desk`'s check, which passed, and the check that fails on purpose. The job failed, so Dev was not verified: Test and Prod were skipped, and the run shows as failed. The job's own log lists what its token could do: read the repository's contents and metadata, and nothing else, so it could not ask GitHub for a token to sign in with.
 
-**What exists:** an application's file can list check scripts, kept in `checks/<key>/`. In each tenant they run after verify, in a job that has no permission to sign in to any tenant, so a script reaches its application only from outside. A script passes by exiting with 0 within five minutes. It is told the tenant and the application's IDs, runs with Python's standard library only, and gets nothing else from the job. Only its result and one short line of what it printed reach the public log.
+**What exists:** an application's file can list check scripts, kept in `checks/<key>/`. In each tenant they run after verify, in a job that has no permission to sign in to any tenant, so a script reaches its application only from outside. A script passes by exiting with 0 within five minutes. It is told the tenant and the application's IDs, and its environment holds nothing else from the job.
+
+Checks are trusted repository scripts, not sandboxed programs. The job supplies no tenant credentials and cannot obtain an OIDC token. Python starts without site packages; scripts can still access runner files and the network. Output is shortened to one line and stripped of control characters, not redacted, so checks must print only safe status messages.
 
 The tenant counts as verified only when every check passes, so a failing check stops the release before the next tenant. A release moves every application together, so one failing check holds up every other change until the application or its check is fixed.
 
@@ -260,12 +263,25 @@ python -I -S checks/service-desk/graph-access.py
 | The setup step stopped at its first look for the Container Apps environment | Container Apps reports a missing resource with a general error that names it, not with the CLI's usual exit code | The setup step treats that error as "missing", and any other as a reason to stop. A test covers both |
 | A trust could not be removed through the pipeline, even with an approval | An approval names the object's ID, which the plan read from a field a trust does not have | The plan reads a trust's credential ID instead. A test covers it |
 | The first release started to make Dev's checks fail never ran the checks, and stopped after Dev while reporting success (run 49131572070) | GitHub skips a job when any job before it was skipped, unless its condition checks the run's status. Deploy and consent had nothing to do, so they were skipped, and so was the checks job. The first release had not shown it, because every tenant had something to deploy and grant | The checks job runs unless the release was cancelled, when verify says the tenant was verified. A test requires every job after one that can be skipped to say what it waits for. Released in run 49132109871: nothing changed, and the checks ran and passed in all three tenants |
+| Codex: an approval named each grant's key, not the objects it goes to. If a key's note moved to another application while an approval waited, the same approval could grant to it | Grants were found again by the key's note when they were made | The approval now covers each grant and the application and enterprise application it goes to. An application this release makes had none at the plan, so the consent job requires `idac-deploy` to be the only owner of both before granting to anything, and checks both IDs against the protected list |
+| Codex: a grant request that timed out was left out of the record | The record was written only once Entra answered | A request with no answer is recorded with an unknown outcome, and the consent job stops without trying it again. The next plan shows whether it happened |
+| Codex: the setup step said its environment keeps no logs without checking | It checked only that the environment existed | It reads where logs go and turns them off if they are on. It also stops if the app runs in another environment |
 | The sample app's image had to exist before the app could be set up, but GitHub runs a new workflow only once it is on `main` | The image workflow was new | It was merged on its own first, in pull request #31. GitHub made the image public at once, because it is linked to this public repository |
 
 ## 9. How to undo it
 
 1. **Stop using it.** In a pull request, remove `graphPermissions`, `checks`, and each `managedIdentity` from `applications/service-desk.json`. List each tenant's trust in `policies/approved-removals.json`, with the address `module.application["service-desk"].azuread_application_federated_identity_credential.managed_identity[0]` and the trust's credential ID. Its release removes the trusts and what `service-desk` asks for, and revokes its grants, with an approval in Test and Prod.
 2. **Remove the sample app** in each tenant: `az group delete --name rg-idac-<env>-sample --subscription <subscription ID>`. On GitHub, delete the `service-desk-sample` package.
-3. **Remove the consent identity** in each tenant. Delete `idac-consent` under **App registrations**, and remove its storage role. Remove `Directory.Read.All` from `idac-read`. Delete the `<env>-consent` environments on GitHub.
-4. **Remove the code** in a pull request, including `idac-consent` from `bootstrap/terraform/main.tf`. Then, in each tenant, remove what Terraform recorded for it from the bootstrap state, with `terraform state rm`, and run the identities step, which must show no changes.
+3. **Remove the consent identity** in each tenant. Delete `idac-consent` under **App registrations**, and remove its storage role. Revoke the `Directory.Read.All` app role assignment from `idac-read`, then remove it from the application's requested permissions. Read its app role assignments back, with the check in section 1, and confirm that only `Application.Read.All` remains. Delete the `<env>-consent` environments on GitHub.
+4. **Remove the code** in a pull request: `idac-consent` and `Directory.Read.All` in `bootstrap/terraform/main.tf`. The identities step refuses a plan that deletes anything, so first, in each tenant, remove what Terraform recorded for both from the bootstrap state. In a copy of `bootstrap/terraform`, initialised against that tenant's `state-bootstrap` container as the identities step does:
+
+   ```powershell
+   terraform state rm 'azuread_application.pipeline["consent"]' 'azuread_service_principal.pipeline["consent"]' `
+     'azuread_application_federated_identity_credential.github["consent"]' 'azurerm_role_assignment.storage["consent/evidence"]' `
+     'azuread_app_role_assignment.graph["consent/AppRoleAssignment.ReadWrite.All"]' `
+     'azuread_app_role_assignment.graph["consent/DelegatedPermissionGrant.ReadWrite.All"]' `
+     'azuread_app_role_assignment.graph["consent/Application.Read.All"]' 'azuread_app_role_assignment.graph["read/Directory.Read.All"]'
+   ```
+
+   The backslashes are for Windows PowerShell 5.1, which otherwise drops the inner quotes; in PowerShell 7, leave them out. Then run the identities step, which must show no changes.
 5. Run a release. It must find nothing to change.

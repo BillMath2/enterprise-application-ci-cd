@@ -14,6 +14,8 @@ MANIFEST = {"tenantId": TENANT, "customDomain": "dev.barndogcorp.com"}
 IDENTITY = f"/subscriptions/{SUB}/resourceGroups/rg-idac-dev-sample/providers/x/id-service-desk"
 COMMIT = "c" * 40
 FQDN = "service-desk.calm-sky-1234.eastus.azurecontainerapps.io"
+GROUP_ID = f"/subscriptions/{SUB}/resourceGroups/rg-idac-dev-sample"
+ENV_ID = f"{GROUP_ID}/providers/Microsoft.App/managedEnvironments/cae-idac-dev-sample"
 
 
 class Azure(Shell):
@@ -24,6 +26,7 @@ class Azure(Shell):
         self.apps = apps if apps is not None else [{"c": "client", "n": "idac:service-desk"}]
         self.commit = commit
         self.providers, self.group, self.environment = set(), False, False
+        self.logs = None  # Where the environment sends logs; None for nowhere
         self.identity, self.app = None, None
         self.changes = []
 
@@ -71,7 +74,12 @@ class Azure(Shell):
         if args[:2] == ["identity", "show"]:
             return self.identity or NOT_FOUND
         if args[:3] == ["containerapp", "env", "show"]:
-            return {"name": "cae"} if self.environment else NOT_FOUND
+            if not self.environment:
+                return NOT_FOUND
+            return {
+                "id": ENV_ID,
+                "properties": {"appLogsConfiguration": {"destination": self.logs}},
+            }
         if args[:2] == ["containerapp", "show"]:
             return self.app or NOT_FOUND
         return self.change(args)
@@ -88,12 +96,16 @@ class Azure(Shell):
         elif args[:3] == ["containerapp", "env", "create"]:
             assert self.value(args, "--logs-destination") == "none"
             self.environment = True
+        elif args[:3] == ["containerapp", "env", "update"]:
+            assert self.value(args, "--logs-destination") == "none"
+            self.logs = None
         elif args[:2] == ["containerapp", "create"]:
             # Only an identity that exists can be given to the app.
             assert self.value(args, "--user-assigned") == IDENTITY
             self.app = {
                 "identity": {"userAssignedIdentities": {IDENTITY: {}}},
                 "properties": {
+                    "managedEnvironmentId": ENV_ID,
                     "configuration": {
                         "ingress": {
                             "external": self.value(args, "--ingress") == "external",
@@ -164,7 +176,7 @@ def test_a_preview_changes_nothing(folder, azure, capsys):
     assert sample_app.run(folder, MANIFEST, "dev", apply=False) == 0
     assert azure.changes == []
     out = capsys.readouterr().out
-    assert out.count("  missing ") == 11
+    assert out.count("  missing ") == 13
     assert "This was a preview" in out
     assert not (folder / sample_app.ADDRESSES).exists()
 
@@ -257,3 +269,22 @@ def test_any_other_container_apps_error_stops_the_run(folder, azure, monkeypatch
     assert (
         "az containerapp env show failed: ERROR: (AuthorizationFailed)" in capsys.readouterr().out
     )
+
+
+def test_an_environment_that_keeps_logs_is_put_right(folder, azure):
+    sample_app.run(folder, MANIFEST, "dev", apply=True)
+    azure.logs = "log-analytics"  # Turned on by hand, after the setup.
+    azure.changes.clear()
+    assert sample_app.run(folder, MANIFEST, "dev", apply=True) == 0
+    assert [c[:3] for c in azure.changes] == [("containerapp", "env", "update")]
+    azure.changes.clear()
+    assert sample_app.run(folder, MANIFEST, "dev", apply=True) == 0
+    assert azure.changes == []
+
+
+def test_an_app_in_another_environment_stops_the_run(folder, azure, capsys):
+    sample_app.run(folder, MANIFEST, "dev", apply=True)
+    azure.app["properties"]["managedEnvironmentId"] = ENV_ID.replace("cae-idac", "elsewhere")
+    capsys.readouterr()
+    assert sample_app.run(folder, MANIFEST, "dev", apply=True) == 1
+    assert "runs in another environment" in capsys.readouterr().out

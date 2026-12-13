@@ -95,6 +95,8 @@ def make(root, tmp_path, monkeypatch):
         monkeypatch.setattr(
             Job, "grant_state", lambda self: states.pop(0) if len(states) > 1 else states[0]
         )
+        # Unless a test says otherwise, idac-deploy alone owns what grants go to.
+        monkeypatch.setattr(Job, "owners", lambda self, target: ([DEPLOY], [DEPLOY]))
         found = plan_rules.changes({"resource_changes": [CREATE]})
         values = {
             "AZURE_TENANT_ID": dev["tenantId"],
@@ -106,6 +108,7 @@ def make(root, tmp_path, monkeypatch):
             "GITHUB_OUTPUT": str(tmp_path / "output"),
             "DEPLOY_DIGEST": plan_rules.digest(found),
             "CONSENT_DIGEST": states[0].digest,
+            "CONSENT_TARGETS": json.dumps(states[0].bound()),
             "PLANNED_AT": NOW.isoformat(),
             "PLAN_RESULT": "success",
             "DEPLOY_RESULT": "success",
@@ -336,7 +339,7 @@ def test_an_application_whose_file_names_no_identity_trusts_none(make, monkeypat
 
 GRANT = grants.change("service-desk", "grant", "application", "User.Read.All")
 GRAPH_SP = grants.Graph("g", {"User.Read.All": "r1"}, {"User.Read": "u1"})
-TARGET = grants.Target("s2", "c2")
+TARGET = grants.Target("s2", "c2", "2")
 PLANNED = grants.State(
     GRAPH_SP,
     {"service-desk": TARGET},
@@ -441,6 +444,16 @@ def test_consent_grants_what_was_planned_and_reads_it_back(make, monkeypatch, ca
     ("options", "reason"),
     [
         ({"env": {"CONSENT_DIGEST": "other"}}, "changed after the plan"),
+        # The plan saw service-desk's grants going to other objects than the ones found now.
+        (
+            {
+                "env": {
+                    "CONSENT_DIGEST": grants.digest(PLANNED.changes, {"service-desk": "9/s9"}),
+                    "CONSENT_TARGETS": '{"service-desk": "9/s9"}',
+                }
+            },
+            "the objects they go to changed after the plan",
+        ),
         ({"env": {"PLANNED_AT": (NOW - timedelta(hours=25)).isoformat()}}, "24 hours"),
         ({"ancestor": False, "evidence": ("consents", OLD)}, "newer or unrelated"),
         ({"ancestor": False, "evidence": ("deployments", OLD)}, "newer or unrelated"),
@@ -480,7 +493,7 @@ def test_a_revocation_is_never_refused_by_the_allowlist(make, monkeypatch):
 
 def test_consent_never_grants_to_the_pipelines_own_identities(make, monkeypatch, root):
     deploy_client = repository.load(root)[0].environments["dev"]["clientIds"]["deploy"]
-    own = {"service-desk": grants.Target("s2", deploy_client)}
+    own = {"service-desk": grants.Target("s2", deploy_client, "2")}
     state = grants.State(GRAPH_SP, own, PLANNED.found, [GRANT])
     job, _, applied = consent_job(make, monkeypatch, [state])
     with pytest.raises(PipelineError, match="one of the pipeline's identities"):
@@ -699,3 +712,54 @@ def test_only_the_plan_job_reads_objects_the_pipeline_does_not_own(make, monkeyp
     job, _ = make("deploy", changes=[ADOPT])
     job.refuse_unsafe(plan_rules.changes({"resource_changes": [ADOPT]}))
     assert seen == []
+
+
+# What an approval covers: each grant, and the objects it goes to
+
+NEW_APP = grants.State(GRAPH_SP, {"service-desk": None}, {}, [GRANT])
+
+
+def test_an_application_this_release_made_is_granted_to_once_it_exists(make, monkeypatch):
+    # The plan saw no objects for it, so it recorded none.
+    env = {"CONSENT_DIGEST": NEW_APP.digest, "CONSENT_TARGETS": json.dumps(NEW_APP.bound())}
+    job, _, applied = consent_job(make, monkeypatch, [PLANNED, GRANTED], env=env)
+    pipeline.consent(job)
+    assert applied == [GRANT]
+
+
+@pytest.mark.parametrize(
+    ("owners", "reason"),
+    [
+        (([DEPLOY], [DEPLOY, "someone"]), "must be the only owner of both"),
+        ((["someone"], [DEPLOY]), "must be the only owner of both"),
+        (([], [DEPLOY]), "must be the only owner of both"),
+    ],
+)
+def test_grants_go_only_to_objects_idac_deploy_alone_owns(make, monkeypatch, owners, reason):
+    job, _, applied = consent_job(make, monkeypatch, [PLANNED])
+    monkeypatch.setattr(Job, "owners", lambda self, target: owners)
+    with pytest.raises(PipelineError, match=reason):
+        pipeline.consent(job)
+    assert applied == []
+
+
+def test_an_application_protected_by_its_object_id_is_never_granted_to(make, monkeypatch):
+    job, _, applied = consent_job(make, monkeypatch, [PLANNED])
+    job.repo.policies["protected-objects"]["environments"]["dev"].append({"id": "2"})
+    with pytest.raises(PipelineError, match="is protected"):
+        pipeline.consent(job)
+    assert applied == []
+
+
+def test_a_grant_with_nothing_to_go_to_is_refused(make, monkeypatch):
+    job, _, applied = consent_job(make, monkeypatch, [NEW_APP])
+    with pytest.raises(PipelineError, match="has no enterprise application"):
+        pipeline.consent(job)
+    assert applied == []
+
+
+def test_the_plan_passes_on_the_objects_each_grant_goes_to(make, tmp_path):
+    job, saved = make("read", state=PLANNED)
+    pipeline.plan(job)
+    assert json.loads(output(tmp_path)["consent_targets"]) == {"service-desk": "2/s2"}
+    assert saved.saved["plans/1-1/consent.json"]["targets"] == {"service-desk": "2/s2"}
