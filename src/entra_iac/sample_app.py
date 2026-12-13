@@ -17,7 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from entra_iac.bootstrap import LOCATION, BootstrapError, Shell, Target, find_target
+from entra_iac.bootstrap import LOCATION, NOT_FOUND, BootstrapError, Shell, Target, find_target
 
 KEY = "service-desk"
 SOURCE = Path("samples") / KEY
@@ -90,17 +90,25 @@ class Host:
             return None
         return self.shell.az_or_none("identity", "show", "--name", self.n.identity, *self.place)
 
+    def show(self, *args: str) -> dict | None:
+        """Like az_or_none, but the Container Apps commands report a missing resource with a
+        general error that names it, not with the CLI's usual exit code."""
+        result = self.shell.run("az", *args, *self.place, "--only-show-errors", "-o", "json")
+        if result.code == NOT_FOUND or "(ResourceNotFound)" in result.err:
+            return None
+        if result.code != 0:
+            raise BootstrapError(f"az {' '.join(args[:3])} failed: {result.err}")
+        return json.loads(result.out or "null")
+
     def environment(self) -> dict | None:
         if not self.group():
             return None
-        return self.shell.az_or_none(
-            "containerapp", "env", "show", "--name", self.n.environment, *self.place
-        )
+        return self.show("containerapp", "env", "show", "--name", self.n.environment)
 
     def app(self) -> dict | None:
         if not self.group():
             return None
-        return self.shell.az_or_none("containerapp", "show", "--name", self.n.app, *self.place)
+        return self.show("containerapp", "show", "--name", self.n.app)
 
     def container(self) -> dict:
         found = self.app() or {}

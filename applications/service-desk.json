@@ -22,13 +22,16 @@
   "checks": ["checks/service-desk/graph-access.py"],
   "environments": {
     "dev": {
-      "redirectUris": ["https://service-desk.dev.barndogcorp.com/signin-oidc"]
+      "redirectUris": ["https://service-desk.dev.barndogcorp.com/signin-oidc"],
+      "managedIdentity": "b905625c-9c46-4fa3-bf76-737d8f695c3c"
     },
     "test": {
-      "redirectUris": ["https://service-desk.test.barndogcorp.com/signin-oidc"]
+      "redirectUris": ["https://service-desk.test.barndogcorp.com/signin-oidc"],
+      "managedIdentity": "4a186342-693f-4a61-afa8-3cf7adbd14d3"
     },
     "prod": {
-      "redirectUris": ["https://service-desk.barndogcorp.com/signin-oidc"]
+      "redirectUris": ["https://service-desk.barndogcorp.com/signin-oidc"],
+      "managedIdentity": "9c182b3a-0310-49a4-9e2d-094711134454"
     }
   }
 }

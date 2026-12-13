@@ -35,6 +35,9 @@ class Azure(Shell):
             args = args[: args.index("-o")]
         args = [a for a in args if a != "--only-show-errors"]
         answer = self.answer(list(args))
+        if answer is NOT_FOUND and args[0] == "containerapp":
+            # As the real CLI answers: a general error that names the reason.
+            return Result(1, "", "ERROR: (ResourceNotFound) The Resource ... was not found.")
         if answer is NOT_FOUND:
             return Result(NOT_FOUND, "", "not found")
         return Result(0, json.dumps(answer), "")
@@ -237,4 +240,20 @@ def test_each_tenant_gets_its_own_names():
     other = Target("test", "221d9498-364a-45f5-9eca-8bb5c5f517c1", SUB)
     assert sample_app.names(other) == sample_app.Names(
         "rg-idac-test-sample", "id-service-desk", "cae-idac-test-sample", "service-desk"
+    )
+
+
+def test_any_other_container_apps_error_stops_the_run(folder, azure, monkeypatch, capsys):
+    usual = Azure.run
+
+    def failing(self, tool, *args, env=None, cwd=None):
+        if args[:3] == ("containerapp", "env", "show"):
+            return Result(1, "", "ERROR: (AuthorizationFailed) not allowed")
+        return usual(self, tool, *args, env=env, cwd=cwd)
+
+    monkeypatch.setattr(Azure, "run", failing)
+    azure.group = True
+    assert sample_app.run(folder, MANIFEST, "dev", apply=False) == 1
+    assert (
+        "az containerapp env show failed: ERROR: (AuthorizationFailed)" in capsys.readouterr().out
     )
