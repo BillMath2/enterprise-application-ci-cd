@@ -378,6 +378,18 @@ def refuse_old_plan(job: Job) -> None:
         raise PipelineError("the plan is more than 24 hours old. Run the plan again")
 
 
+def unconfirmed_activations(job: Job) -> list[dict]:
+    """Certificates still to be made active, looking again for a while as Entra catches up.
+
+    Entra can answer with the old active certificate for a moment after the change."""
+    for look in range(1, LOOKS + 1):
+        left = job.sign_on_changes()
+        if not left or look == LOOKS:
+            return left
+        sleep(LOOK_EVERY)
+    return left
+
+
 def deploy(job: Job) -> None:
     refuse_old_plan(job)
     job.refuse_stale(job.evidence)
@@ -393,7 +405,7 @@ def deploy(job: Job) -> None:
     if activations:
         # Only now does a certificate this release made exist, with a thumbprint to name.
         job.activate(activations)
-        if left := job.sign_on_changes():
+        if left := unconfirmed_activations(job):
             raise PipelineError("not confirmed: " + "; ".join(saml.summary(c) for c in left))
     job.evidence.add(f"{record}/finished.json", {"digest": job.env["DEPLOY_DIGEST"]})
     lines = [plan_rules.summary(c) for c in found] + [saml.summary(a) for a in activations]
