@@ -8,3 +8,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  # The sample app's base image, pinned by digest.
+  - package-ecosystem: docker
+    directory: /samples/service-desk
+    schedule:
+      interval: weekly
