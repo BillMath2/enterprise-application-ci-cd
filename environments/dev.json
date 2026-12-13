@@ -5,6 +5,7 @@
   "initialDomain": "barndogcorpdev.onmicrosoft.com",
   "deployObjectId": "71aeccec-4784-4b19-b609-76f825274398",
   "clientIds": {
+    "consent": "801052a5-ee47-4061-baf1-72c99ce11369",
     "deploy": "647b95a7-c123-42e9-9d2c-626858144e55",
     "read": "ab2c42bb-13b4-4476-bcd9-2284cfe32d61"
   }

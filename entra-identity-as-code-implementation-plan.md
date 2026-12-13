@@ -45,7 +45,7 @@ Only one release can be in a tenant at a time.
 | 0. Foundation | One minimal application deployed to all three tenants through the gated pipeline | 9–13 | None |
 | 1. App registration | Applications created and updated from reviewed files | 3–4 | None |
 | 2. Enterprise applications | Custom and gallery applications, closed until access is granted | 2–3 | None |
-| 3. Graph permissions | Permission requests checked, approved, granted, and revoked | 4–6 | None |
+| 3. Graph permissions | Permission requests checked, approved, granted, and revoked; each application's own checks must pass before a release moves on | 5–7 | None |
 | 4. SAML and OIDC | Real sign-in through both protocols, and a certificate rollover | 5–8 | None |
 | 5. SCIM provisioning | Accounts created, updated, and disabled in a target system | 5–8 | P1 |
 | 6. Conditional Access | Tested policies replacing security defaults, and a recovery drill | 6–8 | None |
@@ -53,7 +53,7 @@ Only one release can be in a tenant at a time.
 | 8. Drift detection | Changes made outside the pipeline found and reported | 3–5 | None |
 | 9. Decommissioning | An application retired safely, then restored | 3–5 | None |
 | 10. AI agent identity | An agent with a sponsor, narrow access, and an off switch | 5–7 | None; paid features are optional |
-| **Total** | | **50–75** | |
+| **Total** | | **51–76** | |
 
 Licenses add up. Keep the ones bought for earlier phases while their features are in use.
 
@@ -212,7 +212,7 @@ policy:
     !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
 ```
 
-`verify` uses `if: always()`. It passes only if `plan` succeeded and each write job either succeeded, or was skipped and the plan shows no changes for it. A failed, cancelled, or skipped verification leaves `verified` empty and stops the release.
+`verify` uses `if: always()`. It passes only if `plan` succeeded and each write job either succeeded, or was skipped and the plan shows no changes for it. A failed, cancelled, or skipped verification, or from Phase 3 a failed application check, leaves `verified` empty and stops the release.
 
 **From plan to change**
 
@@ -221,6 +221,7 @@ policy:
 3. The write job refuses a stale release. It reads every commit that has started changing this tenant, including failed attempts, and stops unless each one is this commit or an ancestor of it. Then it records its own start.
 4. It rejects the plan from step 1 if that plan is more than 24 hours old. Then it saves a fresh plan to a file, compares its changes with the digest from step 1, and applies that exact file only if they match. Otherwise it stops and needs a new plan and approval.
 5. `verify` runs as `idac-read`. A second plan must show no changes, and the automated behavior tests must pass. An empty plan alone is not proof that sign-in, access, or provisioning works.
+6. From Phase 3, each application's own checks run from outside the tenant, in a job that cannot sign in. The tenant counts as verified only when they pass too. See [per-application checks](#phase-3--microsoft-graph-permission-configuration).
 
 **Rollback.** Revert the commit and let the revert go through the same pipeline. The one exception is a retired application, which cannot come back by a revert; see [Phase 9](#phase-9--application-decommissioning). In an emergency an administrator fixes the tenant by hand, then the repository is corrected to match. Changes across Entra objects are not a transaction, so a failed run can leave part of a change in place; the next plan shows what remains.
 
@@ -325,7 +326,7 @@ The logical `key` is stable across tenants; object IDs are not. Display names ar
 
 Work through the phases in order. Two different tests apply:
 
-- **A release is promoted** when `verify` passes and any required approval is given.
+- **A release is promoted** when `verify` and, from Phase 3, every application's own checks pass, and any required approval is given.
 - **A phase is accepted** when its “Done when” list is met in all three tenants. Fault-injection and lockout drills stay in Dev, and their evidence is reviewed before Prod.
 
 **Before leaving any phase,** two more things must be finished, in this order:
@@ -434,14 +435,25 @@ The allowlist is enforced by code that `idac-consent` itself runs, so it does no
 
 **Try a narrower identity.** A custom directory role tied to an app consent policy could replace `AppRoleAssignment.ReadWrite.All`. Microsoft documents this for application permissions in general, but not whether it covers Microsoft Graph app roles or works for a service principal. It needs P1, so test it in Phase 6. [Custom consent roles](https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/custom-consent-permissions)
 
+**Per-application checks.** An application's file can list its own check scripts, kept in `checks/<key>/`. They must pass in each tenant before the release moves on:
+
+- **Where they run:** after `verify`, in their own job, which has no permission to sign in to any tenant. A script reaches the application only from outside, as a browser would, and can neither read the directory nor change anything in Entra. A check that needs to read Entra belongs in `verify`, which sanitizes what it prints.
+- **Pass or fail:** a script passes by exiting with 0 within a fixed time limit. It is given the tenant's name and the application's object ID, client ID, and enterprise application ID, and uses only Python's standard library. CI refuses a listed script that is missing or outside the application's own folder.
+- **What a failure stops:** the tenant counts as verified only when `verify` and every check pass, so a failing check stops the release before the next tenant. The change stays in the tenant where the check failed. A release moves every application together, so one failing check holds up every other change until the application or its check is fixed. In Prod, the last stop, a failing check can only report the problem.
+- **Logs:** only each script's result and a one-line reason, cut to a fixed length, reach the log, because the logs are public.
+- **Reach:** the application must be reachable from GitHub's runners.
+
+The sample web app's checks are the first: it must be allowed what it was granted and refused everything else.
+
 **Done when**
 
 - An application is refused a protected operation before consent, succeeds after approved consent, and is still refused anything it was not granted.
 - A request for a blocked or unlisted permission fails in CI, and the consent job also refuses it if CI is bypassed.
 - A revoked grant is gone when read back, and a call made with a new token is refused. Judge this by the call, not by decoding the token. Tokens already issued can keep working until they expire.
 - A failed read of any grant makes the plan incomplete and stops the release.
+- An application's failing check stops the release before the next tenant, and the job that runs the checks cannot sign in to any tenant.
 
-**Evidence:** a permission request, the approval, the resulting grants, allowed and refused API calls, and a revocation runbook.
+**Evidence:** a permission request, the approval, the resulting grants, allowed and refused API calls, a release stopped by a failing check, and a revocation runbook.
 
 ### Phase 4 — SAML and OIDC configuration
 

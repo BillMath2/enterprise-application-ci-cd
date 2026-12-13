@@ -173,13 +173,23 @@ def test_a_changeable_github_name_is_not_trusted():
         bootstrap.subject_prefix(shell, "o/r")
 
 
-def test_only_prod_needs_approval():
-    ids = {"read": "r", "deploy": "d"}
-    for name, approvals in (("dev", [False, False]), ("test", [False, False]), ("prod", [0, 1])):
+def test_prod_deploys_and_test_and_prod_grants_need_approval():
+    ids = {"read": "r", "deploy": "d", "consent": "c"}
+    for name, approvals in (("dev", [0, 0, 0]), ("test", [0, 0, 1]), ("prod", [0, 1, 1])):
         found = bootstrap.github_environments(Target(name, TENANT, SUB), ids, 7)
-        assert list(found) == [f"{name}-read", name]
+        assert list(found) == [f"{name}-read", name, f"{name}-consent"]
         assert [bool(e["reviewers"]) for e in found.values()] == [bool(a) for a in approvals]
         assert found[name]["variables"]["AZURE_CLIENT_ID"] == "d"
+        assert found[f"{name}-consent"]["variables"]["AZURE_CLIENT_ID"] == "c"
+
+
+def test_github_environments_wait_for_every_identity():
+    shell = FakeShell(lambda tool, args: {"owner": {"id": 7}})
+    manifest = {"clientIds": {"read": "r", "deploy": "d"}}
+    with pytest.raises(BootstrapError, match="identities step first: no consent"):
+        bootstrap.github(shell, DEV, manifest, "o/r", apply=True)
+    bootstrap.github(shell, DEV, manifest, "o/r", apply=False)  # A preview still works.
+    assert not shell.changes()
 
 
 def test_github_environment_open_to_other_branches_is_refused():
@@ -188,7 +198,7 @@ def test_github_environment_open_to_other_branches_is_refused():
             return {"branch_policies": [{"name": "main"}, {"name": "*"}]}
         return {"owner": {"id": 7}}
 
-    manifest = {"clientIds": {"read": "r", "deploy": "d"}}
+    manifest = {"clientIds": {"read": "r", "deploy": "d", "consent": "c"}}
     with pytest.raises(BootstrapError, match="more than the main branch"):
         bootstrap.github(FakeShell(answer), DEV, manifest, "o/r", apply=True)
 
@@ -199,7 +209,7 @@ def test_github_environment_that_administrators_can_bypass_is_refused():
             return {"branch_policies": [{"name": "main"}]}
         return {"owner": {"id": 7}, "can_admins_bypass": True}
 
-    manifest = {"clientIds": {"read": "r", "deploy": "d"}}
+    manifest = {"clientIds": {"read": "r", "deploy": "d", "consent": "c"}}
     with pytest.raises(BootstrapError, match="can still bypass"):
         bootstrap.github(FakeShell(answer), DEV, manifest, "o/r", apply=True)
 

@@ -1,0 +1,5 @@
+{
+  "dev": "https://service-desk.greendune-3693a1aa.eastus.azurecontainerapps.io",
+  "prod": "https://service-desk.bravemoss-92865785.eastus.azurecontainerapps.io",
+  "test": "https://service-desk.wittypebble-aebdc2f8.eastus.azurecontainerapps.io"
+}

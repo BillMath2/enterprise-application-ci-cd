@@ -2,7 +2,7 @@
 
 An administrator runs this once for each tenant, starting with Dev. The pipeline never runs it.
 
-It creates what the pipeline needs: private storage, two identities, and the GitHub environments that are allowed to use them. The steps are the same for every tenant.
+It creates what the pipeline needs: private storage, three identities, the GitHub environments that are allowed to use them, and the sample app that Phase 3's checks call. The steps are the same for every tenant.
 
 ## Before you start
 
@@ -20,10 +20,11 @@ Run them in this order. Each one is a preview until you add `--apply`.
 | Command | Creates |
 | --- | --- |
 | `entra-iac bootstrap dev storage` | A private storage account for Terraform state and evidence. It has no access keys, keeps old versions, and keeps evidence unchangeable for 90 days. That policy is unlocked, so an administrator can remove it at teardown. |
-| `entra-iac bootstrap dev identities` | `idac-read` and `idac-deploy`, with no passwords. Each trusts one GitHub environment in this repository. It also creates the first, empty deployment state, because `idac-read` is not allowed to. |
-| `entra-iac bootstrap dev github` | The `dev-read` and `dev` environments on GitHub, limited to the `main` branch. Prod also needs an approval. |
+| `entra-iac bootstrap dev identities` | `idac-read`, `idac-deploy`, and `idac-consent`, with no passwords. Each trusts one GitHub environment in this repository. It also creates the first, empty deployment state, because `idac-read` is not allowed to. |
+| `entra-iac bootstrap dev github` | The `dev-read`, `dev`, and `dev-consent` environments on GitHub, limited to the `main` branch. Prod's deploy environment needs an approval, and so do Test's and Prod's consent environments. |
+| `entra-iac bootstrap dev sample-app` | The sample service desk app, on Azure Container Apps in the tenant's subscription: a managed identity, an environment that keeps no logs, and the app itself, scaled to zero between calls. It runs the image `.github/workflows/sample-image.yml` built from the last commit that changed the app. It records the app's address in `checks/service-desk/addresses.json`, and prints the identity to record in `applications/service-desk.json`. |
 
-The identities step writes the new IDs into `environments/dev.json`. Commit that file through a pull request.
+The identities step writes the new IDs into `environments/dev.json`. Commit that file, and the files the sample app step changes, through a pull request.
 
 Finally, run the **Sign-in test** workflow on GitHub. It signs in as `idac-read` and proves that this identity can read but not change anything.
 
@@ -38,7 +39,8 @@ Finally, run the **Sign-in test** workflow on GitHub. It signs in as `idac-read`
 
 | Identity | Microsoft Graph | Storage |
 | --- | --- | --- |
-| `idac-read` | `Application.Read.All` | Reads deployment state; adds evidence |
+| `idac-read` | `Application.Read.All` and `Directory.Read.All` | Reads deployment state; adds evidence |
 | `idac-deploy` | `Application.ReadWrite.OwnedBy` | Changes deployment state; adds evidence |
+| `idac-consent` | `AppRoleAssignment.ReadWrite.All`, `DelegatedPermissionGrant.ReadWrite.All`, and `Application.Read.All` | Adds evidence |
 
-Neither can open the bootstrap state. Later phases add permissions here only when they need them.
+None of them can open the bootstrap state. `idac-consent` can grant any permission, even to itself, so it is equivalent to a Global Administrator: its environment needs an approval in Test and Prod. Later phases add permissions here only when they need them.

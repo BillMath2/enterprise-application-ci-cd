@@ -5,7 +5,14 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 
-from entra_iac.repository import ENVIRONMENTS, NON_GALLERY, TEMPLATES, Problem, Repository
+from entra_iac.repository import (
+    ENVIRONMENTS,
+    GRAPH_PERMISSIONS,
+    NON_GALLERY,
+    TEMPLATES,
+    Problem,
+    Repository,
+)
 
 # The ["key"] or [0] part of a Terraform address.
 INDEX = re.compile(r'\["(?:[^"\\]|\\.)*"\]|\[\d+\]')
@@ -129,7 +136,7 @@ def same_address(uri: str) -> str:
 RESERVED_KEYS = ("idac-", "drill-")
 # The schema already describes these, but nothing applies them yet. Refuse them until a phase
 # does, so that a file never promises what the tenant will not have.
-NOT_APPLIED_YET = {"graphPermissions": "Phase 3", "roles": "Phase 4", "signOn": "Phase 4"}
+NOT_APPLIED_YET = {"roles": "Phase 4", "signOn": "Phase 4"}
 
 
 def check_applications(repo: Repository) -> list[Problem]:
@@ -187,33 +194,95 @@ def check_applications(repo: Repository) -> list[Problem]:
     return problems
 
 
+def allowlist_tiers(allowlist: dict) -> tuple[dict[tuple[str, str], str], list[str]]:
+    """Each permission's tier, keyed by (lower-case name, type), and any name listed twice.
+
+    Graph treats permission names as case-insensitive, so they are compared that way. The
+    consent job uses this too, so a grant is checked again at the moment it is made.
+    """
+    tiers: dict[tuple[str, str], str] = {}
+    twice = []
+    for entry in allowlist["permissions"]:
+        kinds = ("application", "delegated") if entry["type"] == "any" else (entry["type"],)
+        for kind in kinds:
+            key = (entry["value"].lower(), kind)
+            if key in tiers:
+                twice.append(f"{entry['value']} ({kind})")
+            tiers[key] = entry["tier"]
+    return tiers, twice
+
+
+def permission_problem(tiers: dict[tuple[str, str], str], value: str, kind: str) -> str | None:
+    """Why a permission may not be granted, or None if it may."""
+    tier = tiers.get((value.lower(), kind))
+    if tier is None:
+        return f"permission {value} ({kind}) is not on the allowlist"
+    if tier == "blocked":
+        return f"permission {value} ({kind}) is blocked"
+    return None
+
+
 def check_permissions(repo: Repository) -> list[Problem]:
     """Anything blocked, or not on the list at all, is refused."""
     allowlist = repo.policies.get("permission-allowlist")
     if allowlist is None:
         return []  # The unreadable file is already reported.
-    path = "policies/permission-allowlist.json"
-    problems = []
-    tiers: dict[tuple[str, str], str] = {}
-    for entry in allowlist["permissions"]:
-        kinds = ("application", "delegated") if entry["type"] == "any" else (entry["type"],)
-        for kind in kinds:
-            # Graph treats permission names as case-insensitive, so compare them that way.
-            key = (entry["value"].lower(), kind)
-            if key in tiers:
-                problems.append(Problem(path, f"{entry['value']} ({kind}) is listed twice"))
-            tiers[key] = entry["tier"]
+    tiers, twice = allowlist_tiers(allowlist)
+    problems = [
+        Problem("policies/permission-allowlist.json", f"{t} is listed twice") for t in twice
+    ]
     for name, app in repo.applications.items():
+        path, seen = f"applications/{name}.json", set()
         for request in app.get("graphPermissions", []):
-            tier = tiers.get((request["value"].lower(), request["type"]))
-            if tier in (None, "blocked"):
-                reason = "is blocked" if tier else "is not on the allowlist"
+            value, kind = request["value"], request["type"]
+            if reason := permission_problem(tiers, value, kind):
+                problems.append(Problem(path, reason))
+                continue
+            if (value.lower(), kind) in seen:
+                problems.append(Problem(path, f"permission {value} ({kind}) is asked for twice"))
+            seen.add((value.lower(), kind))
+            # Terraform needs Graph's own ID, and the name exactly as Graph writes it.
+            if kind not in repo.graph_permissions.get(value, {}):
+                problems.append(
+                    Problem(
+                        path,
+                        f"permission {value} ({kind}) has no ID recorded in {GRAPH_PERMISSIONS}, "
+                        "or is not written as Microsoft writes it",
+                    )
+                )
+    return problems
+
+
+def check_trusts(repo: Repository) -> list[Problem]:
+    """A managed identity may sign in as one application only, so it can reach no more."""
+    problems = []
+    seen: dict[tuple[str, str], str] = {}
+    for name, app in repo.applications.items():
+        for environment, settings in app["environments"].items():
+            if not (identity := settings.get("managedIdentity")):
+                continue
+            if (environment, identity) in seen:
                 problems.append(
                     Problem(
                         f"applications/{name}.json",
-                        f"permission {request['value']} ({request['type']}) {reason}",
+                        f"{environment} trusts the same managed identity as "
+                        f"{seen[(environment, identity)]}",
                     )
                 )
+            seen.setdefault((environment, identity), name)
+    return problems
+
+
+def check_app_checks(repo: Repository) -> list[Problem]:
+    """An application's checks are its own scripts, kept in its own folder."""
+    problems = []
+    for name, app in repo.applications.items():
+        path = f"applications/{name}.json"
+        for script in app.get("checks", []):
+            if not script.startswith(f"checks/{name}/"):
+                problems.append(Problem(path, f"{script} is not in checks/{name}/"))
+            elif repo.root is not None and not (repo.root / script).is_file():
+                problems.append(Problem(path, f"{script} does not exist"))
     return problems
 
 
@@ -276,6 +345,8 @@ ALL = (
     check_environments,
     check_applications,
     check_permissions,
+    check_trusts,
+    check_app_checks,
     check_removals,
     check_adopted,
     check_protected,

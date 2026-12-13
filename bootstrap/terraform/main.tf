@@ -8,7 +8,8 @@ locals {
     read = {
       purpose            = "Plans, verification, and drift. Cannot change anything."
       github_environment = "${var.environment}-read"
-      graph_permission   = "Application.Read.All"
+      # Directory.Read.All, from Phase 3, is the least that can list delegated grants.
+      graph_permissions = ["Application.Read.All", "Directory.Read.All"]
       containers = {
         state-deploy = "Storage Blob Data Reader"
         evidence     = "Storage Blob Data Contributor"
@@ -17,13 +18,30 @@ locals {
     deploy = {
       purpose            = "Applications this identity owns."
       github_environment = var.environment
-      graph_permission   = "Application.ReadWrite.OwnedBy"
+      graph_permissions  = ["Application.ReadWrite.OwnedBy"]
       containers = {
         state-deploy = "Storage Blob Data Contributor"
         evidence     = "Storage Blob Data Contributor"
       }
     }
+    # Equivalent to a Global Administrator: it can grant any permission, even to itself. Its
+    # GitHub environment needs an approval in Test and Prod, and its job is short.
+    consent = {
+      purpose            = "Graph permissions granted to the applications the pipeline manages."
+      github_environment = "${var.environment}-consent"
+      graph_permissions  = ["AppRoleAssignment.ReadWrite.All", "DelegatedPermissionGrant.ReadWrite.All", "Application.Read.All"]
+      containers = {
+        evidence = "Storage Blob Data Contributor"
+      }
+    }
   }
+
+  graph_roles = merge([
+    for name, identity in local.identities : {
+      for permission in identity.graph_permissions :
+      "${name}/${permission}" => { identity = name, permission = permission }
+    }
+  ]...)
 
   storage_roles = merge([
     for name, identity in local.identities : {
@@ -50,9 +68,12 @@ resource "azuread_application" "pipeline" {
   required_resource_access {
     resource_app_id = local.graph_app_id
 
-    resource_access {
-      id   = data.azuread_service_principal.graph.app_role_ids[each.value.graph_permission]
-      type = "Role"
+    dynamic "resource_access" {
+      for_each = each.value.graph_permissions
+      content {
+        id   = data.azuread_service_principal.graph.app_role_ids[resource_access.value]
+        type = "Role"
+      }
     }
   }
 
@@ -86,11 +107,22 @@ resource "azuread_application_federated_identity_credential" "github" {
 }
 
 resource "azuread_app_role_assignment" "graph" {
-  for_each = local.identities
+  for_each = local.graph_roles
 
-  app_role_id         = data.azuread_service_principal.graph.app_role_ids[each.value.graph_permission]
-  principal_object_id = azuread_service_principal.pipeline[each.key].object_id
+  app_role_id         = data.azuread_service_principal.graph.app_role_ids[each.value.permission]
+  principal_object_id = azuread_service_principal.pipeline[each.value.identity].object_id
   resource_object_id  = data.azuread_service_principal.graph.object_id
+}
+
+# Before Phase 3 each identity had one permission, recorded under the identity's name.
+moved {
+  from = azuread_app_role_assignment.graph["read"]
+  to   = azuread_app_role_assignment.graph["read/Application.Read.All"]
+}
+
+moved {
+  from = azuread_app_role_assignment.graph["deploy"]
+  to   = azuread_app_role_assignment.graph["deploy/Application.ReadWrite.OwnedBy"]
 }
 
 resource "azurerm_role_assignment" "storage" {

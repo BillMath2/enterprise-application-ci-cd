@@ -5,15 +5,33 @@
   "technicalOwner": "identity-team",
   "lifecycle": "active",
   "createdFrom": "registration",
+  "graphPermissions": [
+    {
+      "value": "User.Read.All",
+      "type": "application",
+      "justification": "Look up the person who raised a request",
+      "reviewBy": "2027-06-30"
+    },
+    {
+      "value": "User.Read",
+      "type": "delegated",
+      "justification": "Read the profile of the person who signs in, from Phase 4",
+      "reviewBy": "2027-06-30"
+    }
+  ],
+  "checks": ["checks/service-desk/graph-access.py"],
   "environments": {
     "dev": {
-      "redirectUris": ["https://service-desk.dev.barndogcorp.com/signin-oidc"]
+      "redirectUris": ["https://service-desk.dev.barndogcorp.com/signin-oidc"],
+      "managedIdentity": "b905625c-9c46-4fa3-bf76-737d8f695c3c"
     },
     "test": {
-      "redirectUris": ["https://service-desk.test.barndogcorp.com/signin-oidc"]
+      "redirectUris": ["https://service-desk.test.barndogcorp.com/signin-oidc"],
+      "managedIdentity": "4a186342-693f-4a61-afa8-3cf7adbd14d3"
     },
     "prod": {
-      "redirectUris": ["https://service-desk.barndogcorp.com/signin-oidc"]
+      "redirectUris": ["https://service-desk.barndogcorp.com/signin-oidc"],
+      "managedIdentity": "9c182b3a-0310-49a4-9e2d-094711134454"
     }
   }
 }

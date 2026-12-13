@@ -552,3 +552,75 @@ def test_a_stand_in_that_cannot_be_removed_is_named(monkeypatch, tmp_path):
     tenant(monkeypatch, ("DELETE", "applications/a2", (403, b"{}")))
     with pytest.raises(drills.PipelineError, match="must delete the stand-ins: applications/a2"):
         drills.remove_orphan(tmp_path, {}, "o1", "a2,s2")
+
+
+# Grants CI should have refused
+
+
+@pytest.fixture
+def consent_drill(root, monkeypatch):
+    """The consent drill against an imitation tenant that holds no grants yet."""
+    from entra_iac import grants, pipeline
+    from entra_iac.pipeline import Job
+
+    load = repository.load
+
+    def loaded(where):
+        repo, problems = load(where)
+        # Until the bootstrap records it, give the consent identity a stand-in client ID.
+        repo.environments["dev"]["clientIds"].setdefault(
+            "consent", "00000000-0000-0000-0000-00000000c0c0"
+        )
+        return repo, problems
+
+    monkeypatch.setattr(drills.repository, "load", loaded)
+    graph = grants.Graph("g", {}, {})
+    targets = {"service-desk": grants.Target("s2", "c2")}
+
+    def state(self):
+        found = {key: grants.NOTHING for key in grants.wanted(self.repo)}
+        return grants.State(graph, targets, found, grants.plan(grants.wanted(self.repo), found))
+
+    monkeypatch.setattr(Job, "grant_state", state)
+    monkeypatch.setattr(Job, "token", lambda self, resource: "token")
+    monkeypatch.setattr(Job, "evidence", property(lambda self: SimpleNamespace(names=lambda p: [])))
+    applied = []
+    monkeypatch.setattr(pipeline.grants, "apply", lambda *args: applied.append(args))
+    dev = loaded(root)[0].environments["dev"]
+    env = {
+        "AZURE_TENANT_ID": dev["tenantId"],
+        "AZURE_CLIENT_ID": dev["clientIds"]["consent"],
+        "STATE_STORAGE_ACCOUNT": "account",
+        "GITHUB_SHA": "a" * 40,
+        "GITHUB_RUN_ID": "1",
+        "GITHUB_RUN_ATTEMPT": "1",
+    }
+    return env, applied
+
+
+def test_grants_ci_should_have_refused_are_refused_when_granting(root, consent_drill, capsys):
+    env, applied = consent_drill
+    assert drills.consent_drills(root, env) == [True, True, True]
+    assert applied == []
+    out = capsys.readouterr().out
+    assert "PASS  a permission that is blocked is refused at the moment of granting too" in out
+    assert "PASS  nothing was granted" in out
+
+
+def test_the_drill_fails_if_a_refused_permission_was_granted_after_all(
+    root, consent_drill, monkeypatch, capsys
+):
+    from entra_iac import grants
+    from entra_iac.pipeline import Job
+
+    env, _ = consent_drill
+    usual = Job.grant_state
+
+    def granted(self):
+        state = usual(self)
+        found = {**state.found, "service-desk": grants.Found({"Sites.FullControl.All": "a9"})}
+        return grants.State(state.graph, state.targets, found, state.changes)
+
+    monkeypatch.setattr(Job, "grant_state", granted)
+    assert drills.consent_drills(root, env)[-1] is False
+    assert "FAIL  nothing was granted: Sites.FullControl.All" in capsys.readouterr().out

@@ -20,8 +20,27 @@ variable "owner_object_id" {
   type        = string
 }
 
+variable "tenant_id" {
+  description = "This tenant. A managed identity in it signs in with tokens it issues."
+  type        = string
+}
+
 locals {
   redirect_uris = try(var.manifest.environments[var.environment].redirectUris, [])
+
+  # What the application asks Microsoft Graph for. CI refuses a permission whose ID is not
+  # recorded, and each plan checks the recorded IDs against Graph. Granting is separate.
+  graph_app_id = "00000003-0000-0000-c000-000000000000"
+  graph_ids    = jsondecode(file("${path.module}/graph-permissions.json")).permissions
+  graph_access = [
+    for p in try(var.manifest.graphPermissions, []) : {
+      id   = local.graph_ids[p.value][p.type]
+      type = p.type == "application" ? "Role" : "Scope"
+    }
+  ]
+
+  # A user-assigned managed identity in this tenant that may sign in as this application.
+  managed_identity = try(var.manifest.environments[var.environment].managedIdentity, null)
 
   # Microsoft's template for any application that is not in the gallery.
   non_gallery = "8adf8e6e-67b2-4cf2-a259-e3dc5476c621"
@@ -43,8 +62,9 @@ locals {
   enterprise_exists = local.template_id != null || can(var.manifest.environments[var.environment].adoptObjectId)
 
   # Exactly one of the two application resources below exists.
-  client_id = one(concat(azuread_application.this[*].client_id, azuread_application.from_template[*].client_id))
-  object_id = one(concat(azuread_application.this[*].object_id, azuread_application.from_template[*].object_id))
+  client_id      = one(concat(azuread_application.this[*].client_id, azuread_application.from_template[*].client_id))
+  object_id      = one(concat(azuread_application.this[*].object_id, azuread_application.from_template[*].object_id))
+  application_id = one(concat(azuread_application.this[*].id, azuread_application.from_template[*].id))
 }
 
 # A registered application. Before Phase 2 this was the only kind, without a count.
@@ -64,6 +84,21 @@ resource "azuread_application" "this" {
     for_each = length(local.redirect_uris) > 0 ? [local.redirect_uris] : []
     content {
       redirect_uris = web.value
+    }
+  }
+
+  dynamic "required_resource_access" {
+    for_each = length(local.graph_access) > 0 ? [local.graph_access] : []
+    content {
+      resource_app_id = local.graph_app_id
+
+      dynamic "resource_access" {
+        for_each = required_resource_access.value
+        content {
+          id   = resource_access.value.id
+          type = resource_access.value.type
+        }
+      }
     }
   }
 }
@@ -98,6 +133,21 @@ resource "azuread_application" "from_template" {
     requested_access_token_version = local.template.requestedAccessTokenVersion
   }
 
+  dynamic "required_resource_access" {
+    for_each = length(local.graph_access) > 0 ? [local.graph_access] : []
+    content {
+      resource_app_id = local.graph_app_id
+
+      dynamic "resource_access" {
+        for_each = required_resource_access.value
+        content {
+          id   = resource_access.value.id
+          type = resource_access.value.type
+        }
+      }
+    }
+  }
+
   # The template's roles and its user_impersonation scope stay as it made them. No file
   # describes them yet, so Terraform would otherwise remove them.
   lifecycle {
@@ -116,6 +166,19 @@ resource "azuread_service_principal" "this" {
   # The provider writes the tags whenever it makes or takes over an enterprise application, so
   # it must be given the ones that list it, or the template's own.
   tags = local.enterprise_tags
+}
+
+# The managed identity named in the file may sign in as this application, so whatever runs
+# with that identity needs no secret. Verify refuses any other identity this application trusts.
+resource "azuread_application_federated_identity_credential" "managed_identity" {
+  count = local.managed_identity == null ? 0 : 1
+
+  application_id = local.application_id
+  display_name   = "managed-identity"
+  description    = "A managed identity in this tenant, named in applications/${var.manifest.key}.json"
+  issuer         = "https://login.microsoftonline.com/${var.tenant_id}/v2.0"
+  subject        = local.managed_identity
+  audiences      = ["api://AzureADTokenExchange"]
 }
 
 output "client_id" {

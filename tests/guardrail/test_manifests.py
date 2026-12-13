@@ -352,10 +352,73 @@ def test_refused_permissions(sandbox, value, kind, reason):
 
 
 def test_allowed_permissions(sandbox):
-    wanted = [request("User.Read.All"), request("User.Read", "delegated")]
+    wanted = [
+        request("User.Read.All"),
+        request("User.Read", "delegated"),
+        request("openid", "delegated"),
+    ]
     sandbox.edit(APP, lambda a: a.update(graphPermissions=wanted))
-    # Until Phase 3 applies them, the only problem is that they are not applied yet.
-    assert sandbox.problems() == [f"{APP}: graphPermissions is not applied until Phase 3"]
+    assert sandbox.problems() == []
+
+
+def test_a_permission_asked_for_twice_is_refused(sandbox):
+    wanted = [request("User.Read.All"), request("user.read.all")]
+    sandbox.edit(APP, lambda a: a.update(graphPermissions=wanted))
+    expect(sandbox, "permission user.read.all (application) is asked for twice")
+
+
+def test_a_permission_must_be_written_as_microsoft_writes_it(sandbox):
+    # The allowlist ignores case, as Graph does, but Terraform needs Graph's exact name.
+    sandbox.edit(APP, lambda a: a.update(graphPermissions=[request("user.read.all")]))
+    expect(sandbox, "permission user.read.all (application) has no ID recorded")
+
+
+def test_a_permission_needs_graphs_id_recorded(sandbox):
+    extra = {"value": "Calendars.Read", "type": "delegated", "tier": "standard"}
+    sandbox.edit(ALLOWLIST, lambda a: a["permissions"].append(extra))
+    sandbox.edit(APP, lambda a: a.update(graphPermissions=[request("Calendars.Read", "delegated")]))
+    expect(sandbox, "permission Calendars.Read (delegated) has no ID recorded")
+
+
+@pytest.mark.parametrize("value", ["not-an-id", "DF021288-BDEF-4463-88DB-98F22DE89214"])
+def test_a_recorded_graph_id_must_be_a_real_id(sandbox, value):
+    path = "terraform/modules/application/graph-permissions.json"
+    sandbox.edit(path, lambda g: g["permissions"]["User.Read.All"].update(application=value))
+    expect(sandbox, f"{path}: permissions/User.Read.All/application")
+
+
+# Managed identities and per-application checks
+
+IDENTITY = "11111111-2222-3333-4444-555555555555"
+
+
+def test_two_applications_cannot_trust_one_managed_identity(sandbox):
+    for path in (APP, "applications/saml-demo.json"):
+        sandbox.edit(path, lambda a: a["environments"]["test"].update(managedIdentity=IDENTITY))
+    expect(sandbox, "test trusts the same managed identity as")
+
+
+def test_a_managed_identity_is_named_by_its_id(sandbox):
+    sandbox.edit(APP, lambda a: a["environments"]["dev"].update(managedIdentity="id-service-desk"))
+    expect(sandbox, f"{APP}: environments/dev/managedIdentity")
+
+
+@pytest.mark.parametrize(
+    ("script", "reason"),
+    [
+        ("checks/saml-demo/graph-access.py", "is not in checks/service-desk/"),
+        ("checks/service-desk/missing.py", "does not exist"),
+    ],
+)
+def test_checks_must_be_the_applications_own_scripts(sandbox, script, reason):
+    sandbox.edit(APP, lambda a: a.update(checks=[script]))
+    expect(sandbox, f"{script} {reason}")
+
+
+@pytest.mark.parametrize("script", ["checks/service-desk/../x.py", "/etc/x.py", "checks/x.sh"])
+def test_a_check_must_be_a_python_file_in_the_checks_folder(sandbox, script):
+    sandbox.edit(APP, lambda a: a.update(checks=[script]))
+    expect(sandbox, f"{APP}: checks/0")
 
 
 @pytest.mark.parametrize(

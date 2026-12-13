@@ -10,18 +10,20 @@ flowchart TB
     PR["Pull request<br/>checks only, never signs in"] -->|"merge once the ci check passes"| MAIN["main"]
     MAIN -->|"every merge"| REL["Release workflow"]
   end
-  REL --> DEV["Dev<br/>plan, deploy, verify"]
-  DEV -->|"only if verified"| TEST["Test<br/>plan, deploy, verify"]
-  TEST -->|"only if verified"| PROD["Prod<br/>plan, your approval, deploy, verify"]
+  REL --> DEV["Dev<br/>plan, deploy, grant, verify, check"]
+  DEV -->|"only if verified and checked"| TEST["Test<br/>plan, deploy, your approval, grant, verify, check"]
+  TEST -->|"only if verified and checked"| PROD["Prod<br/>plan, your approval, deploy, your approval, grant, verify, check"]
 ```
 
 | Step | Signs in as | Does |
 | --- | --- | --- |
-| Plan | `idac-read` | Works out the changes, checks them against the rules in `policies/`, and saves the plan to evidence |
+| Plan | `idac-read` | Works out the changes, checks them against the rules in `policies/`, and saves the plan to evidence. It also reads every Graph grant of every managed application, and stops if any read fails or it finds a grant the pipeline does not manage |
 | Deploy | `idac-deploy` | Runs only when there is something to change. Plans again, stops if anything differs or the plan is over 24 hours old, refuses an older commit, records its start, applies, and records its finish |
-| Verify | `idac-read` | Always runs. Nothing may be left to change. Each application must exist once, have no secrets, and have only the pipeline as its owner, and so must its enterprise application, which must also require assignment. It prints each application's IDs in that tenant |
+| Grant | `idac-consent` | Runs only when there are Graph permissions to grant or revoke. In Test and Prod it waits for an approval first. Checks the plan again, refuses a blocked or unlisted permission even if CI passed it, records every request, and reads the grants back |
+| Verify | `idac-read` | Always runs. Nothing may be left to change. Each application must exist once, have no secrets, and have only the pipeline as its owner, and so must its enterprise application, which must also require assignment. It may trust only the managed identity its file names, and must hold exactly the grants its file asks for. It prints each application's IDs in that tenant |
+| Check | Nobody | Runs each application's own check scripts. The job cannot sign in to any tenant, so a script reaches its application from outside. The tenant counts as verified only when these pass |
 
-Each tenant has its own queue, so only one release runs in a tenant at a time and none is cancelled. A tenant starts only after the one before it reports `verified`. In Prod, the deploy step waits for an approval that administrators cannot bypass.
+Each tenant has its own queue, so only one release runs in a tenant at a time and none is cancelled. A tenant starts only after the one before it reports `verified`, which needs its checks to pass. In Prod, the deploy step waits for an approval that administrators cannot bypass, and in Test and Prod so does the grant step.
 
 ## Inside one tenant
 
@@ -30,26 +32,35 @@ flowchart LR
   subgraph GH["GitHub"]
     RJ["plan and verify jobs<br/>environment dev-read, test-read or prod-read"]
     DJ["deploy job<br/>environment dev, test or prod"]
+    CJ["grant job<br/>environment dev-consent, test-consent or prod-consent"]
+    KJ["check job<br/>cannot sign in"]
   end
   subgraph T["Entra tenant"]
     R["idac-read"]
     W["idac-deploy"]
+    C["idac-consent"]
     APPS["Applications and their enterprise applications<br/>owned by idac-deploy"]
+    GR["Graph permissions granted<br/>to the managed applications"]
     ALL["All applications and enterprise applications"]
     subgraph SA["Storage account"]
       SB[("state-bootstrap")]
       SD[("state-deploy")]
       EV[("evidence<br/>unchangeable for 90 days")]
     end
+    SAMPLE["Sample app on Container Apps<br/>signs in as service-desk with a managed identity"]
   end
   RJ -->|"GitHub token"| R
   DJ -->|"GitHub token"| W
-  R -->|"read"| ALL
+  CJ -->|"GitHub token"| C
+  KJ -->|"HTTPS, from outside"| SAMPLE
+  R -->|"read, with grants"| ALL
+  C -->|"grant and revoke"| GR
   W -->|"create and change"| APPS
   R -->|"read"| SD
   W -->|"read and write"| SD
   R -->|"add"| EV
   W -->|"add"| EV
+  C -->|"add"| EV
 ```
 
 `state-bootstrap` holds the state of the identities themselves. Only the administrator can open it.
@@ -87,7 +98,7 @@ For an application made from a template, one call makes both halves, so Terrafor
 
 ## Trust
 
-A job asks GitHub for a token, and Entra exchanges it for one of its own only if every value below matches. There are six trusts: two identities in each of the three tenants.
+A job asks GitHub for a token, and Entra exchanges it for one of its own only if every value below matches. There are nine trusts: three identities in each of the three tenants.
 
 | Value | Must be |
 | --- | --- |
@@ -102,6 +113,10 @@ The subject names the owner and the repository by their permanent IDs, so a rena
 | `dev-read`, `test-read`, `prod-read` | `idac-read` in that tenant | `main` only | None |
 | `dev`, `test` | `idac-deploy` in that tenant | `main` only | None |
 | `prod` | `idac-deploy` in Prod | `main` only | The repository owner. Administrators cannot bypass it |
+| `dev-consent` | `idac-consent` in Dev | `main` only | None |
+| `test-consent`, `prod-consent` | `idac-consent` in that tenant | `main` only | The repository owner. Administrators cannot bypass it |
+
+One managed application trusts something else as well. `service-desk` trusts the managed identity of the sample app in its own tenant, which signs in with a token from `https://login.microsoftonline.com/<tenant ID>/v2.0`. Its file names that identity, Terraform makes the trust, and verify refuses any other.
 
 Pull requests cannot get a token. The CI workflow has no permission to ask for one, a test fails if anyone adds it, and a pull request's branch is not `main`.
 
@@ -112,22 +127,28 @@ Everything the pipeline and its administrators hold. The same set exists in each
 | Who | Holds | On | Why | Limited by |
 | --- | --- | --- | --- | --- |
 | `idac-read` | Graph `Application.Read.All` | The tenant's applications | Plans and verification | Read only |
+| `idac-read` | Graph `Directory.Read.All` | The whole directory | Lists delegated grants, which nothing narrower can | Read only. It can also read users and groups; the pipeline prints only applications and permissions |
 | `idac-read` | Storage Blob Data Reader | `state-deploy` | Reads deployment state | Read only. Plans run without a lock |
 | `idac-read` | Storage Blob Data Contributor | `evidence` | Adds plans and records | A 90-day retention policy stops it changing or deleting records. The policy is unlocked, so an administrator can remove it at teardown |
 | `idac-deploy` | Graph `Application.ReadWrite.OwnedBy` | Applications and enterprise applications it owns, and new ones it creates | Creates and updates managed applications and their enterprise applications | Cannot touch applications it does not own, which a drill tests. Cannot add a client secret even to its own, because of the tenant's rule. Not a directory role. As an owner, it can give access to its own applications; the pipeline never does, and the [threat model](threat-model.md) records this as accepted |
 | `idac-deploy` | Storage Blob Data Contributor | `state-deploy` | Writes deployment state | Versions are kept, and deletes can be recovered for 30 days |
 | `idac-deploy` | Storage Blob Data Contributor | `evidence` | Adds start and finish records | The same 90-day retention policy |
+| `idac-consent` | Graph `AppRoleAssignment.ReadWrite.All` | Any enterprise application | Grants and revokes the managed applications' application permissions | **Equivalent to a Global Administrator**: it could grant anything, even to itself. Its job runs only when grants change, needs an approval in Test and Prod, checks the allowlist again, never grants to the pipeline's identities or protected objects, and records every request. None of that contains it if its job is taken over |
+| `idac-consent` | Graph `DelegatedPermissionGrant.ReadWrite.All` | Delegated grants | Grants and revokes the managed applications' delegated permissions, consented for everyone | The same |
+| `idac-consent` | Graph `Application.Read.All` | The tenant's applications | Finds the applications to grant to | Read only |
+| `idac-consent` | Storage Blob Data Contributor | `evidence` | Adds each request and Entra's answer | The same 90-day retention policy |
+| Sample app's managed identity | Sign-in as `service-desk` | `service-desk` | Calls Graph with `service-desk`'s grants, to show what they allow | Trusted only by `service-desk`. No Azure role |
 | Everyday administrator | Global Administrator | The tenant | Setup and repairs, the tenant's rule against secrets, and preparing an application for the pipeline to take over. Never used by the pipeline | Passkey and MFA |
 | Everyday administrator | Owner | The tenant's subscription | Creates the storage and grants the roles above | |
 | Everyday administrator | Storage Blob Data Contributor | `state-bootstrap`, `state-deploy` | Runs the setup, creates the first state, restores state | |
 | Everyday administrator | Storage Blob Data Reader | `evidence` | Reads the evidence | Read only |
 | Emergency accounts | Global Administrator | The tenant | Recovery if the everyday administrator is locked out | Passkey only. Two in Prod, one each in Dev and Test |
-| Repository owner | Reviewer on `prod` | GitHub | Approves each Prod deploy | One approval per run |
+| Repository owner | Reviewer on `prod`, `test-consent`, and `prod-consent` | GitHub | Approves each Prod deploy, and each grant in Test and Prod | One approval per run |
 
-No identity holds a directory role, a client secret, or a certificate, and the tenant's rule stops anyone adding a client secret. Later phases add `idac-consent`, `idac-policy`, and `idac-agent`, each with its own environment and only the permissions that phase needs. The register is updated when they arrive.
+No identity holds a directory role, a client secret, or a certificate, and the tenant's rule stops anyone adding a client secret. Later phases add `idac-policy` and `idac-agent`, each with its own environment and only the permissions that phase needs. The register is updated when they arrive.
 
 ## Where to read more
 
 - [Threat model](threat-model.md) and [decisions](decisions/)
-- [Phase 0](phases/phase-0-guide.md), [Phase 1](phases/phase-1-guide.md), and [Phase 2](phases/phase-2-guide.md) guides, with every step by hand
-- [Setup](../bootstrap/README.md), and the runbooks for an [interrupted release](runbooks/interrupted-release.md) and for [taking over an existing application](runbooks/import-an-application.md)
+- [Phase 0](phases/phase-0-guide.md), [Phase 1](phases/phase-1-guide.md), [Phase 2](phases/phase-2-guide.md), and [Phase 3](phases/phase-3-guide.md) guides, with every step by hand
+- [Setup](../bootstrap/README.md), and the runbooks for an [interrupted release](runbooks/interrupted-release.md), [taking over an existing application](runbooks/import-an-application.md), and [revoking a permission](runbooks/revoke-a-permission.md)

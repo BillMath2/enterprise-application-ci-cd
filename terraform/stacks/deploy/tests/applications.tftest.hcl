@@ -6,6 +6,8 @@ mock_provider "azuread" {
   mock_resource "azuread_application" {
     defaults = {
       client_id = "00000000-0000-0000-0000-0000000000c1"
+      # A trust is attached to the application by this ID, which has a fixed form.
+      id = "/applications/00000000-0000-0000-0000-0000000000a1"
     }
   }
 }
@@ -74,6 +76,57 @@ run "the_pipeline_is_the_only_owner" {
   assert {
     condition     = !azuread_service_principal.this.use_existing && azuread_service_principal.this.tags == toset(["WindowsAzureActiveDirectoryIntegratedApp"])
     error_message = "A registered application's enterprise application must be made, and listed under Enterprise applications."
+  }
+
+  assert {
+    condition     = length(azuread_application.this[0].required_resource_access) == 0 && length(azuread_application_federated_identity_credential.managed_identity) == 0
+    error_message = "An application whose file asks for nothing must ask for no permission and trust no one."
+  }
+}
+
+run "an_application_asks_for_what_its_file_lists_and_trusts_only_its_managed_identity" {
+  command = apply
+
+  module {
+    source = "../../modules/application"
+  }
+
+  variables {
+    owner_object_id = "00000000-0000-0000-0000-0000000000dd"
+    manifest = {
+      key         = "example"
+      purpose     = "Example application"
+      createdFrom = "registration"
+      graphPermissions = [
+        { value = "User.Read.All", type = "application", justification = "Look up the requester", reviewBy = "2027-06-30" },
+        { value = "User.Read", type = "delegated", justification = "Read the signed-in user", reviewBy = "2027-06-30" },
+      ]
+      environments = {
+        dev  = { managedIdentity = "00000000-0000-0000-0000-0000000000ee" }
+        test = { managedIdentity = "00000000-0000-0000-0000-0000000000ff" }
+      }
+    }
+  }
+
+  # Microsoft Graph's own IDs: an application permission is an app role, a delegated one a scope.
+  assert {
+    condition = (
+      one(azuread_application.this[0].required_resource_access).resource_app_id == "00000003-0000-0000-c000-000000000000" &&
+      one(azuread_application.this[0].required_resource_access).resource_access == tolist([
+        { id = "df021288-bdef-4463-88db-98f22de89214", type = "Role" },
+        { id = "e1fe6dd8-ba31-4d61-89e7-88639da4683d", type = "Scope" },
+      ])
+    )
+    error_message = "The application must ask Microsoft Graph for exactly the permissions its file lists."
+  }
+
+  assert {
+    condition = (
+      azuread_application_federated_identity_credential.managed_identity[0].issuer == "https://login.microsoftonline.com/00000000-0000-0000-0000-00000000000d/v2.0" &&
+      azuread_application_federated_identity_credential.managed_identity[0].subject == "00000000-0000-0000-0000-0000000000ee" &&
+      toset(azuread_application_federated_identity_credential.managed_identity[0].audiences) == toset(["api://AzureADTokenExchange"])
+    )
+    error_message = "The application must trust only this tenant's managed identity named in its file."
   }
 }
 

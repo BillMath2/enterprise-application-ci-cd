@@ -106,6 +106,15 @@
         }
       }
     },
+    "checks": {
+      "type": "array",
+      "description": "Scripts in checks/<key>/ that must pass in each tenant before a release moves on. See docs/phases/phase-3-guide.md.",
+      "items": {
+        "type": "string",
+        "pattern": "^checks/[a-z][a-z0-9-]{1,62}/[a-z0-9][a-z0-9-]*\\.py$"
+      },
+      "uniqueItems": true
+    },
     "environments": {
       "type": "object",
       "additionalProperties": false,
@@ -131,6 +140,11 @@
               "type": "string",
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "description": "Take over this existing application instead of creating one. See docs/runbooks/interrupted-release.md."
+            },
+            "managedIdentity": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "description": "The principal ID of a user-assigned managed identity in this tenant that may sign in as this application, so it needs no secret."
             }
           }
         },
@@ -150,6 +164,11 @@
               "type": "string",
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "description": "Take over this existing application instead of creating one. See docs/runbooks/interrupted-release.md."
+            },
+            "managedIdentity": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "description": "The principal ID of a user-assigned managed identity in this tenant that may sign in as this application, so it needs no secret."
             }
           }
         },
@@ -169,6 +188,11 @@
               "type": "string",
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "description": "Take over this existing application instead of creating one. See docs/runbooks/interrupted-release.md."
+            },
+            "managedIdentity": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "description": "The principal ID of a user-assigned managed identity in this tenant that may sign in as this application, so it needs no secret."
             }
           }
         }

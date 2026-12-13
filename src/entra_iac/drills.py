@@ -143,7 +143,62 @@ def deploy_drills(root: Path, env: Mapping[str, str]) -> list[bool]:
             deploy_with(GITHUB_SHA=older),
             "newer or unrelated release",
         ),
+        # idac-deploy may not list delegated grants, so its reads fail as any failed read would.
+        expect_refusal(
+            "a plan that cannot read every grant stops instead of assuming there are none",
+            lambda: job(root, "deploy", env).grant_state(),
+            "the plan is incomplete",
+        ),
     ]
+
+
+# What CI refuses, each for its own reason.
+BYPASSED = (
+    ("RoleManagement.ReadWrite.Directory", "is blocked"),
+    ("Sites.FullControl.All", "is not on the allowlist"),
+)
+
+
+def bypassed(root: Path, env: Mapping[str, str], value: str) -> Job:
+    """The consent job, handed a plan CI should have refused, as if CI had been bypassed.
+
+    The digest matches the plan, so only the check made at the moment of granting stands in
+    the way. The file is changed in memory only.
+    """
+    repo, problems = repository.load(root)
+    if problems:
+        raise PipelineError("the repository does not pass its own checks")
+    asked = repo.applications["service-desk"].setdefault("graphPermissions", [])
+    asked.append(
+        {
+            "value": value,
+            "type": "application",
+            "justification": "Drill: a request CI was bypassed for",
+            "reviewBy": "2027-01-01",
+        }
+    )
+    probe = Job(root, repo, "dev", "consent", env)
+    planned = {"CONSENT_DIGEST": probe.grant_state().digest, "PLANNED_AT": probe.now.isoformat()}
+    return Job(root, repo, "dev", "consent", {**env, **planned})
+
+
+def consent_drills(root: Path, env: Mapping[str, str]) -> list[bool]:
+    """idac-consent refuses a grant CI should have refused, before it asks Entra for anything."""
+    results = [
+        expect_refusal(
+            f"a permission that {reason} is refused at the moment of granting too",
+            lambda value=value: pipeline.consent(bypassed(root, env, value)),
+            reason,
+        )
+        for value, reason in BYPASSED
+    ]
+    # Only reading the grants back shows that nothing was granted.
+    granted = job(root, "consent", env).grant_state().found["service-desk"].roles
+    made = [value for value, _ in BYPASSED if value in granted]
+    print(
+        f"{'FAIL' if made else 'PASS'}  nothing was granted{': ' + ', '.join(made) if made else ''}"
+    )
+    return [*results, not made]
 
 
 def create_orphan(root: Path, env: Mapping[str, str]) -> str:
@@ -642,6 +697,8 @@ def run(root: Path, name: str, env: Mapping[str, str] = os.environ) -> int:
             results = credential_drills(root, env, env["ORPHAN_ID"])
         elif name == "enterprise":
             results = enterprise_drills(root, env)
+        elif name == "consent":
+            results = consent_drills(root, env)
         else:
             remove_orphan(root, env, env.get("ORPHAN_ID", ""), env.get("HALF_MADE", ""))
             return 0
@@ -659,5 +716,6 @@ NAMES = (
     "orphan-check",
     "credentials",
     "enterprise",
+    "consent",
     "orphan-remove",
 )
