@@ -808,13 +808,26 @@ def test_deploy_activates_after_terraform_and_reads_it_back(make, monkeypatch):
     assert f"deployments/{NEW}/1-1/finished.json" in saved.saved
 
 
-def test_an_activation_that_does_not_take_is_an_error(make, monkeypatch):
+def test_deploy_waits_for_entra_to_show_the_new_active_certificate(make, monkeypatch, waits):
+    # Run 49156841666: Entra still showed no active certificate straight after the change.
+    digest = pipeline.deploy_digest([], [ACTIVATE])
+    job, saved = make(changes=(), env={"DEPLOY_DIGEST": digest})
+    answers = [[ACTIVATE], [ACTIVATE], [ACTIVATE], []]
+    monkeypatch.setattr(Job, "sign_on_changes", lambda self: answers.pop(0))
+    monkeypatch.setattr(Job, "activate", lambda self, changes: None)
+    pipeline.deploy(job)
+    assert waits == [10, 10]
+    assert f"deployments/{NEW}/1-1/finished.json" in saved.saved
+
+
+def test_an_activation_that_does_not_take_is_an_error(make, monkeypatch, waits):
     job, saved = make(changes=(), env={"DEPLOY_DIGEST": pipeline.deploy_digest([], [ACTIVATE])})
     monkeypatch.setattr(Job, "sign_on_changes", lambda self: [ACTIVATE])
     monkeypatch.setattr(Job, "activate", lambda self, changes: None)
     with pytest.raises(PipelineError, match="not confirmed: activate saml-demo"):
         pipeline.deploy(job)
     assert f"deployments/{NEW}/1-1/finished.json" not in saved.saved
+    assert sum(waits) <= 60
 
 
 def made(**certificates):
