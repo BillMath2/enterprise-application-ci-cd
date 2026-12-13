@@ -4,6 +4,7 @@
   "customDomain": "barndogcorp.com",
   "deployObjectId": "fd25c888-31dc-4043-ba17-864e07eb90fd",
   "clientIds": {
+    "consent": "0ed9f8d9-ea24-4c67-a0d9-574d61f86b47",
     "deploy": "6e2c9dca-b040-4b01-ade7-b671ef50959e",
     "read": "258e860f-ca3b-46b4-a03e-086754d0150f"
   }
