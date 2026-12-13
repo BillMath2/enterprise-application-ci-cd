@@ -1,33 +1,53 @@
 """The sample service desk web app: a test fixture, not part of the pipeline.
 
-It signs in as the service-desk application with a user-assigned managed identity that
-service-desk trusts, so it needs no secret. Then it tries two Microsoft Graph calls and reports
-only whether each was allowed. It never returns what it read.
+It runs with a user-assigned managed identity that service-desk trusts, so it needs no secret.
+
+- Sign-in uses OIDC: the authorization code flow with PKCE, through MSAL, Microsoft's supported
+  library. Entra posts the code back in a form, so it never appears in an address. The managed
+  identity's token is the app's credential when it redeems the code, and the authority is this
+  tenant only. MSAL checks the state and the nonce; the app also checks the token's issuer,
+  audience, and tenant itself.
+- The roles in the token decide what a person may open: Agent or Administrator opens /agent,
+  and only Administrator opens /admin.
+- /graph-access tries two Graph calls as service-desk itself, and reports only whether each was
+  allowed. The app never returns what it read.
 
   GET /graph-access  ->  {"signIn": "ok", "users": "allowed", "groups": "refused"}
-
-It gets a new token for every request, so a grant or a revocation shows as soon as Entra
-issues tokens that reflect it. Python's standard library only, so nothing needs installing.
 """
 
 from __future__ import annotations
 
+import http.cookies
 import json
 import os
 import re
+import secrets
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import msal
+
 TENANT = os.environ.get("IDAC_TENANT_ID", "")
 CLIENT = os.environ.get("IDAC_CLIENT_ID", "")  # service-desk's client ID in this tenant
 IDENTITY = os.environ.get("IDAC_IDENTITY_CLIENT_ID", "")  # The managed identity's client ID
+AUTHORITY = f"https://login.microsoftonline.com/{TENANT}"
 GRAPH = "https://graph.microsoft.com/v1.0"
 EXCHANGE = "api://AzureADTokenExchange"
 
 # Each call needs one application permission: users needs User.Read.All, groups Group.Read.All.
 CALLS = {"users": "/users?$top=1&$select=id", "groups": "/groups?$top=1&$select=id"}
+# The roles that open each page. service-desk's file defines the roles.
+PAGES = {"/agent": {"Agent", "Administrator"}, "/admin": {"Administrator"}}
+COOKIE = "sid"
+LONGEST_FORM = 64 * 1024  # Entra's answer is far smaller.
+
+# Sign-ins in progress and signed-in people, in memory. The app runs as one replica at most, and
+# everyone signs in again when it restarts.
+SESSIONS: dict[str, dict] = {}
+LOCK = threading.Lock()
 
 
 def send(url: str, data: bytes | None = None, headers: dict | None = None) -> tuple[int, dict]:
@@ -56,6 +76,12 @@ def identity_token() -> str:
     return body["access_token"]
 
 
+def entra_code(text: str) -> str:
+    """Only Entra's error code, such as AADSTS50105, which names the reason."""
+    found = re.search(r"AADSTS\d+", text or "")
+    return found.group() if found else ""
+
+
 def app_token() -> str:
     """A new token as service-desk, exchanged for the managed identity's."""
     form = {
@@ -65,16 +91,10 @@ def app_token() -> str:
         "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
         "client_assertion": identity_token(),
     }
-    status, body = send(
-        f"https://login.microsoftonline.com/{TENANT}/oauth2/v2.0/token",
-        urllib.parse.urlencode(form).encode(),
-    )
+    status, body = send(f"{AUTHORITY}/oauth2/v2.0/token", urllib.parse.urlencode(form).encode())
     if status != 200:
-        # Only Entra's error code, such as AADSTS70021, which names the reason.
-        code = re.search(r"AADSTS\d+", body.get("error_description", ""))
-        raise RuntimeError(
-            f"Entra refused the sign-in (HTTP {status} {code.group() if code else ''})"
-        )
+        code = entra_code(body.get("error_description", ""))
+        raise RuntimeError(f"Entra refused the sign-in (HTTP {status} {code})")
     return body["access_token"]
 
 
@@ -90,21 +110,140 @@ def graph_access() -> dict:
     return result
 
 
+def claims_problem(claims: dict) -> str | None:
+    """Why a signed-in person's token is not one this app accepts, or None if it is."""
+    if claims.get("iss") != f"{AUTHORITY}/v2.0":
+        return "the token was issued by another tenant or authority"
+    if claims.get("aud") != CLIENT:
+        return "the token is for another application"
+    if claims.get("tid") != TENANT:
+        return "the token is from another tenant"
+    return None
+
+
+def allowed(path: str, roles: list[str]) -> bool:
+    return bool(PAGES[path] & set(roles))
+
+
+def confidential() -> msal.ConfidentialClientApplication:
+    """service-desk, with its managed identity's token as its credential."""
+    return msal.ConfidentialClientApplication(
+        CLIENT, authority=AUTHORITY, client_credential={"client_assertion": identity_token}
+    )
+
+
 class Handler(BaseHTTPRequestHandler):
+    cookie = ""
+
     def do_GET(self) -> None:  # The name http.server calls.
-        if self.path == "/graph-access":
-            status, body = 200, graph_access()
-        elif self.path == "/":
-            status, body = 200, {"app": "service-desk sample", "try": "/graph-access"}
-        else:
-            status, body = 404, {"error": "not found"}
+        url = urllib.parse.urlsplit(self.path)
+        session = self.session()  # Only a sign-in starts a new one.
+        if url.path == "/graph-access":
+            return self.reply(200, graph_access())
+        if url.path == "/":
+            pages = ["/login", "/me", "/agent", "/admin", "/logout", "/graph-access"]
+            return self.reply(200, {"app": "service-desk sample", "pages": pages})
+        if url.path == "/login":
+            return self.login(session if session is not None else self.session(start=True))
+        if url.path == "/logout":
+            if session is not None:
+                session.clear()
+            back = urllib.parse.quote(f"{self.base()}/", safe="")
+            return self.redirect(f"{AUTHORITY}/oauth2/v2.0/logout?post_logout_redirect_uri={back}")
+        if url.path in ("/me", *PAGES):
+            user = (session or {}).get("user")
+            if user is None:
+                return self.redirect("/login")
+            if url.path == "/me":
+                return self.reply(200, {"signedIn": True, **user})
+            if not allowed(url.path, user["roles"]):
+                needed = " or ".join(sorted(PAGES[url.path]))
+                return self.reply(403, {"page": url.path, "refused": f"needs the role {needed}"})
+            return self.reply(200, {"page": url.path, "allowed": True})
+        return self.reply(404, {"error": "not found"})
+
+    def do_POST(self) -> None:  # Entra posts its answer to a sign-in here.
+        if urllib.parse.urlsplit(self.path).path != "/signin-oidc":
+            return self.reply(404, {"error": "not found"})
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > LONGEST_FORM:
+            return self.reply(413, {"refused": "the form is too large"})
+        form = self.rfile.read(length).decode("utf-8", "replace")
+        self.signed_in(self.session() or {}, dict(urllib.parse.parse_qsl(form)))
+
+    def base(self) -> str:
+        # Container Apps passes the address it was asked for. Entra refuses any other.
+        return f"https://{self.headers.get('Host', '')}"
+
+    def login(self, session: dict) -> None:
+        flow = confidential().initiate_auth_code_flow(
+            scopes=["User.Read"],
+            redirect_uri=f"{self.base()}/signin-oidc",
+            response_mode="form_post",
+        )
+        session["flow"] = flow  # Holds the state, the nonce, and the PKCE verifier.
+        self.redirect(flow["auth_uri"])
+
+    def signed_in(self, session: dict, answer: dict) -> None:
+        flow = session.pop("flow", None)
+        if flow is None:
+            return self.reply(400, {"refused": "no sign-in was started here"})
+        try:
+            result = confidential().acquire_token_by_auth_code_flow(flow, answer)
+        except ValueError:
+            return self.reply(400, {"refused": "the state did not match the sign-in started here"})
+        if "error" in result:
+            code = entra_code(result.get("error_description", ""))
+            return self.reply(401, {"refused": result["error"], "code": code})
+        claims = result.get("id_token_claims") or {}
+        if problem := claims_problem(claims):
+            return self.reply(401, {"refused": problem})
+        session["user"] = {
+            "roles": sorted(claims.get("roles", [])),
+            "issuer": claims["iss"],
+            "audience": claims["aud"],
+            "tenant": claims["tid"],
+        }
+        self.redirect("/me")
+
+    def session(self, start: bool = False) -> dict | None:
+        """This browser's session, or a new one when a sign-in starts."""
+        try:
+            cookie = http.cookies.SimpleCookie(self.headers.get("Cookie", ""))
+        except http.cookies.CookieError:
+            cookie = http.cookies.SimpleCookie()
+        key = cookie[COOKIE].value if COOKIE in cookie else ""
+        with LOCK:
+            if key in SESSIONS:
+                return SESSIONS[key]
+            if not start:
+                return None
+            self.cookie = secrets.token_urlsafe(32)
+            SESSIONS[self.cookie] = {}
+            return SESSIONS[self.cookie]
+
+    def redirect(self, location: str) -> None:
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.finish_headers(0)
+
+    def reply(self, status: int, body: dict) -> None:
         data = json.dumps(body).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
+        self.finish_headers(len(data))
         self.wfile.write(data)
+
+    def finish_headers(self, length: int) -> None:
+        self.send_header("Cache-Control", "no-store")
+        if self.cookie:  # Only when this request started a session.
+            # SameSite=None, so the browser sends it with Entra's posted answer. The state that
+            # MSAL checks is what ties that answer to this sign-in.
+            self.send_header(
+                "Set-Cookie", f"{COOKIE}={self.cookie}; Path=/; Secure; HttpOnly; SameSite=None"
+            )
+        self.send_header("Content-Length", str(length))
+        self.end_headers()
 
 
 if __name__ == "__main__":
