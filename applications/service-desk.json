@@ -5,6 +5,8 @@
   "technicalOwner": "identity-team",
   "lifecycle": "active",
   "createdFrom": "registration",
+  "signOn": { "mode": "oidc" },
+  "roles": ["Agent", "Administrator"],
   "graphPermissions": [
     {
       "value": "User.Read.All",
@@ -19,18 +21,27 @@
       "reviewBy": "2027-06-30"
     }
   ],
-  "checks": ["checks/service-desk/graph-access.py"],
+  "checks": ["checks/service-desk/graph-access.py", "checks/service-desk/sign-in.py"],
   "environments": {
     "dev": {
-      "redirectUris": ["https://service-desk.dev.barndogcorp.com/signin-oidc"],
+      "redirectUris": [
+        "https://service-desk.greendune-3693a1aa.eastus.azurecontainerapps.io/signin-oidc",
+        "https://service-desk.greendune-3693a1aa.eastus.azurecontainerapps.io/"
+      ],
       "managedIdentity": "b905625c-9c46-4fa3-bf76-737d8f695c3c"
     },
     "test": {
-      "redirectUris": ["https://service-desk.test.barndogcorp.com/signin-oidc"],
+      "redirectUris": [
+        "https://service-desk.wittypebble-aebdc2f8.eastus.azurecontainerapps.io/signin-oidc",
+        "https://service-desk.wittypebble-aebdc2f8.eastus.azurecontainerapps.io/"
+      ],
       "managedIdentity": "4a186342-693f-4a61-afa8-3cf7adbd14d3"
     },
     "prod": {
-      "redirectUris": ["https://service-desk.barndogcorp.com/signin-oidc"],
+      "redirectUris": [
+        "https://service-desk.bravemoss-92865785.eastus.azurecontainerapps.io/signin-oidc",
+        "https://service-desk.bravemoss-92865785.eastus.azurecontainerapps.io/"
+      ],
       "managedIdentity": "9c182b3a-0310-49a4-9e2d-094711134454"
     }
   }

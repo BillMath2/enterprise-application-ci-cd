@@ -86,6 +86,7 @@ output "applications" {
       client_id                   = app.client_id
       object_id                   = app.object_id
       service_principal_object_id = app.service_principal_object_id
+      signing_certificates        = app.signing_certificates
     }
   }
 }

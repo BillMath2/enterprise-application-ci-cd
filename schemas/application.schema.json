@@ -65,11 +65,40 @@
         }
       }
     },
+    "signingCertificates": {
+      "type": "array",
+      "description": "SAML signing certificates, made in each tenant. Exactly one is active. See docs/runbooks/rotate-a-saml-certificate.md.",
+      "minItems": 1,
+      "maxItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "expires",
+          "active"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,39}$"
+          },
+          "expires": {
+            "type": "string",
+            "format": "date"
+          },
+          "active": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
     "roles": {
       "type": "array",
+      "description": "The application's roles, for a registered application. Each is a role value, as tokens carry it.",
       "items": {
         "type": "string",
-        "minLength": 1
+        "pattern": "^[A-Za-z][A-Za-z0-9._-]{0,99}$"
       },
       "uniqueItems": true
     },
@@ -145,6 +174,17 @@
               "type": "string",
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "description": "The principal ID of a user-assigned managed identity in this tenant that may sign in as this application, so it needs no secret."
+            },
+            "entityId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "description": "A SAML application's identifier, as the service it signs in to expects it."
+            },
+            "signOnUrl": {
+              "type": "string",
+              "pattern": "^https://[^\\s]+$",
+              "description": "Where a SAML sign-in starts, at the service it signs in to."
             }
           }
         },
@@ -169,6 +209,17 @@
               "type": "string",
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "description": "The principal ID of a user-assigned managed identity in this tenant that may sign in as this application, so it needs no secret."
+            },
+            "entityId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "description": "A SAML application's identifier, as the service it signs in to expects it."
+            },
+            "signOnUrl": {
+              "type": "string",
+              "pattern": "^https://[^\\s]+$",
+              "description": "Where a SAML sign-in starts, at the service it signs in to."
             }
           }
         },
@@ -193,6 +244,17 @@
               "type": "string",
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "description": "The principal ID of a user-assigned managed identity in this tenant that may sign in as this application, so it needs no secret."
+            },
+            "entityId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "description": "A SAML application's identifier, as the service it signs in to expects it."
+            },
+            "signOnUrl": {
+              "type": "string",
+              "pattern": "^https://[^\\s]+$",
+              "description": "Where a SAML sign-in starts, at the service it signs in to."
             }
           }
         }

@@ -12,6 +12,8 @@ MANAGED_TYPES = {
     "azuread_service_principal",
     # Phase 3: an application trusts the managed identity its file names.
     "azuread_application_federated_identity_credential",
+    # Phase 4: the certificates a SAML application's answers are signed with.
+    "azuread_service_principal_token_signing_certificate",
 }
 APPLICATION_TYPES = {"azuread_application", "azuread_service_principal"}
 KEY_PREFIX = "idac:"
@@ -64,9 +66,10 @@ def summary(change: dict) -> str:
 
 
 def object_id(change: dict) -> str | None:
-    """The Entra ID of what a change touches. A trust has a credential ID instead."""
+    """The Entra ID of what a change touches. A trust has a credential ID instead, and a
+    signing certificate the key ID of its signing key."""
     before = change["before"] or {}
-    return before.get("object_id") or before.get("credential_id")
+    return before.get("object_id") or before.get("credential_id") or before.get("key_id")
 
 
 def check(
