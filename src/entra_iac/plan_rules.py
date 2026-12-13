@@ -7,7 +7,12 @@ import json
 from datetime import date
 
 # Only these may be created or changed. Add a type when a phase needs it.
-MANAGED_TYPES = {"azuread_application", "azuread_service_principal"}
+MANAGED_TYPES = {
+    "azuread_application",
+    "azuread_service_principal",
+    # Phase 3: an application trusts the managed identity its file names.
+    "azuread_application_federated_identity_credential",
+}
 APPLICATION_TYPES = {"azuread_application", "azuread_service_principal"}
 KEY_PREFIX = "idac:"
 # Terraform first names an application made from a template this way, and renames it in a

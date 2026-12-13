@@ -1,16 +1,21 @@
 name: Deploy one environment
 
-# Called by release.yml, once for each tenant. "verified" is empty unless every check passed.
+# Called by release.yml, once for each tenant. "verified" is empty unless every check passed,
+# including each application's own checks.
 on:
   workflow_call:
     inputs:
       environment:
         type: string
         required: true
+      fail_checks:
+        description: Make this tenant's application checks fail on purpose, to prove the gate
+        type: boolean
+        default: false
     outputs:
       verified:
-        description: '"true" only if this environment was planned, deployed, and verified'
-        value: ${{ jobs.verify.outputs.verified }}
+        description: '"true" only if this environment was planned, changed, verified, and checked'
+        value: ${{ jobs.app-checks.outputs.verified }}
 
 permissions: {}
 
@@ -29,6 +34,8 @@ jobs:
     outputs:
       deploy_changes: ${{ steps.plan.outputs.deploy_changes }}
       deploy_digest: ${{ steps.plan.outputs.deploy_digest }}
+      consent_changes: ${{ steps.plan.outputs.consent_changes }}
+      consent_digest: ${{ steps.plan.outputs.consent_digest }}
       planned_at: ${{ steps.plan.outputs.planned_at }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -65,9 +72,37 @@ jobs:
           DEPLOY_DIGEST: ${{ needs.plan.outputs.deploy_digest }}
           PLANNED_AT: ${{ needs.plan.outputs.planned_at }}
 
+  # Grants and revokes Graph permissions, after deploy so that a new application exists. It runs
+  # when the plan has grants for it even if deploy had nothing to do, and needs an approval in
+  # Test and Prod: this identity is equivalent to a Global Administrator.
+  consent:
+    needs: [plan, deploy]
+    if: >-
+      !cancelled() && needs.plan.outputs.consent_changes == 'true' &&
+      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: ${{ inputs.environment }}-consent
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # Needed to compare this commit with earlier releases.
+      - uses: ./.github/actions/setup
+      - run: python -m entra_iac pipeline consent "$TARGET"
+        env:
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          STATE_STORAGE_ACCOUNT: ${{ vars.STATE_STORAGE_ACCOUNT }}
+          CONSENT_DIGEST: ${{ needs.plan.outputs.consent_digest }}
+          PLANNED_AT: ${{ needs.plan.outputs.planned_at }}
+
   # Always runs, because GitHub counts a skipped job as a success.
   verify:
-    needs: [plan, deploy]
+    needs: [plan, deploy, consent]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -77,6 +112,7 @@ jobs:
       id-token: write
     outputs:
       verified: ${{ steps.verify.outputs.verified }}
+      applications: ${{ steps.verify.outputs.applications }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,3 +127,27 @@ jobs:
           PLAN_RESULT: ${{ needs.plan.result }}
           DEPLOY_RESULT: ${{ needs.deploy.result }}
           DEPLOY_CHANGES: ${{ needs.plan.outputs.deploy_changes }}
+          CONSENT_RESULT: ${{ needs.consent.result }}
+          CONSENT_CHANGES: ${{ needs.plan.outputs.consent_changes }}
+
+  # Each application's own checks. No GitHub environment and no id-token permission, so
+  # nothing here can sign in to any tenant: a check reaches its application from outside.
+  app-checks:
+    needs: verify
+    if: needs.verify.outputs.verified == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      verified: ${{ steps.checks.outputs.verified }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - id: checks
+        run: python -m entra_iac app-checks "$TARGET"
+        env:
+          APPLICATIONS: ${{ needs.verify.outputs.applications }}
+          FAIL_CHECKS: ${{ inputs.fail_checks }}

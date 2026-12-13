@@ -3,12 +3,23 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from entra_iac import pipeline, plan_rules, repository
+from entra_iac import grants, pipeline, plan_rules, repository
 from entra_iac.bootstrap import Result, Shell
 from entra_iac.pipeline import Job, PipelineError
 
 NOW = datetime(2026, 12, 11, 12, tzinfo=UTC)
 NEW, OLD = "a" * 40, "b" * 40
+# Every grant the files ask for, and no other: what verify expects to read back.
+GRANTED = grants.State(
+    None,
+    {},
+    {
+        "saml-demo": grants.NOTHING,
+        "service-desk": grants.Found({"User.Read.All": "a1"}, "g1", frozenset({"User.Read"})),
+        "service-desk-scim": grants.NOTHING,
+    },
+    [],
+)
 CREATE = {
     "address": 'module.application["service-desk"].azuread_application.this',
     "mode": "managed",
@@ -65,11 +76,25 @@ def waits(monkeypatch):
 def make(root, tmp_path, monkeypatch):
     repo, _ = repository.load(root)
     dev = repo.environments["dev"]
+    # Until the bootstrap records it, give the consent identity a stand-in client ID.
+    dev["clientIds"].setdefault("consent", "00000000-0000-0000-0000-00000000c0c0")
 
-    def build(identity="deploy", changes=(CREATE,), evidence=None, existing=(), env=None, **shell):
+    def build(
+        identity="deploy",
+        changes=(CREATE,),
+        evidence=None,
+        existing=(),
+        env=None,
+        state=GRANTED,
+        **shell,
+    ):
         saved = evidence or FakeEvidence()
         monkeypatch.setattr(Job, "evidence", property(lambda self: saved))
         monkeypatch.setattr(Job, "applications", lambda self: list(existing))
+        states = state if isinstance(state, list) else [state]
+        monkeypatch.setattr(
+            Job, "grant_state", lambda self: states.pop(0) if len(states) > 1 else states[0]
+        )
         found = plan_rules.changes({"resource_changes": [CREATE]})
         values = {
             "AZURE_TENANT_ID": dev["tenantId"],
@@ -80,10 +105,13 @@ def make(root, tmp_path, monkeypatch):
             "GITHUB_RUN_ATTEMPT": "1",
             "GITHUB_OUTPUT": str(tmp_path / "output"),
             "DEPLOY_DIGEST": plan_rules.digest(found),
+            "CONSENT_DIGEST": states[0].digest,
             "PLANNED_AT": NOW.isoformat(),
             "PLAN_RESULT": "success",
             "DEPLOY_RESULT": "success",
             "DEPLOY_CHANGES": "true",
+            "CONSENT_RESULT": "skipped",
+            "CONSENT_CHANGES": "false",
             **(env or {}),
         }
         job = Job(root, repo, "dev", identity, values, FakeShell(list(changes), **shell), NOW)
@@ -192,6 +220,7 @@ def test_failed_apply_keeps_details_private(make):
 )
 def test_verify_only_trusts_the_right_results(plan, deploy, changes, passes):
     env = {"PLAN_RESULT": plan, "DEPLOY_RESULT": deploy, "DEPLOY_CHANGES": changes}
+    env |= {"CONSENT_RESULT": "skipped", "CONSENT_CHANGES": "false"}
     assert (pipeline.jobs_problem(env) is None) is passes
 
 
@@ -215,7 +244,9 @@ def graph(monkeypatch, **changed):
         if url.endswith("/owners?$select=id"):
             return 200, json.dumps({"value": changed.get("owners", [{"id": DEPLOY}])}).encode()
         if url.endswith("/federatedIdentityCredentials"):
-            return 200, json.dumps({"value": changed.get("trusts", [])}).encode()
+            item = url.split("/applications/")[1].split("/")[0]
+            trusts = changed.get("trusts_of", {}).get(item, changed.get("trusts", []))
+            return 200, json.dumps({"value": trusts}).encode()
         return 200, json.dumps({**app, **changed.get("app", {})}).encode()
 
     monkeypatch.setattr(pipeline.signin, "call", call)
@@ -240,10 +271,243 @@ FOUND = ALL[1]
 def test_verify_passes_for_correct_applications(make, monkeypatch, tmp_path, capsys):
     graph(monkeypatch)
     pipeline.verify(make("read", changes=(), existing=ALL)[0])
-    assert output(tmp_path) == {"verified": "true"}
+    result = output(tmp_path)
+    assert result["verified"] == "true"
+    # The applications' own checks get these IDs, because their job cannot sign in to look.
+    ids = json.loads(result["applications"])
+    assert ids["service-desk"] == {"application": "2", "client": "c2", "enterprise": "s2"}
+    assert sorted(ids) == ["saml-demo", "service-desk", "service-desk-scim"]
     out = capsys.readouterr().out
     assert "service-desk: application 2, client c2, enterprise s2" in out
     assert out.count("its enterprise application is listed and requires access to be given") == 3
+    assert "service-desk: granted User.Read (delegated), User.Read.All (application)" in out
+    assert "saml-demo: granted no Graph permissions" in out
+
+
+IDENTITY = "00000000-0000-0000-0000-0000000000ee"
+TRUST = {
+    "issuer": "https://login.microsoftonline.com/bae113fe-c5a7-4575-8bc6-83b53fc19e4d/v2.0",
+    "subject": IDENTITY,
+    "audiences": ["api://AzureADTokenExchange"],
+}
+
+
+def trusting(make, **options):
+    job = make("read", changes=(), existing=ALL, **options)[0]
+    job.repo.applications["service-desk"]["environments"]["dev"]["managedIdentity"] = IDENTITY
+    return job
+
+
+def test_an_application_may_trust_the_managed_identity_its_file_names(
+    make, monkeypatch, tmp_path, capsys
+):
+    graph(monkeypatch, trusts_of={"2": [TRUST]})
+    pipeline.verify(trusting(make))
+    assert output(tmp_path)["verified"] == "true"
+    assert (
+        "service-desk: trusts only the managed identity its file names" in capsys.readouterr().out
+    )
+
+
+@pytest.mark.parametrize(
+    "trusts",
+    [
+        [{**TRUST, "subject": "00000000-0000-0000-0000-0000000000ff"}],
+        [{**TRUST, "issuer": "https://token.actions.githubusercontent.com"}],
+        [{**TRUST, "issuer": TRUST["issuer"].replace("bae113fe", "221d9498")}],
+        [{**TRUST, "audiences": ["api://AzureADTokenExchange", "api://other"]}],
+        [TRUST, {**TRUST, "subject": "00000000-0000-0000-0000-0000000000ff"}],
+    ],
+)
+def test_any_other_trust_is_refused(make, monkeypatch, tmp_path, trusts):
+    graph(monkeypatch, trusts_of={"2": trusts})
+    with pytest.raises(PipelineError, match="service-desk: trusts an outside identity"):
+        pipeline.verify(trusting(make))
+    assert output(tmp_path) == {}
+
+
+def test_an_application_whose_file_names_no_identity_trusts_none(make, monkeypatch, tmp_path):
+    graph(monkeypatch, trusts_of={"1": [TRUST]})
+    with pytest.raises(PipelineError, match="saml-demo: trusts an outside identity"):
+        pipeline.verify(trusting(make))
+
+
+# Grants
+
+GRANT = grants.change("service-desk", "grant", "application", "User.Read.All")
+GRAPH_SP = grants.Graph("g", {"User.Read.All": "r1"}, {"User.Read": "u1"})
+TARGET = grants.Target("s2", "c2")
+PLANNED = grants.State(
+    GRAPH_SP,
+    {"service-desk": TARGET},
+    {**GRANTED.found, "service-desk": grants.Found({}, "g1", frozenset({"User.Read"}))},
+    [GRANT],
+)
+
+
+def test_verify_fails_while_grants_differ_from_the_files(make, monkeypatch, tmp_path):
+    graph(monkeypatch)
+    with pytest.raises(PipelineError, match="grants differ .*: grant service-desk: User.Read.All"):
+        pipeline.verify(make("read", changes=(), existing=ALL, state=PLANNED)[0])
+    assert output(tmp_path) == {}
+
+
+@pytest.mark.parametrize(
+    ("result", "changes", "passes"),
+    [
+        ("success", "true", True),
+        ("skipped", "false", True),
+        ("skipped", "true", False),
+        ("failure", "true", False),
+        ("cancelled", "true", False),
+    ],
+)
+def test_verify_needs_the_consent_job_to_have_done_its_part(result, changes, passes):
+    env = {"PLAN_RESULT": "success", "DEPLOY_RESULT": "skipped", "DEPLOY_CHANGES": "false"}
+    env |= {"CONSENT_RESULT": result, "CONSENT_CHANGES": changes}
+    assert (pipeline.jobs_problem(env) is None) is passes
+
+
+def test_plan_passes_on_the_grants_to_make(make, tmp_path, capsys):
+    job, saved = make("read", state=PLANNED)
+    pipeline.plan(job)
+    result = output(tmp_path)
+    assert result["consent_changes"] == "true"
+    assert result["consent_digest"] == PLANNED.digest
+    assert saved.saved["plans/1-1/consent.json"]["changes"] == [
+        {
+            "api": "Microsoft Graph",
+            **GRANT,
+            "tier": "sensitive",
+            "justification": "Look up the person who raised a request",
+            "reviewBy": "2027-06-30",
+        }
+    ]
+    assert "grant service-desk: User.Read.All (application), sensitive" in capsys.readouterr().out
+
+
+def test_no_grants_to_make_skips_the_consent_job(make, tmp_path):
+    pipeline.plan(make("read", changes=())[0])
+    assert output(tmp_path)["consent_changes"] == "false"
+
+
+def test_a_failed_read_of_any_grant_stops_the_plan(make, tmp_path, monkeypatch):
+    job, _ = make("read")
+
+    def unreadable(self):
+        raise grants.GrantError(
+            "could not read delegated grants (HTTP 403), so the plan is incomplete"
+        )
+
+    monkeypatch.setattr(Job, "grant_state", unreadable)
+    with pytest.raises(grants.GrantError, match="the plan is incomplete"):
+        pipeline.plan(job)
+    assert output(tmp_path) == {}
+    # It stops the run like any other refusal: GrantError is a RuntimeError.
+    assert issubclass(grants.GrantError, RuntimeError)
+
+
+def consent_job(make, monkeypatch, states, **options):
+    """The consent job, with what it would send to Entra recorded instead."""
+    applied = []
+
+    def apply(token, state, record):
+        for item in state.changes:
+            record(item)
+            applied.append(item)
+
+    monkeypatch.setattr(pipeline.grants, "apply", apply)
+    monkeypatch.setattr(Job, "token", lambda self, resource: "token")
+    if "evidence" in options:
+        folder, commit = options["evidence"]
+        options["evidence"] = FakeEvidence(f"{folder}/{commit}/1-1/started.json")
+    job, saved = make("consent", state=states, **options)
+    return job, saved, applied
+
+
+def test_consent_grants_what_was_planned_and_reads_it_back(make, monkeypatch, capsys):
+    job, saved, applied = consent_job(make, monkeypatch, [PLANNED, GRANTED])
+    pipeline.consent(job)
+    assert applied == [GRANT]
+    record = f"consents/{NEW}/1-1"
+    assert list(saved.saved) == [f"{record}/{n}.json" for n in ("started", "journal", "finished")]
+    # Every request records the API, permission, type, reason, and review date.
+    [entry] = saved.saved[f"{record}/journal.json"]
+    assert entry["api"] == "Microsoft Graph" and entry["reviewBy"] == "2027-06-30"
+    assert "grant service-desk: User.Read.All (application)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("options", "reason"),
+    [
+        ({"env": {"CONSENT_DIGEST": "other"}}, "changed after the plan"),
+        ({"env": {"PLANNED_AT": (NOW - timedelta(hours=25)).isoformat()}}, "24 hours"),
+        ({"ancestor": False, "evidence": ("consents", OLD)}, "newer or unrelated"),
+        ({"ancestor": False, "evidence": ("deployments", OLD)}, "newer or unrelated"),
+    ],
+)
+def test_consent_refuses_before_granting_anything(make, monkeypatch, options, reason):
+    job, saved, applied = consent_job(make, monkeypatch, [PLANNED], **options)
+    with pytest.raises(PipelineError, match=reason):
+        pipeline.consent(job)
+    assert applied == []
+    assert not [n for n in saved.saved if n.startswith(f"consents/{NEW}")]
+
+
+@pytest.mark.parametrize(
+    ("permission", "reason"),
+    [
+        ("AppRoleAssignment.ReadWrite.All", "is blocked"),
+        ("Sites.FullControl.All", "is not on the allowlist"),
+    ],
+)
+def test_consent_refuses_what_ci_should_have_refused(make, monkeypatch, permission, reason):
+    asked = grants.change("service-desk", "grant", "application", permission)
+    state = grants.State(GRAPH_SP, PLANNED.targets, PLANNED.found, [asked])
+    job, _, applied = consent_job(make, monkeypatch, [state])
+    with pytest.raises(PipelineError, match=f"permission {permission} .*{reason}"):
+        pipeline.consent(job)
+    assert applied == []
+
+
+def test_a_revocation_is_never_refused_by_the_allowlist(make, monkeypatch):
+    revoke = grants.change("service-desk", "revoke", "application", "Group.ReadWrite.All")
+    state = grants.State(GRAPH_SP, PLANNED.targets, PLANNED.found, [revoke])
+    job, _, applied = consent_job(make, monkeypatch, [state, GRANTED])
+    pipeline.consent(job)
+    assert applied == [revoke]
+
+
+def test_consent_never_grants_to_the_pipelines_own_identities(make, monkeypatch, root):
+    deploy_client = repository.load(root)[0].environments["dev"]["clientIds"]["deploy"]
+    own = {"service-desk": grants.Target("s2", deploy_client)}
+    state = grants.State(GRAPH_SP, own, PLANNED.found, [GRANT])
+    job, _, applied = consent_job(make, monkeypatch, [state])
+    with pytest.raises(PipelineError, match="one of the pipeline's identities"):
+        pipeline.consent(job)
+    assert applied == []
+
+
+def test_consent_keeps_its_record_when_entra_refuses(make, monkeypatch):
+    job, saved, _ = consent_job(make, monkeypatch, [PLANNED])
+
+    def refused(token, state, record):
+        record(GRANT)
+        raise grants.GrantError("Entra refused to grant service-desk: User.Read.All (HTTP 403)")
+
+    monkeypatch.setattr(pipeline.grants, "apply", refused)
+    with pytest.raises(grants.GrantError):
+        pipeline.consent(job)
+    assert saved.saved[f"consents/{NEW}/1-1/journal.json"][0]["permission"] == "User.Read.All"
+    assert f"consents/{NEW}/1-1/finished.json" not in saved.saved
+
+
+def test_a_grant_that_cannot_be_read_back_fails(make, monkeypatch, waits):
+    job, saved, _ = consent_job(make, monkeypatch, [PLANNED])
+    with pytest.raises(PipelineError, match="not confirmed: grant service-desk: User.Read.All"):
+        pipeline.consent(job)
+    assert sum(waits) <= 60
+    assert f"consents/{NEW}/1-1/finished.json" not in saved.saved
 
 
 @pytest.mark.parametrize(
@@ -321,7 +585,7 @@ def test_verify_waits_for_a_new_enterprise_application_to_appear(
 
     monkeypatch.setattr(pipeline.signin, "call", call)
     pipeline.verify(make("read", changes=(), existing=ALL)[0])
-    assert output(tmp_path) == {"verified": "true"}
+    assert output(tmp_path)["verified"] == "true"
     assert waits == [10]
 
 
@@ -336,7 +600,7 @@ def test_verify_waits_for_a_new_application_to_appear(make, monkeypatch, tmp_pat
     answers = iter([[], [], ALL])
     monkeypatch.setattr(Job, "applications", lambda self: next(answers))
     pipeline.verify(job)
-    assert output(tmp_path) == {"verified": "true"}
+    assert output(tmp_path)["verified"] == "true"
     assert waits == [10, 10]
 
 

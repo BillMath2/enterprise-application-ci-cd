@@ -1,0 +1,30 @@
+{
+  "about": "Microsoft Graph's own IDs for the permissions an application may ask for. They are the same in every tenant, and each plan checks them against Microsoft Graph. An application permission is an app role; a delegated permission is a scope.",
+  "permissions": {
+    "Group.Read.All": {
+      "application": "5b567255-7703-4780-807c-7be8301ae99b",
+      "delegated": "5f8c59db-677d-491f-a6b8-5f174b11ec1d"
+    },
+    "Group.ReadWrite.All": {
+      "application": "62a82d76-70ea-41e2-9197-370581804d09",
+      "delegated": "4e46008b-f24c-477d-8fff-7bb4ec7aafe0"
+    },
+    "Mail.Read": {
+      "application": "810c84a8-4a9e-49e6-bf7d-12d183f40d01",
+      "delegated": "570282fd-fa5c-430d-a7fd-fc8dc98a9dca"
+    },
+    "User.Read": {
+      "delegated": "e1fe6dd8-ba31-4d61-89e7-88639da4683d"
+    },
+    "User.Read.All": {
+      "application": "df021288-bdef-4463-88db-98f22de89214",
+      "delegated": "a154be20-db9c-4678-8ab7-66f6cc099a59"
+    },
+    "openid": {
+      "delegated": "37f7f235-527c-4136-accd-4a02d197296e"
+    },
+    "profile": {
+      "delegated": "14dad69e-099b-42c9-810b-d002981feec1"
+    }
+  }
+}

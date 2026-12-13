@@ -5,6 +5,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      fail_dev_checks:
+        description: Make Dev's application checks fail on purpose, to show the release stops there
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -13,6 +18,8 @@ jobs:
     uses: ./.github/workflows/deploy-environment.yml
     with:
       environment: dev
+      # Empty on a push, so false. It can only stop a release, never let one through.
+      fail_checks: ${{ inputs.fail_dev_checks == true }}
     # A called workflow cannot have more access than its caller gives it.
     permissions:
       contents: read
@@ -23,7 +30,7 @@ jobs:
       cancel-in-progress: false
       queue: max
 
-  # Starts only after the tenant before it was planned, deployed, and verified.
+  # Starts only after the tenant before it was planned, changed, verified, and checked.
   test:
     needs: dev
     if: needs.dev.outputs.verified == 'true'
@@ -38,7 +45,7 @@ jobs:
       cancel-in-progress: false
       queue: max
 
-  # Starts only after the tenant before it was planned, deployed, and verified.
+  # Starts only after the tenant before it was planned, changed, verified, and checked.
   prod:
     needs: test
     if: needs.test.outputs.verified == 'true'

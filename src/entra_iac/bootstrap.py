@@ -446,6 +446,9 @@ def record(root: Path, environment: str, ids: dict) -> None:
 # GitHub
 
 
+IDENTITIES = ("read", "deploy", "consent")
+
+
 def github_environments(target: Target, client_ids: dict, owner_id: int) -> dict[str, dict]:
     """The settings each GitHub environment must have."""
     return {
@@ -460,15 +463,18 @@ def github_environments(target: Target, client_ids: dict, owner_id: int) -> dict
         for name, identity, approval in (
             (f"{target.environment}-read", "read", False),
             (target.environment, "deploy", target.environment == "prod"),
+            # Granting permissions is approved in Test too, as a rehearsal for Prod.
+            (f"{target.environment}-consent", "consent", target.environment != "dev"),
         )
     }
 
 
 def github(shell: Shell, target: Target, manifest: dict, repository: str, apply: bool) -> None:
-    if not (client_ids := manifest.get("clientIds")):
+    client_ids = manifest.get("clientIds") or {}
+    if missing := [i for i in IDENTITIES if i not in client_ids]:
         if apply:
-            raise BootstrapError("run the identities step first")
-        client_ids = {"read": "(not created yet)", "deploy": "(not created yet)"}
+            raise BootstrapError(f"run the identities step first: no {', '.join(missing)}")
+        client_ids = {i: client_ids.get(i, "(not created yet)") for i in IDENTITIES}
     owner_id = json.loads(shell.ok("gh", "api", f"repos/{repository}"))["owner"]["id"]
     for name, wanted in github_environments(target, client_ids, owner_id).items():
         approval = "needs your approval, with no bypass" if wanted["reviewers"] else "no approval"

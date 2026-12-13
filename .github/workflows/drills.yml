@@ -137,6 +137,27 @@ jobs:
           AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
           STATE_STORAGE_ACCOUNT: ${{ vars.STATE_STORAGE_ACCOUNT }}
 
+  # idac-consent is handed grants CI should have refused, as if CI had been bypassed, and must
+  # refuse them before it asks Entra for anything. It grants nothing.
+  consent:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: dev-consent
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # Needed to compare this commit with earlier releases.
+      - uses: ./.github/actions/setup
+      - run: python -m entra_iac drill consent
+        env:
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          STATE_STORAGE_ACCOUNT: ${{ vars.STATE_STORAGE_ACCOUNT }}
+
   # Removes the stand-ins even if a check failed. A half-made one would stop every release in Dev.
   orphan-remove:
     needs: [orphan-create, orphan-check, credentials]

@@ -5,6 +5,21 @@
   "technicalOwner": "identity-team",
   "lifecycle": "active",
   "createdFrom": "registration",
+  "graphPermissions": [
+    {
+      "value": "User.Read.All",
+      "type": "application",
+      "justification": "Look up the person who raised a request",
+      "reviewBy": "2027-06-30"
+    },
+    {
+      "value": "User.Read",
+      "type": "delegated",
+      "justification": "Read the profile of the person who signs in, from Phase 4",
+      "reviewBy": "2027-06-30"
+    }
+  ],
+  "checks": ["checks/service-desk/graph-access.py"],
   "environments": {
     "dev": {
       "redirectUris": ["https://service-desk.dev.barndogcorp.com/signin-oidc"]

@@ -24,13 +24,45 @@ def test_releases_wait_their_turn_and_verify_always_runs(root):
     for name, job in workflows(root)["release.yml"]["jobs"].items():
         wanted = {"group": f"entra-{name}", "cancel-in-progress": False, "queue": "max"}
         assert job["concurrency"] == wanted
-        assert job["with"] == {"environment": name}
+        assert job["with"]["environment"] == name
+        # Only Dev's checks can be made to fail on purpose, and only from a manual start.
+        drill = {"fail_checks": "${{ inputs.fail_dev_checks == true }}"} if name == "dev" else {}
+        assert job["with"] == {"environment": name, **drill}
     jobs = workflows(root)["deploy-environment.yml"]["jobs"]
     assert jobs["verify"]["if"] == "always()"
-    assert set(jobs["verify"]["needs"]) == set(jobs) - {"verify"}
-    # Only the job that deploys may use the identity that can deploy.
-    writers = [n for n, j in jobs.items() if not j["environment"].endswith("-read")]
-    assert writers == ["deploy"]
+    assert set(jobs["verify"]["needs"]) == set(jobs) - {"verify", "app-checks"}
+    # Only the job that deploys, and the one that grants, may use an identity that can write.
+    writers = {
+        n: j["environment"]
+        for n, j in jobs.items()
+        if "environment" in j and not j["environment"].endswith("-read")
+    }
+    assert writers == {
+        "deploy": "${{ inputs.environment }}",
+        "consent": "${{ inputs.environment }}-consent",
+    }
+
+
+def test_grants_follow_deploy_and_run_only_when_planned(root):
+    jobs = workflows(root)["deploy-environment.yml"]["jobs"]
+    consent = jobs["consent"]
+    assert consent["needs"] == ["plan", "deploy"]
+    assert "needs.plan.outputs.consent_changes == 'true'" in consent["if"]
+    assert "!contains(needs.*.result, 'failure')" in consent["if"]
+    verify = jobs["verify"]["steps"][-1]["env"]
+    assert verify["CONSENT_RESULT"] == "${{ needs.consent.result }}"
+
+
+def test_application_checks_cannot_sign_in_and_decide_the_release(root):
+    workflow = workflows(root)["deploy-environment.yml"]
+    checks = workflow["jobs"]["app-checks"]
+    assert checks["permissions"] == {"contents": "read"}
+    assert "environment" not in checks
+    assert checks["needs"] == "verify"
+    assert checks["if"] == "needs.verify.outputs.verified == 'true'"
+    # A release moves on only when this job says so.
+    verified = workflow[True]["workflow_call"]["outputs"]["verified"]["value"]
+    assert verified == "${{ jobs.app-checks.outputs.verified }}"
 
 
 def test_actions_are_pinned_to_a_commit(root):

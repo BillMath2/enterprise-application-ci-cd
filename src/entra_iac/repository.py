@@ -14,6 +14,8 @@ POLICIES = ("approved-removals", "permission-allowlist", "protected-objects")
 TEMPLATES = "terraform/modules/application/templates.json"
 # Microsoft's template for any application that is not in the gallery, named "Custom".
 NON_GALLERY = "8adf8e6e-67b2-4cf2-a259-e3dc5476c621"
+# Microsoft Graph's IDs for each permission an application may ask for. Terraform reads it too.
+GRAPH_PERMISSIONS = "terraform/modules/application/graph-permissions.json"
 
 
 @dataclass(frozen=True)
@@ -34,6 +36,10 @@ class Repository:
     policies: dict[str, dict] = field(default_factory=dict)
     # Keyed by template ID.
     templates: dict[str, dict] = field(default_factory=dict)
+    # Keyed by permission name, then "application" or "delegated".
+    graph_permissions: dict[str, dict] = field(default_factory=dict)
+    # The folder it was read from, so that scripts the manifests name can be found.
+    root: Path | None = None
 
 
 def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
@@ -61,7 +67,7 @@ def _read(path: Path, schema: Path, label: str) -> tuple[dict | None, list[Probl
 
 
 def load(root: Path) -> tuple[Repository, list[Problem]]:
-    repository, problems = Repository(), []
+    repository, problems = Repository(root=root), []
     schemas = root / "schemas"
 
     for folder, schema, target in (
@@ -89,5 +95,11 @@ def load(root: Path) -> tuple[Repository, list[Problem]]:
     problems += found
     if data is not None:
         repository.templates = data["templates"]
+
+    schema = schemas / "graph-permissions.schema.json"
+    data, found = _read(root / GRAPH_PERMISSIONS, schema, GRAPH_PERMISSIONS)
+    problems += found
+    if data is not None:
+        repository.graph_permissions = data["permissions"]
 
     return repository, problems

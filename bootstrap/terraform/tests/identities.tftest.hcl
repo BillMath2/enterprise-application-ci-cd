@@ -5,9 +5,12 @@ mock_provider "azuread" {
     defaults = {
       object_id = "00000000-0000-0000-0000-0000000000aa"
       app_role_ids = {
-        "Application.Read.All"          = "00000000-0000-0000-0000-000000000001"
-        "Application.ReadWrite.OwnedBy" = "00000000-0000-0000-0000-000000000002"
-        "Application.ReadWrite.All"     = "00000000-0000-0000-0000-000000000003"
+        "Application.Read.All"                   = "00000000-0000-0000-0000-000000000001"
+        "Application.ReadWrite.OwnedBy"          = "00000000-0000-0000-0000-000000000002"
+        "Application.ReadWrite.All"              = "00000000-0000-0000-0000-000000000003"
+        "Directory.Read.All"                     = "00000000-0000-0000-0000-000000000004"
+        "AppRoleAssignment.ReadWrite.All"        = "00000000-0000-0000-0000-000000000005"
+        "DelegatedPermissionGrant.ReadWrite.All" = "00000000-0000-0000-0000-000000000006"
       }
     }
   }
@@ -28,22 +31,35 @@ run "each_identity_trusts_only_its_own_github_environment" {
 
   assert {
     condition = { for k, v in azuread_application_federated_identity_credential.github : k => v.subject } == {
-      read   = "repo:example@1/repository@2:environment:dev-read"
-      deploy = "repo:example@1/repository@2:environment:dev"
+      read    = "repo:example@1/repository@2:environment:dev-read"
+      deploy  = "repo:example@1/repository@2:environment:dev"
+      consent = "repo:example@1/repository@2:environment:dev-consent"
     }
     error_message = "An identity trusts the wrong GitHub environment."
   }
 }
 
-run "permissions_are_exactly_what_phase_0_needs" {
+run "permissions_are_exactly_what_phase_3_needs" {
   command = plan
 
   assert {
     condition = { for k, v in azuread_app_role_assignment.graph : k => v.app_role_id } == {
-      read   = "00000000-0000-0000-0000-000000000001"
-      deploy = "00000000-0000-0000-0000-000000000002"
+      "read/Application.Read.All"                      = "00000000-0000-0000-0000-000000000001"
+      "read/Directory.Read.All"                        = "00000000-0000-0000-0000-000000000004"
+      "deploy/Application.ReadWrite.OwnedBy"           = "00000000-0000-0000-0000-000000000002"
+      "consent/AppRoleAssignment.ReadWrite.All"        = "00000000-0000-0000-0000-000000000005"
+      "consent/DelegatedPermissionGrant.ReadWrite.All" = "00000000-0000-0000-0000-000000000006"
+      "consent/Application.Read.All"                   = "00000000-0000-0000-0000-000000000001"
     }
     error_message = "An identity has a permission it should not have."
+  }
+
+  assert {
+    condition = alltrue([
+      for k, app in azuread_application.pipeline :
+      length(one(app.required_resource_access).resource_access) == length([for r in keys(azuread_app_role_assignment.graph) : r if startswith(r, "${k}/")])
+    ])
+    error_message = "An identity asks for different permissions from the ones it is granted."
   }
 
   assert {
@@ -64,6 +80,11 @@ run "read_identity_cannot_change_state" {
     condition     = alltrue([for k, v in azurerm_role_assignment.storage : !endswith(k, "/state-bootstrap")])
     error_message = "Only an administrator may reach the bootstrap state."
   }
+
+  assert {
+    condition     = [for k, v in azurerm_role_assignment.storage : k if startswith(k, "consent/")] == ["consent/evidence"]
+    error_message = "The consent identity needs only to add evidence."
+  }
 }
 
 run "prod_uses_prod_environments" {
@@ -74,7 +95,7 @@ run "prod_uses_prod_environments" {
   }
 
   assert {
-    condition     = alltrue([for c in azuread_application_federated_identity_credential.github : can(regex(":environment:prod(-read)?$", c.subject))])
+    condition     = alltrue([for c in azuread_application_federated_identity_credential.github : can(regex(":environment:prod(-read|-consent)?$", c.subject))])
     error_message = "A Prod identity trusts another environment."
   }
 }

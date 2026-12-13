@@ -77,6 +77,7 @@ module "application" {
   manifest        = each.value
   environment     = var.environment
   owner_object_id = var.deploy_object_id
+  tenant_id       = var.tenant_id
 }
 
 output "applications" {

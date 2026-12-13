@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from entra_iac import guardrails, repository
-from entra_iac.repository import TEMPLATES
+from entra_iac.repository import GRAPH_PERMISSIONS, TEMPLATES
 
 ROOT = Path(__file__).parents[1]
 
@@ -37,8 +37,9 @@ def root() -> Path:
 
 @pytest.fixture
 def sandbox(tmp_path: Path) -> Sandbox:
-    for folder in ("environments", "applications", "policies", "schemas"):
+    for folder in ("environments", "applications", "policies", "schemas", "checks"):
         shutil.copytree(ROOT / folder, tmp_path / folder)
     (tmp_path / TEMPLATES).parent.mkdir(parents=True)
-    shutil.copy(ROOT / TEMPLATES, tmp_path / TEMPLATES)
+    for path in (TEMPLATES, GRAPH_PERMISSIONS):
+        shutil.copy(ROOT / path, tmp_path / path)
     return Sandbox(tmp_path)

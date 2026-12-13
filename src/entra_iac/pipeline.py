@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from entra_iac import plan_rules, signin
+from entra_iac import grants, guardrails, plan_rules, signin
 from entra_iac.bootstrap import RULES_FROM, Shell, moment
 from entra_iac.repository import Repository
 
@@ -95,6 +95,10 @@ class Job:
     def evidence(self) -> Evidence:
         # A new token each time, because a long step can outlive an old one.
         return Evidence(self.env["STATE_STORAGE_ACCOUNT"], self.token(STORAGE))
+
+    def grant_state(self) -> grants.State:
+        """Every Graph grant of every managed application, read as this job's identity."""
+        return grants.read_state(self.token(GRAPH), self.repo, self.applications())
 
     def applications(self) -> list[dict]:
         token, found = self.token(GRAPH), []
@@ -200,8 +204,12 @@ class Job:
         return problems
 
     def refuse_stale(self, evidence: Evidence) -> None:
-        """Every commit that ever started changing this tenant must lead to this one."""
-        for commit in sorted({n.split("/")[1] for n in evidence.names("deployments/")}):
+        """Every commit that ever started changing this tenant must lead to this one.
+
+        Both write jobs count, so an older release can undo neither applications nor grants.
+        """
+        started = evidence.names("deployments/") + evidence.names("consents/")
+        for commit in sorted({n.split("/")[1] for n in started}):
             if not COMMIT.match(commit):
                 raise PipelineError("a deployment record has an unexpected name")
             check = self.shell.run(
@@ -234,9 +242,39 @@ def report(env: Mapping[str, str], title: str, lines: list[str]) -> None:
             file.write(f"### {title}\n\n" + "".join(f"- `{line}`\n" for line in lines) + "\n")
 
 
+def described(repo: Repository, item: dict) -> dict:
+    """A grant change as the record keeps it: the API, the permission, its type and tier, and,
+    for a grant, the reason and review date its file gives."""
+    tiers, _ = guardrails.allowlist_tiers(repo.policies["permission-allowlist"])
+    asked = next(
+        (
+            p
+            for p in repo.applications[item["key"]].get("graphPermissions", [])
+            if (p["value"], p["type"]) == (item["permission"], item["type"])
+        ),
+        {},
+    )
+    return {
+        "api": "Microsoft Graph",
+        **item,
+        "tier": tiers.get((item["permission"].lower(), item["type"]), "not listed"),
+        "justification": asked.get("justification"),
+        "reviewBy": asked.get("reviewBy"),
+    }
+
+
+def grant_line(repo: Repository, item: dict) -> str:
+    """Safe for a public log. The tier tells an approver how closely to look."""
+    line = grants.summary(item)
+    return f"{line}, {described(repo, item)['tier']}" if item["action"] == "grant" else line
+
+
 def plan(job: Job) -> None:
     found = job.make_plan()
     job.refuse_unsafe(found)
+    # Read after Terraform's plan, so that a grant can be planned for an application this
+    # release makes: it is named by its key, and its grants are all new.
+    state = job.grant_state()
     result = {
         "commit": job.commit,
         "environment": job.environment,
@@ -245,22 +283,38 @@ def plan(job: Job) -> None:
         "changes": found,
     }
     job.evidence.add(f"plans/{job.run}/deploy.json", result)
+    job.evidence.add(
+        f"plans/{job.run}/consent.json",
+        {
+            **result,
+            "digest": state.digest,
+            "changes": [described(job.repo, c) for c in state.changes],
+        },
+    )
     lines = [plan_rules.summary(c) for c in found] or ["no changes"]
     report(job.env, f"Plan for {job.environment}", lines)
+    grant_lines = [grant_line(job.repo, c) for c in state.changes] or ["no changes"]
+    report(job.env, f"Grants planned for {job.environment}", grant_lines)
     write_output(
         job.env,
         {
             "deploy_changes": "true" if found else "false",
             "deploy_digest": result["digest"],
+            "consent_changes": "true" if state.changes else "false",
+            "consent_digest": state.digest,
             "planned_at": result["plannedAt"],
         },
     )
 
 
-def deploy(job: Job) -> None:
+def refuse_old_plan(job: Job) -> None:
     planned_at = datetime.fromisoformat(job.env["PLANNED_AT"])
     if not timedelta(0) <= job.now - planned_at <= PLAN_LIFETIME:
         raise PipelineError("the plan is more than 24 hours old. Run the plan again")
+
+
+def deploy(job: Job) -> None:
+    refuse_old_plan(job)
     job.refuse_stale(job.evidence)
     found = job.make_plan()
     if plan_rules.digest(found) != job.env["DEPLOY_DIGEST"]:
@@ -273,14 +327,89 @@ def deploy(job: Job) -> None:
     report(job.env, f"Deployed to {job.environment}", [plan_rules.summary(c) for c in found])
 
 
+def refuse_unsafe_grants(job: Job, state: grants.State) -> None:
+    """Checked again just before granting, so a grant CI should have refused is still refused.
+
+    The allowlist is enforced by the identity that grants, so it cannot stop a compromised job;
+    Phase 8 reports any grant with no matching approval.
+    """
+    tiers, _ = guardrails.allowlist_tiers(job.repo.policies["permission-allowlist"])
+    environment = job.repo.policies["protected-objects"]["environments"][job.environment]
+    protected = {item["id"] for item in environment}
+    own = set(job.manifest["clientIds"].values())
+    problems = []
+    for item in state.changes:
+        if item["action"] == "grant" and (
+            reason := guardrails.permission_problem(tiers, item["permission"], item["type"])
+        ):
+            problems.append(f"{item['key']}: {reason}")
+        target = state.targets.get(item["key"])
+        if target and (target.enterprise_id in protected or target.client_id in own):
+            problems.append(f"{item['key']}: is protected, or is one of the pipeline's identities")
+    if problems:
+        raise PipelineError("refused: " + "; ".join(problems))
+
+
+def unconfirmed(job: Job) -> list[dict]:
+    """What is still to be granted or revoked, looking again for a while as Entra catches up."""
+    for look in range(1, LOOKS + 1):
+        left = job.grant_state().changes
+        if not left or look == LOOKS:
+            return left
+        sleep(LOOK_EVERY)
+    return left
+
+
+def consent(job: Job) -> None:
+    refuse_old_plan(job)
+    job.refuse_stale(job.evidence)
+    state = job.grant_state()
+    if state.digest != job.env["CONSENT_DIGEST"]:
+        raise PipelineError("the grants or the files changed after the plan. Run the plan again")
+    refuse_unsafe_grants(job, state)
+    record = f"consents/{job.commit}/{job.run}"
+    job.evidence.add(f"{record}/started.json", {"at": job.now.isoformat()})
+    journal: list[dict] = []
+    try:
+        grants.apply(job.token(GRAPH), state, lambda e: journal.append(described(job.repo, e)))
+    finally:
+        # Every request and Entra's answer, even when one is refused part way through.
+        job.evidence.add(f"{record}/journal.json", journal)
+    # Only reading the grants back proves them.
+    if left := unconfirmed(job):
+        raise PipelineError("not confirmed: " + "; ".join(grants.summary(c) for c in left))
+    job.evidence.add(f"{record}/finished.json", {"digest": state.digest})
+    report(job.env, f"Granted in {job.environment}", [grants.summary(c) for c in state.changes])
+
+
 def jobs_problem(env: Mapping[str, str]) -> str | None:
     """A job may be skipped only when the plan says it had nothing to do."""
     if env["PLAN_RESULT"] != "success":
         return f"the plan job ended as: {env['PLAN_RESULT']}"
-    result, wanted = env["DEPLOY_RESULT"], env["DEPLOY_CHANGES"] == "true"
-    if result == "success" or (result == "skipped" and not wanted):
-        return None
-    return f"the deploy job ended as: {result}"
+    for name in ("deploy", "consent"):
+        result = env[f"{name.upper()}_RESULT"]
+        wanted = env[f"{name.upper()}_CHANGES"] == "true"
+        if not (result == "success" or (result == "skipped" and not wanted)):
+            return f"the {name} job ended as: {result}"
+    return None
+
+
+# A managed identity in the same tenant signs in with a token from this issuer.
+ISSUER = "https://login.microsoftonline.com/{tenant}/v2.0"
+
+
+def unexpected_trusts(found: list[dict], tenant: str, identity: str | None) -> list[dict]:
+    """Every identity an application trusts except the managed identity its file names."""
+
+    def expected(trust: dict) -> bool:
+        return (
+            identity is not None
+            and trust.get("issuer") == ISSUER.format(tenant=tenant)
+            and trust.get("subject") == identity
+            and trust.get("audiences") == [signin.AUDIENCE]
+        )
+
+    return [t for t in found if not expected(t)]
 
 
 def application_problems(app: dict, owners: list[str], trusts: int, deploy_id: str) -> list[str]:
@@ -348,16 +477,22 @@ def verify(job: Job) -> None:
     def read(path: str) -> dict:
         return graph_get(token, f"applications/{path}")
 
+    ids: dict[str, dict] = {}
     for key in sorted(expected):
         matches = [a for a in found if a.get("notes") == plan_rules.KEY_PREFIX + key]
         if len(matches) != 1:
             problems.append(f"{key}: expected one application, found {len(matches)}")
             continue
         item = matches[0]["id"]
+        settings = job.repo.applications[key]["environments"][job.environment]
+        trusts = read(f"{item}/federatedIdentityCredentials")["value"]
+        others = unexpected_trusts(
+            trusts, job.manifest["tenantId"], settings.get("managedIdentity")
+        )
         wrong = application_problems(
             read(f"{item}?$select=signInAudience,passwordCredentials,keyCredentials"),
             [o["id"] for o in read(f"{item}/owners?$select=id")["value"]],
-            len(read(f"{item}/federatedIdentityCredentials")["value"]),
+            len(others),
             job.manifest["deployObjectId"],
         )
         client = matches[0]["appId"]
@@ -376,15 +511,34 @@ def verify(job: Job) -> None:
                 f"{key}: exists once, with no secrets and only the pipeline as owner; "
                 "its enterprise application is listed and requires access to be given"
             )
+            if trusts:
+                lines.append(f"{key}: trusts only the managed identity its file names")
             # The same application has different IDs in each tenant. These are not secret.
             lines.append(f"{key}: application {item}, client {client}, enterprise {sp['id']}")
+            ids[key] = {"application": item, "client": client, "enterprise": sp["id"]}
+    # Only reading the grants back proves them, including that a revoked one is gone.
+    state = job.grant_state()
+    if state.changes:
+        problems.append(
+            "grants differ from the files: " + "; ".join(grants.summary(c) for c in state.changes)
+        )
+    for key in sorted(expected):
+        granted = sorted(f"{p} ({k})" for k, p in state.found.get(key, grants.NOTHING).present())
+        lines.append(f"{key}: granted {', '.join(granted) or 'no Graph permissions'}")
     if problems:
         raise PipelineError("; ".join(problems))
     report(job.env, f"Verified {job.environment}", ["no changes remain", *lines])
-    write_output(job.env, {"verified": "true"})
+    # The applications' own checks run next, in a job that cannot sign in, so they get the IDs.
+    applications = json.dumps(ids, sort_keys=True, separators=(",", ":"))
+    write_output(job.env, {"verified": "true", "applications": applications})
 
 
-STEPS = {"plan": (plan, "read"), "deploy": (deploy, "deploy"), "verify": (verify, "read")}
+STEPS = {
+    "plan": (plan, "read"),
+    "deploy": (deploy, "deploy"),
+    "consent": (consent, "consent"),
+    "verify": (verify, "read"),
+}
 
 
 def run(root: Path, repo: Repository, step: str, environment: str, env=os.environ) -> int:
