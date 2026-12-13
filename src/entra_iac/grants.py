@@ -14,6 +14,7 @@ Logs are public, so every message here names keys and permissions, never people.
 
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.parse
 from collections.abc import Callable
@@ -230,7 +231,8 @@ def write(token: str, method: str, path: str, body: dict | None, wanted_status: 
     headers = {"Content_Type": "application/json"} if body is not None else {}
     try:
         status, _ = signin.call(method, f"{GRAPH}/{path}", token, data, **headers)
-    except OSError:
+    except (OSError, http.client.HTTPException):
+        # A timeout, a dropped connection, or an answer cut off part way, as IncompleteRead is.
         return UNKNOWN
     return status if status == wanted_status else -status
 

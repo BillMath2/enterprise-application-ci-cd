@@ -1,5 +1,6 @@
 """The grants a release plans, makes, and reads back, against an imitation of Microsoft Graph."""
 
+import http.client
 import json
 import urllib.parse
 
@@ -298,16 +299,29 @@ def test_an_approval_covers_the_objects_as_well_as_the_changes():
 @pytest.mark.parametrize(
     "plan",
     [
-        [change("grant", "application", "User.Read.All")],
+        [
+            change("grant", "application", "User.Read.All"),
+            change("grant", "application", "Group.Read.All"),
+        ],
         [change("grant", "delegated", "User.Read")],
     ],
 )
-def test_a_request_that_gets_no_answer_is_recorded_as_unknown(monkeypatch, repo, plan):
-    def no_answer(*args, **kwargs):
-        raise TimeoutError("timed out")
+@pytest.mark.parametrize(
+    "failure",
+    [TimeoutError("timed out"), http.client.IncompleteRead(b"{")],
+    ids=["no answer", "an answer cut off"],
+)
+def test_a_request_without_a_whole_answer_is_recorded_as_unknown(monkeypatch, repo, plan, failure):
+    sent = []
 
-    monkeypatch.setattr(grants.signin, "call", no_answer)
+    def broken(*args, **kwargs):
+        sent.append(args[:2])
+        raise failure
+
+    monkeypatch.setattr(grants.signin, "call", broken)
     record = []
     with pytest.raises(GrantError, match="may or may not have happened"):
         grants.apply("token", state_with(grants.NOTHING, plan), record.append)
     assert [(r["permission"], r["status"]) for r in record] == [(plan[0]["permission"], "unknown")]
+    # Nothing more is sent after a request whose outcome is not known.
+    assert len(sent) == 1

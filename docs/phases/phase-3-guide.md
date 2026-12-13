@@ -270,18 +270,28 @@ python -I -S checks/service-desk/graph-access.py
 
 ## 9. How to undo it
 
-1. **Stop using it.** In a pull request, remove `graphPermissions`, `checks`, and each `managedIdentity` from `applications/service-desk.json`. List each tenant's trust in `policies/approved-removals.json`, with the address `module.application["service-desk"].azuread_application_federated_identity_credential.managed_identity[0]` and the trust's credential ID. Its release removes the trusts and what `service-desk` asks for, and revokes its grants, with an approval in Test and Prod.
-2. **Remove the sample app** in each tenant: `az group delete --name rg-idac-<env>-sample --subscription <subscription ID>`. On GitHub, delete the `service-desk-sample` package.
-3. **Remove the consent identity** in each tenant. Delete `idac-consent` under **App registrations**, and remove its storage role. Revoke the `Directory.Read.All` app role assignment from `idac-read`, then remove it from the application's requested permissions. Read its app role assignments back, with the check in section 1, and confirm that only `Application.Read.All` remains. Delete the `<env>-consent` environments on GitHub.
-4. **Remove the code** in a pull request: `idac-consent` and `Directory.Read.All` in `bootstrap/terraform/main.tf`. The identities step refuses a plan that deletes anything, so first, in each tenant, remove what Terraform recorded for both from the bootstrap state. In a copy of `bootstrap/terraform`, initialised against that tenant's `state-bootstrap` container as the identities step does:
+Do these in order. The pipeline reads grants in every plan and verify for as long as its Phase 3 code is on `main`, and that needs `idac-read`'s `Directory.Read.All`. So the code goes before any permission does.
+
+1. **Stop granting.** In a pull request, remove `graphPermissions`, `checks`, and each `managedIdentity` from `applications/service-desk.json`. List each tenant's trust in `policies/approved-removals.json`, with the address `module.application["service-desk"].azuread_application_federated_identity_credential.managed_identity[0]` and the trust's credential ID. Its release revokes `service-desk`'s grants, with an approval in Test and Prod, and removes its trusts and what it asks for.
+2. **Remove the Phase 3 code.** In one pull request, revert pull requests #34, #33 and #31, newest first, with `git revert` on their merge commits. That takes away the grant reads in plan and verify, the consent and check jobs, the drills that use them, the sample app's image workflow, `idac-consent` in `bootstrap/terraform/main.tf`, and its client IDs in `environments/`. Its release runs the Phase 2 pipeline, which reads no grants.
+3. **Remove the sample app** in each tenant: `az group delete --name rg-idac-<env>-sample --subscription <subscription ID>`. On GitHub, delete the `service-desk-sample` package.
+4. **Remove the consent identity** in each tenant. Delete `idac-consent` under **App registrations**, and remove its storage role. Revoke the `Directory.Read.All` app role assignment from `idac-read`, then remove it from the application's requested permissions. Read its app role assignments back, with the check in section 1, and confirm that only `Application.Read.All` remains. Delete the `<env>-consent` environments on GitHub.
+5. **Forget them in the bootstrap state.** The identities step refuses a plan that deletes anything, so remove what Terraform recorded for both from each tenant's bootstrap state. In a copy of `bootstrap/terraform`, initialised against that tenant's `state-bootstrap` container as the identities step does:
 
    ```powershell
-   terraform state rm 'azuread_application.pipeline["consent"]' 'azuread_service_principal.pipeline["consent"]' `
-     'azuread_application_federated_identity_credential.github["consent"]' 'azurerm_role_assignment.storage["consent/evidence"]' `
-     'azuread_app_role_assignment.graph["consent/AppRoleAssignment.ReadWrite.All"]' `
-     'azuread_app_role_assignment.graph["consent/DelegatedPermissionGrant.ReadWrite.All"]' `
-     'azuread_app_role_assignment.graph["consent/Application.Read.All"]' 'azuread_app_role_assignment.graph["read/Directory.Read.All"]'
+   terraform state rm 'azuread_application.pipeline[\"consent\"]' 'azuread_service_principal.pipeline[\"consent\"]' `
+     'azuread_application_federated_identity_credential.github[\"consent\"]' 'azurerm_role_assignment.storage[\"consent/evidence\"]' `
+     'azuread_app_role_assignment.graph[\"consent/AppRoleAssignment.ReadWrite.All\"]' `
+     'azuread_app_role_assignment.graph[\"consent/DelegatedPermissionGrant.ReadWrite.All\"]' `
+     'azuread_app_role_assignment.graph[\"consent/Application.Read.All\"]' 'azuread_app_role_assignment.graph[\"read/Directory.Read.All\"]'
    ```
 
-   The backslashes are for Windows PowerShell 5.1, which otherwise drops the inner quotes; in PowerShell 7, leave them out. Then run the identities step, which must show no changes.
-5. Run a release. It must find nothing to change.
+   The backslashes are for Windows PowerShell 5.1, which otherwise drops the inner quotes; in PowerShell 7, leave them out. The `moved` blocks that renamed `read` and `deploy`'s assignments go with the revert, so move those two back as well:
+
+   ```powershell
+   terraform state mv 'azuread_app_role_assignment.graph[\"read/Application.Read.All\"]' 'azuread_app_role_assignment.graph[\"read\"]'
+   terraform state mv 'azuread_app_role_assignment.graph[\"deploy/Application.ReadWrite.OwnedBy\"]' 'azuread_app_role_assignment.graph[\"deploy\"]'
+   ```
+
+   Then run the identities step, which must show no changes.
+6. **Run a release.** It must find nothing to change.
