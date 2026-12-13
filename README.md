@@ -10,7 +10,7 @@ The diagram shows the finished design. The status below shows what exists today.
 
 ## Status
 
-**Phases 0, 1 and 2 are complete, and were signed off on December 11 and 12, 2026. Phase 3 is built and tested in all three tenants, and Codex is reviewing it.** See the [Phase 0](docs/phases/phase-0-guide.md), [Phase 1](docs/phases/phase-1-guide.md), [Phase 2](docs/phases/phase-2-guide.md), and [Phase 3](docs/phases/phase-3-guide.md) guides.
+**Phases 0 to 3 are complete, and were signed off on December 11, 12 and 13, 2026.** See the [Phase 0](docs/phases/phase-0-guide.md), [Phase 1](docs/phases/phase-1-guide.md), [Phase 2](docs/phases/phase-2-guide.md), and [Phase 3](docs/phases/phase-3-guide.md) guides.
 
 | Built | Planned |
 | --- | --- |
