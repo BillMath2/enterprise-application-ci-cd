@@ -10,6 +10,13 @@ mock_provider "azuread" {
       id = "/applications/00000000-0000-0000-0000-0000000000a1"
     }
   }
+
+  # A signing certificate is attached to the enterprise application by this ID, likewise.
+  mock_resource "azuread_service_principal" {
+    defaults = {
+      id = "/servicePrincipals/00000000-0000-0000-0000-0000000000b1"
+    }
+  }
 }
 
 variables {
@@ -240,5 +247,99 @@ run "each_tenant_gets_only_its_own_redirects" {
   assert {
     condition     = azuread_application.this[0].web[0].redirect_uris == toset(["https://example.test.invalid/signin"])
     error_message = "An application must get the redirects of its own tenant, and no other."
+  }
+}
+
+run "a_registered_application_gets_exactly_its_files_roles" {
+  command = apply
+
+  module {
+    source = "../../modules/application"
+  }
+
+  variables {
+    owner_object_id = "00000000-0000-0000-0000-0000000000dd"
+    manifest = {
+      key          = "example"
+      purpose      = "Example application"
+      createdFrom  = "registration"
+      signOn       = { mode = "oidc" }
+      roles        = ["Agent", "Administrator"]
+      environments = { dev = {} }
+    }
+  }
+
+  assert {
+    condition = toset([for r in azuread_application.this[0].app_role : r.value]) == toset(["Agent", "Administrator"]) && alltrue([
+      for r in azuread_application.this[0].app_role : r.enabled && r.allowed_member_types == toset(["User"])
+    ])
+    error_message = "The application must offer exactly the roles its file lists, to people."
+  }
+
+  # The same key and role always give the same ID, so a role is never replaced by accident.
+  assert {
+    condition     = contains([for r in azuread_application.this[0].app_role : r.id], uuidv5("url", "https://idac.invalid/example/roles/Agent"))
+    error_message = "A role's ID must come from its application's key and its name."
+  }
+
+  assert {
+    condition     = azuread_service_principal.this.preferred_single_sign_on_mode == null && length(azuread_service_principal_token_signing_certificate.this) == 0
+    error_message = "An OIDC application must not be set up for SAML."
+  }
+}
+
+run "a_saml_application_gets_its_services_addresses_and_its_certificates" {
+  command = apply
+
+  module {
+    source = "../../modules/application"
+  }
+
+  variables {
+    owner_object_id = "00000000-0000-0000-0000-0000000000dd"
+    manifest = {
+      key         = "example"
+      purpose     = "Example application"
+      createdFrom = "gallery"
+      templateId  = "229946b9-a9fb-45b8-9531-efa47453ac9e"
+      signOn      = { mode = "saml" }
+      signingCertificates = [
+        { name = "first", expires = "2027-06-30", active = true },
+        { name = "second", expires = "2027-11-30", active = false },
+      ]
+      environments = {
+        dev = {
+          entityId     = "https://saml.example.com/dev"
+          signOnUrl    = "https://saml.example.com/sign-in"
+          redirectUris = ["https://saml.example.com/consume"]
+        }
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      azuread_application.from_template[0].identifier_uris == toset(["https://saml.example.com/dev"]) &&
+      azuread_application.from_template[0].web[0].redirect_uris == toset(["https://saml.example.com/consume"])
+    )
+    error_message = "A SAML application must use the identifier and reply address its file names."
+  }
+
+  assert {
+    condition = (
+      azuread_service_principal.this.preferred_single_sign_on_mode == "saml" &&
+      azuread_service_principal.this.login_url == "https://saml.example.com/sign-in"
+    )
+    error_message = "Its enterprise application must sign in with SAML, starting at the service."
+  }
+
+  assert {
+    condition = {
+      for name, c in azuread_service_principal_token_signing_certificate.this : name => [c.display_name, c.end_date]
+      } == {
+      first  = ["CN=example-first", "2027-06-30T00:00:00Z"]
+      second = ["CN=example-second", "2027-11-30T00:00:00Z"]
+    }
+    error_message = "Each signing certificate must have its name and the end date its file gives."
   }
 }

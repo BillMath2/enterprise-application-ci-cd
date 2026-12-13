@@ -205,3 +205,19 @@ def test_removing_a_trust_must_be_approved_by_its_credential_id(policies):
     assert "delete was not approved in advance" in problem
     policies["approved-removals"]["removals"] = [approval(address=TRUST)]
     assert check(policies, trust(["delete"])) == []
+
+
+CERT_TYPE = "azuread_service_principal_token_signing_certificate"
+CERT = f'module.application["saml-demo"].{CERT_TYPE}.this["2026-12"]'
+
+
+def test_removing_a_signing_certificate_must_be_approved_by_its_key_id(policies):
+    removed = {
+        **resource(["delete"], before={"key_id": ITEM, "thumbprint": "AB"}),
+        "address": CERT,
+        "type": CERT_TYPE,
+    }
+    (problem,) = check(policies, removed)
+    assert "delete was not approved in advance" in problem
+    policies["approved-removals"]["removals"] = [approval(address=CERT)]
+    assert check(policies, removed) == []

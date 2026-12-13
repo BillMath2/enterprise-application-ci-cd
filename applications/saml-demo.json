@@ -6,6 +6,10 @@
   "lifecycle": "active",
   "createdFrom": "gallery",
   "templateId": "229946b9-a9fb-45b8-9531-efa47453ac9e",
+  "signOn": { "mode": "saml" },
+  "signingCertificates": [
+    { "name": "2026-12", "expires": "2027-12-01", "active": true }
+  ],
   "environments": {
     "dev": {},
     "test": {},

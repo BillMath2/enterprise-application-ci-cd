@@ -1,3 +1,4 @@
+import base64
 import json
 from datetime import UTC, datetime, timedelta
 
@@ -86,6 +87,8 @@ def make(root, tmp_path, monkeypatch):
         existing=(),
         env=None,
         state=GRANTED,
+        activations=(),
+        outputs=None,
         **shell,
     ):
         saved = evidence or FakeEvidence()
@@ -97,6 +100,9 @@ def make(root, tmp_path, monkeypatch):
         )
         # Unless a test says otherwise, idac-deploy alone owns what grants go to.
         monkeypatch.setattr(Job, "owners", lambda self, target: ([DEPLOY], [DEPLOY]))
+        # And no SAML certificate is waiting to become active.
+        monkeypatch.setattr(Job, "sign_on_changes", lambda self: list(activations))
+        monkeypatch.setattr(Job, "outputs", lambda self: dict(outputs or {}))
         found = plan_rules.changes({"resource_changes": [CREATE]})
         values = {
             "AZURE_TENANT_ID": dev["tenantId"],
@@ -240,7 +246,8 @@ def graph(monkeypatch, **changed):
         if "servicePrincipals?$filter=" in url:
             client = url.split("%20eq%20'")[1].split("'")[0]
             usual = [{**ENTERPRISE, "id": f"s{client[1:]}"}]
-            return 200, json.dumps({"value": changed.get("enterprise", usual)}).encode()
+            found = changed.get("enterprise_of", {}).get(client, changed.get("enterprise", usual))
+            return 200, json.dumps({"value": found}).encode()
         if "/servicePrincipals/" in url and url.endswith("/owners?$select=id"):
             owners = changed.get("enterprise_owners", [{"id": DEPLOY}])
             return 200, json.dumps({"value": owners}).encode()
@@ -763,3 +770,133 @@ def test_the_plan_passes_on_the_objects_each_grant_goes_to(make, tmp_path):
     pipeline.plan(job)
     assert json.loads(output(tmp_path)["consent_targets"]) == {"service-desk": "2/s2"}
     assert saved.saved["plans/1-1/consent.json"]["targets"] == {"service-desk": "2/s2"}
+
+
+# Which SAML signing certificate is active
+
+ACTIVATE = {"key": "saml-demo", "activate": "2026-12"}
+THUMB = "AB" * 20
+
+
+def test_a_certificate_to_activate_is_a_deploy_change(make, tmp_path, capsys):
+    job, saved = make("read", changes=(), activations=[ACTIVATE])
+    pipeline.plan(job)
+    result = output(tmp_path)
+    assert result["deploy_changes"] == "true"
+    assert result["deploy_digest"] == pipeline.deploy_digest([], [ACTIVATE])
+    assert saved.saved["plans/1-1/deploy.json"]["activations"] == [ACTIVATE]
+    assert "activate saml-demo: signing certificate 2026-12" in capsys.readouterr().out
+
+
+def test_deploy_activates_after_terraform_and_reads_it_back(make, monkeypatch):
+    digest = pipeline.deploy_digest([], [ACTIVATE])
+    job, saved = make(changes=(), env={"DEPLOY_DIGEST": digest})
+    answers = [[ACTIVATE], []]  # Waiting before Terraform runs, and done after.
+    monkeypatch.setattr(Job, "sign_on_changes", lambda self: answers.pop(0))
+    order = []
+    monkeypatch.setattr(Job, "activate", lambda self, changes: order.append(("activate", changes)))
+    usual = job.shell.run
+
+    def run(tool, *args, **kwargs):
+        if args[:1] == ("apply",):
+            order.append(("apply",))
+        return usual(tool, *args, **kwargs)
+
+    job.shell.run = run
+    pipeline.deploy(job)
+    assert order == [("apply",), ("activate", [ACTIVATE])]
+    assert f"deployments/{NEW}/1-1/finished.json" in saved.saved
+
+
+def test_an_activation_that_does_not_take_is_an_error(make, monkeypatch):
+    job, saved = make(changes=(), env={"DEPLOY_DIGEST": pipeline.deploy_digest([], [ACTIVATE])})
+    monkeypatch.setattr(Job, "sign_on_changes", lambda self: [ACTIVATE])
+    monkeypatch.setattr(Job, "activate", lambda self, changes: None)
+    with pytest.raises(PipelineError, match="not confirmed: activate saml-demo"):
+        pipeline.deploy(job)
+    assert f"deployments/{NEW}/1-1/finished.json" not in saved.saved
+
+
+def made(**certificates):
+    return {
+        "saml-demo": {"service_principal_object_id": "sp1", "signing_certificates": certificates}
+    }
+
+
+@pytest.mark.parametrize(
+    ("certificates", "answer", "reason"),
+    [
+        ({"2026-12": THUMB}, 204, None),
+        ({}, 204, "Terraform did not make it"),
+        ({"2026-12": THUMB}, 403, "Entra refused to activate saml-demo"),
+    ],
+)
+def test_activating_names_the_thumbprint_terraform_recorded(
+    make, monkeypatch, certificates, answer, reason
+):
+    job, _ = make("deploy", outputs=made(**certificates))
+    monkeypatch.setattr(Job, "token", lambda self, resource: "token")
+    sent = []
+
+    def call(method, url, token, data=None, **headers):
+        sent.append((method, url.split("/v1.0/")[1], json.loads(data)))
+        return answer, b""
+
+    monkeypatch.setattr(pipeline.signin, "call", call)
+    if reason is None:
+        job.activate([ACTIVATE])
+        assert sent == [
+            ("PATCH", "servicePrincipals/sp1", {"preferredTokenSigningKeyThumbprint": THUMB})
+        ]
+    else:
+        with pytest.raises(PipelineError, match=reason):
+            job.activate([ACTIVATE])
+
+
+def test_verify_refuses_while_a_certificate_waits_to_become_active(make, monkeypatch):
+    graph(monkeypatch)
+    with pytest.raises(PipelineError, match="changes remain: activate saml-demo"):
+        pipeline.verify(make("read", changes=(), existing=ALL, activations=[ACTIVATE])[0])
+
+
+def signing_credentials(thumbprint):
+    identifier = base64.b64encode(bytes.fromhex(thumbprint)).decode()
+    return {
+        "keyCredentials": [
+            {"customKeyIdentifier": identifier},
+            {"customKeyIdentifier": identifier},
+        ],
+        "passwordCredentials": [{"customKeyIdentifier": identifier}],
+    }
+
+
+def test_verify_accepts_the_credentials_of_the_listed_certificate(
+    make, monkeypatch, tmp_path, capsys
+):
+    sp = {**ENTERPRISE, "id": "s1", **signing_credentials(THUMB)}
+    graph(monkeypatch, enterprise_of={"c1": [sp]})
+    pipeline.verify(make("read", changes=(), existing=ALL, outputs=made(**{"2026-12": THUMB}))[0])
+    assert output(tmp_path)["verified"] == "true"
+    out = capsys.readouterr().out
+    assert "saml-demo: signs in with SAML, signing with certificate 2026-12" in out
+
+
+def test_verify_refuses_any_other_credential_on_a_saml_application(make, monkeypatch):
+    sp = {**ENTERPRISE, "id": "s1", **signing_credentials("CD" * 20)}
+    graph(monkeypatch, enterprise_of={"c1": [sp]})
+    with pytest.raises(
+        PipelineError, match="saml-demo: its enterprise application has 3 credential"
+    ):
+        pipeline.verify(
+            make("read", changes=(), existing=ALL, outputs=made(**{"2026-12": THUMB}))[0]
+        )
+
+
+def test_verify_warns_before_the_certificate_expires(make, monkeypatch, tmp_path, capsys):
+    graph(monkeypatch)
+    job = make("read", changes=(), existing=ALL)[0]
+    job.repo.applications["saml-demo"]["signingCertificates"][0]["expires"] = "2027-01-15"
+    pipeline.verify(job)
+    assert output(tmp_path)["verified"] == "true"
+    out = capsys.readouterr().out
+    assert "saml-demo: warning: signing certificate 2026-12 expires in 35 days, within 60" in out

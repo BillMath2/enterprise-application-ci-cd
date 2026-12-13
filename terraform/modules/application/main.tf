@@ -42,6 +42,19 @@ locals {
   # A user-assigned managed identity in this tenant that may sign in as this application.
   managed_identity = try(var.manifest.environments[var.environment].managedIdentity, null)
 
+  # Roles a person can be given. Their IDs are worked out from the key and the role, so they
+  # never change.
+  roles = try(var.manifest.roles, [])
+
+  # SAML sign-in, for an application from a template.
+  saml        = try(var.manifest.signOn.mode, null) == "saml"
+  entity_id   = try(var.manifest.environments[var.environment].entityId, null)
+  sign_on_url = try(var.manifest.environments[var.environment].signOnUrl, null)
+  # The service's reply address, if the file names one; otherwise the template's own.
+  template_redirects = local.template == null ? [] : local.template.redirectUris
+  reply_urls         = try(var.manifest.environments[var.environment].redirectUris, local.template_redirects)
+  certificates       = { for c in try(var.manifest.signingCertificates, []) : c.name => c }
+
   # Microsoft's template for any application that is not in the gallery.
   non_gallery = "8adf8e6e-67b2-4cf2-a259-e3dc5476c621"
   template_id = (
@@ -87,6 +100,18 @@ resource "azuread_application" "this" {
     }
   }
 
+  dynamic "app_role" {
+    for_each = toset(local.roles)
+    content {
+      allowed_member_types = ["User"]
+      description          = "${app_role.value} in ${var.manifest.key}"
+      display_name         = app_role.value
+      enabled              = true
+      id                   = uuidv5("url", "https://idac.invalid/${var.manifest.key}/roles/${app_role.value}")
+      value                = app_role.value
+    }
+  }
+
   dynamic "required_resource_access" {
     for_each = length(local.graph_access) > 0 ? [local.graph_access] : []
     content {
@@ -124,9 +149,12 @@ resource "azuread_application" "from_template" {
   notes                   = "idac:${var.manifest.key}"
   prevent_duplicate_names = true
 
+  # A SAML application's identifier, as the service it signs in to expects it.
+  identifier_uris = local.entity_id == null ? [] : [local.entity_id]
+
   web {
     homepage_url  = local.template.homePageUrl
-    redirect_uris = local.template.redirectUris
+    redirect_uris = local.reply_urls
   }
 
   api {
@@ -166,6 +194,20 @@ resource "azuread_service_principal" "this" {
   # The provider writes the tags whenever it makes or takes over an enterprise application, so
   # it must be given the ones that list it, or the template's own.
   tags = local.enterprise_tags
+
+  # SAML sign-in, starting at the service's own sign-on address.
+  preferred_single_sign_on_mode = local.saml ? "saml" : null
+  login_url                     = local.sign_on_url
+}
+
+# The certificates Entra signs SAML answers with. The tenant's rule allows at most a year, so each
+# has the end date its file gives. Which one is active is set after they exist: see saml.py.
+resource "azuread_service_principal_token_signing_certificate" "this" {
+  for_each = local.certificates
+
+  service_principal_id = azuread_service_principal.this.id
+  display_name         = "CN=${var.manifest.key}-${each.key}"
+  end_date             = "${each.value.expires}T00:00:00Z"
 }
 
 # The managed identity named in the file may sign in as this application, so whatever runs
@@ -191,4 +233,9 @@ output "object_id" {
 
 output "service_principal_object_id" {
   value = azuread_service_principal.this.object_id
+}
+
+output "signing_certificates" {
+  description = "Each SAML signing certificate's thumbprint, by its name in the file"
+  value       = { for name, c in azuread_service_principal_token_signing_certificate.this : name => c.thumbprint }
 }

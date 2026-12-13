@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import date, timedelta
 from urllib.parse import urlsplit
 
 from entra_iac.repository import (
@@ -136,10 +137,50 @@ def same_address(uri: str) -> str:
 RESERVED_KEYS = ("idac-", "drill-")
 # The schema already describes these, but nothing applies them yet. Refuse them until a phase
 # does, so that a file never promises what the tenant will not have.
-NOT_APPLIED_YET = {"roles": "Phase 4", "signOn": "Phase 4"}
+NOT_APPLIED_YET: dict[str, str] = {}
+# Entra refuses a SAML signing certificate that lasts longer than the tenant's rule allows.
+LONGEST_CERTIFICATE = timedelta(days=365)
 
 
-def check_applications(repo: Repository) -> list[Problem]:
+def sign_on_problems(app: dict, today: date) -> list[str]:
+    """How an application signs people in: OIDC for a registration, SAML for a template."""
+    problems = []
+    mode = (app.get("signOn") or {}).get("mode")
+    registered = app["createdFrom"] == "registration"
+    if mode == "oidc" and not registered:
+        problems.append("OIDC sign-in is for a registered application")
+    if mode == "saml" and registered:
+        problems.append("SAML sign-in is for an application made from a template")
+    if "roles" in app and not registered:
+        problems.append("an application from a template keeps its template's roles")
+    saml_fields = {"entityId", "signOnUrl"}
+    if mode != "saml":
+        if "signingCertificates" in app:
+            problems.append("signingCertificates are only for SAML sign-in")
+        for environment, settings in app["environments"].items():
+            for field in sorted(saml_fields & set(settings)):
+                problems.append(f"{environment} {field} is only for SAML sign-in")
+        return problems
+    certificates = app.get("signingCertificates", [])
+    if not certificates:
+        problems.append("SAML sign-in needs a signing certificate")
+    if len([c for c in certificates if c["active"]]) != 1 and certificates:
+        problems.append("exactly one signing certificate must be active")
+    names = [c["name"] for c in certificates]
+    for twice in sorted({n for n in names if names.count(n) > 1}):
+        problems.append(f"signing certificate {twice} is listed twice")
+    for certificate in certificates:
+        expires = date.fromisoformat(certificate["expires"])
+        if expires - today > LONGEST_CERTIFICATE:
+            problems.append(
+                f"signing certificate {certificate['name']} would last more than a year, "
+                "which the tenant's rule refuses"
+            )
+    return problems
+
+
+def check_applications(repo: Repository, today: date | None = None) -> list[Problem]:
+    today = today or date.today()
     problems = []
     domains = {name: env["customDomain"] for name, env in repo.environments.items()}
     seen: dict[str, str] = {}
@@ -165,15 +206,19 @@ def check_applications(repo: Repository) -> list[Problem]:
             problems.append(
                 Problem(path, f"what template {template} sets is not recorded in {TEMPLATES}")
             )
-        # Terraform gives an application from a template the template's own sign-in addresses,
-        # so it would not apply these.
-        if app["createdFrom"] != "registration" and any(
-            "redirectUris" in settings for settings in app["environments"].values()
+        problems += [Problem(path, reason) for reason in sign_on_problems(app, today)]
+        # An application from a template keeps the template's own sign-in addresses, unless it
+        # signs in with SAML: then its file names the service's reply address.
+        saml = (app.get("signOn") or {}).get("mode") == "saml"
+        if (
+            app["createdFrom"] != "registration"
+            and not saml
+            and any("redirectUris" in settings for settings in app["environments"].values())
         ):
             problems.append(
                 Problem(
                     path,
-                    "redirectUris on an application from a template is not applied until Phase 4",
+                    "redirectUris on an application from a template is only for SAML sign-in",
                 )
             )
         for environment, settings in app["environments"].items():

@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from entra_iac import grants, guardrails, plan_rules, signin
+from entra_iac import grants, guardrails, plan_rules, saml, signin
 from entra_iac.bootstrap import RULES_FROM, Shell, moment
 from entra_iac.repository import Repository
 
@@ -124,7 +124,45 @@ class Job:
             url = page.get("@odata.nextLink")
         return found
 
-    def terraform(self, *args: str) -> str:
+    def outputs(self) -> dict[str, dict]:
+        """What Terraform last recorded for each application. Run after make_plan."""
+        found = self.terraform("output", "-no-color", "-json", "applications", missing_ok=True)
+        return json.loads(found) if found else {}
+
+    def sign_on_changes(self) -> list[dict]:
+        """SAML applications whose active certificate is not the one their file marks."""
+        wanted = saml.wanted(self.repo)
+        if not wanted:
+            return []
+        outputs, token, current = self.outputs(), self.token(GRAPH), {}
+        for key in wanted:
+            item = (outputs.get(key) or {}).get("service_principal_object_id")
+            path = f"servicePrincipals/{item}?$select=preferredTokenSigningKeyThumbprint"
+            found = graph_get(token, path, missing_ok=True) if item else None
+            current[key] = (found or {}).get("preferredTokenSigningKeyThumbprint")
+        return saml.pending(wanted, outputs, current)
+
+    def activate(self, activations: list[dict]) -> None:
+        """Make each SAML application sign with the certificate its file marks active."""
+        outputs, token = self.outputs(), self.token(GRAPH)
+        for change in activations:
+            made = outputs.get(change["key"]) or {}
+            thumbprint = (made.get("signing_certificates") or {}).get(change["activate"])
+            if thumbprint is None:
+                raise PipelineError(f"{saml.summary(change)}: Terraform did not make it")
+            body = json.dumps({"preferredTokenSigningKeyThumbprint": thumbprint}).encode()
+            item = made["service_principal_object_id"]
+            status, _ = signin.call(
+                "PATCH",
+                f"{GRAPH}/v1.0/servicePrincipals/{item}",
+                token,
+                body,
+                Content_Type="application/json",
+            )
+            if status != 204:
+                raise PipelineError(f"Entra refused to {saml.summary(change)} (HTTP {status})")
+
+    def terraform(self, *args: str, missing_ok: bool = False) -> str:
         env = {
             "ARM_USE_OIDC": "true",
             "ARM_CLIENT_ID": self.env["AZURE_CLIENT_ID"],
@@ -138,6 +176,8 @@ class Job:
             "TF_VAR_manifests": str((self.root / "applications").resolve()),
         }
         result = self.shell.run("terraform", *args, env=env, cwd=self.stack)
+        if result.code != 0 and missing_ok:
+            return ""
         if result.code != 0:
             name = f"errors/{self.run}/{self.identity}-{args[0]}.txt"
             self.evidence.add(name, f"{result.err}\n{result.out}")
@@ -281,9 +321,17 @@ def grant_line(repo: Repository, item: dict) -> str:
     return f"{line}, {described(repo, item)['tier']}" if item["action"] == "grant" else line
 
 
+def deploy_digest(found: list[dict], activations: list[dict]) -> str:
+    """What a Prod approval of deploy covers: Terraform's changes, and certificates to activate."""
+    if not activations:
+        return plan_rules.digest(found)
+    return plan_rules.digest([{"terraform": found}, {"activations": activations}])
+
+
 def plan(job: Job) -> None:
     found = job.make_plan()
     job.refuse_unsafe(found)
+    activations = job.sign_on_changes()
     # Read after Terraform's plan, so that a grant can be planned for an application this
     # release makes: it is named by its key, and its grants are all new.
     state = job.grant_state()
@@ -291,8 +339,9 @@ def plan(job: Job) -> None:
         "commit": job.commit,
         "environment": job.environment,
         "plannedAt": job.now.isoformat(),
-        "digest": plan_rules.digest(found),
+        "digest": deploy_digest(found, activations),
         "changes": found,
+        "activations": activations,
     }
     job.evidence.add(f"plans/{job.run}/deploy.json", result)
     job.evidence.add(
@@ -304,14 +353,15 @@ def plan(job: Job) -> None:
             "changes": [described(job.repo, c) for c in state.changes],
         },
     )
-    lines = [plan_rules.summary(c) for c in found] or ["no changes"]
+    lines = [plan_rules.summary(c) for c in found] + [saml.summary(a) for a in activations]
+    lines = lines or ["no changes"]
     report(job.env, f"Plan for {job.environment}", lines)
     grant_lines = [grant_line(job.repo, c) for c in state.changes] or ["no changes"]
     report(job.env, f"Grants planned for {job.environment}", grant_lines)
     write_output(
         job.env,
         {
-            "deploy_changes": "true" if found else "false",
+            "deploy_changes": "true" if found or activations else "false",
             "deploy_digest": result["digest"],
             "consent_changes": "true" if state.changes else "false",
             "consent_digest": state.digest,
@@ -332,14 +382,22 @@ def deploy(job: Job) -> None:
     refuse_old_plan(job)
     job.refuse_stale(job.evidence)
     found = job.make_plan()
-    if plan_rules.digest(found) != job.env["DEPLOY_DIGEST"]:
+    activations = job.sign_on_changes()
+    if deploy_digest(found, activations) != job.env["DEPLOY_DIGEST"]:
         raise PipelineError("the tenant or the plan changed after it was made. Run the plan again")
     job.refuse_unsafe(found)
     record = f"deployments/{job.commit}/{job.run}"
-    job.evidence.add(f"{record}/started.json", {"at": job.now.isoformat(), "changes": len(found)})
+    changes = len(found) + len(activations)
+    job.evidence.add(f"{record}/started.json", {"at": job.now.isoformat(), "changes": changes})
     job.terraform("apply", "-no-color", "current.tfplan")
+    if activations:
+        # Only now does a certificate this release made exist, with a thumbprint to name.
+        job.activate(activations)
+        if left := job.sign_on_changes():
+            raise PipelineError("not confirmed: " + "; ".join(saml.summary(c) for c in left))
     job.evidence.add(f"{record}/finished.json", {"digest": job.env["DEPLOY_DIGEST"]})
-    report(job.env, f"Deployed to {job.environment}", [plan_rules.summary(c) for c in found])
+    lines = [plan_rules.summary(c) for c in found] + [saml.summary(a) for a in activations]
+    report(job.env, f"Deployed to {job.environment}", lines)
 
 
 def refuse_unsafe_grants(job: Job, state: grants.State) -> None:
@@ -467,7 +525,11 @@ def application_problems(app: dict, owners: list[str], trusts: int, deploy_id: s
 LISTED = "WindowsAzureActiveDirectoryIntegratedApp"
 
 
-def enterprise_problems(enterprise: dict, owners: list[str], deploy_id: str) -> list[str]:
+def enterprise_problems(
+    enterprise: dict, owners: list[str], deploy_id: str, certificates: set[str] | None = None
+) -> list[str]:
+    """certificates is a SAML application's signing certificates, by thumbprint. Their
+    credentials are the only ones its enterprise application may hold. Any other has none."""
     problems = []
     if owners != [deploy_id]:
         problems.append("its enterprise application has an owner other than the pipeline")
@@ -475,7 +537,9 @@ def enterprise_problems(enterprise: dict, owners: list[str], deploy_id: str) -> 
         problems.append("its enterprise application lets people in without being given access")
     if LISTED not in (enterprise.get("tags") or []):
         problems.append("its enterprise application is not listed under Enterprise applications")
-    if enterprise["passwordCredentials"] or enterprise["keyCredentials"]:
+    if certificates is not None:
+        problems += saml.credential_problems(enterprise, certificates)
+    elif enterprise["passwordCredentials"] or enterprise["keyCredentials"]:
         problems.append("its enterprise application has a secret or certificate")
     return problems
 
@@ -508,6 +572,10 @@ def verify(job: Job) -> None:
         raise PipelineError(problem)
     if left := job.make_plan():
         raise PipelineError("changes remain: " + "; ".join(plan_rules.summary(c) for c in left))
+    if pending := job.sign_on_changes():
+        raise PipelineError("changes remain: " + "; ".join(saml.summary(c) for c in pending))
+    signing = saml.wanted(job.repo)
+    outputs = job.outputs() if signing else {}
     expected = {key for key, app in job.repo.applications.items() if app["lifecycle"] == "active"}
     found = visible_applications(job, expected)
     token, lines, problems = job.token(GRAPH), [], []
@@ -540,9 +608,17 @@ def verify(job: Job) -> None:
         else:
             sp = enterprise[0]
             owners = graph_get(token, f"servicePrincipals/{sp['id']}/owners?$select=id")["value"]
+            made = (outputs.get(key) or {}).get("signing_certificates") or {}
             wrong += enterprise_problems(
-                sp, [o["id"] for o in owners], job.manifest["deployObjectId"]
+                sp,
+                [o["id"] for o in owners],
+                job.manifest["deployObjectId"],
+                set(made.values()) if key in signing else None,
             )
+            if key in signing:
+                warnings, expired = saml.expiry(signing[key], job.now.date())
+                wrong += expired
+                lines += [f"{key}: warning: {w}" for w in warnings]
         problems += [f"{key}: {reason}" for reason in wrong]
         if not wrong:
             lines.append(
@@ -551,6 +627,13 @@ def verify(job: Job) -> None:
             )
             if trusts:
                 lines.append(f"{key}: trusts only the managed identity its file names")
+            if key in signing:
+                active = signing[key]["active"]
+                lines.append(
+                    f"{key}: signs in with SAML, signing with certificate {active}, which "
+                    f"expires on {signing[key]['expires'][active]}; it holds only the "
+                    "credentials of the certificates its file lists"
+                )
             # The same application has different IDs in each tenant. These are not secret.
             lines.append(f"{key}: application {item}, client {client}, enterprise {sp['id']}")
             ids[key] = {"application": item, "client": client, "enterprise": sp["id"]}

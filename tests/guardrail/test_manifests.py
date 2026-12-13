@@ -256,13 +256,13 @@ def test_only_a_gallery_application_names_its_template(sandbox, created, templat
 
 
 @pytest.mark.parametrize("created", ["gallery", "nonGallery"])
-def test_a_template_application_cannot_set_redirects_yet(sandbox, created):
+def test_a_template_application_sets_redirects_only_for_saml(sandbox, created):
     app = other_app("from-a-template", redirectUris=["https://app.example.com/signin"])
     app["createdFrom"] = created
     if created == "gallery":
         app["templateId"] = "229946b9-a9fb-45b8-9531-efa47453ac9e"
     sandbox.add("applications/from-a-template.json", app)
-    expect(sandbox, "redirectUris on an application from a template is not applied until Phase 4")
+    expect(sandbox, "redirectUris on an application from a template is only for SAML sign-in")
 
 
 def test_applications_from_templates_are_accepted(sandbox):
@@ -421,13 +421,85 @@ def test_a_check_must_be_a_python_file_in_the_checks_folder(sandbox, script):
     expect(sandbox, f"{APP}: checks/0")
 
 
+# How applications sign people in
+
+SAML = "applications/saml-demo.json"
+CERT = {"name": "first", "expires": "2027-06-30", "active": True}
+
+
+def saml_app(app, **changed):
+    app.update({"signOn": {"mode": "saml"}, "signingCertificates": [CERT], **changed})
+
+
+def test_a_saml_application_with_its_certificate_and_addresses_is_accepted(sandbox):
+    def change(app):
+        saml_app(app)
+        app["environments"]["dev"] = {
+            "entityId": "https://saml.example.com/dev",
+            "signOnUrl": "https://saml.example.com/sign-in",
+            "redirectUris": ["https://saml.example.com/consume"],
+        }
+
+    sandbox.edit(SAML, change)
+    assert [p for p in sandbox.problems() if p.startswith(SAML)] == []
+
+
 @pytest.mark.parametrize(
-    ("field", "value", "phase"),
-    [("roles", ["Agent"], "Phase 4"), ("signOn", {"mode": "oidc"}, "Phase 4")],
+    ("path", "change", "reason"),
+    [
+        (
+            APP,
+            lambda a: a.update(signOn={"mode": "saml"}),
+            "SAML sign-in is for an application made from a template",
+        ),
+        (
+            SAML,
+            lambda a: a.update(signOn={"mode": "oidc"}),
+            "OIDC sign-in is for a registered application",
+        ),
+        (SAML, lambda a: a.update(roles=["Agent"]), "keeps its template's roles"),
+        (SAML, lambda a: a.pop("signingCertificates"), "SAML sign-in needs a signing certificate"),
+        (
+            SAML,
+            lambda a: saml_app(a, signingCertificates=[{**CERT, "active": False}]),
+            "exactly one signing certificate must be active",
+        ),
+        (
+            SAML,
+            lambda a: saml_app(a, signingCertificates=[CERT, {**CERT, "name": "second"}]),
+            "exactly one signing certificate must be active",
+        ),
+        (
+            SAML,
+            lambda a: saml_app(a, signingCertificates=[CERT, {**CERT, "active": False}]),
+            "signing certificate first is listed twice",
+        ),
+        (
+            SAML,
+            lambda a: saml_app(a, signingCertificates=[{**CERT, "expires": "2099-01-01"}]),
+            "would last more than a year",
+        ),
+        (
+            APP,
+            lambda a: a.update(signingCertificates=[CERT]),
+            "signingCertificates are only for SAML sign-in",
+        ),
+        (
+            APP,
+            lambda a: a["environments"]["dev"].update(entityId="https://x.example.com"),
+            "dev entityId is only for SAML sign-in",
+        ),
+    ],
 )
-def test_fields_no_phase_applies_yet_are_refused(sandbox, field, value, phase):
-    sandbox.edit(APP, lambda a: a.update({field: value}))
-    expect(sandbox, f"{field} is not applied until {phase}")
+def test_sign_on_rules(sandbox, path, change, reason):
+    sandbox.edit(path, change)
+    expect(sandbox, reason)
+
+
+@pytest.mark.parametrize("role", ["Has space", "", "1starts-with-a-digit"])
+def test_a_role_is_a_plain_value(sandbox, role):
+    sandbox.edit(APP, lambda a: a.update(roles=[role]))
+    expect(sandbox, f"{APP}: roles/0")
 
 
 @pytest.mark.parametrize("field", ["justification", "reviewBy"])
