@@ -59,7 +59,7 @@ def test_application_checks_cannot_sign_in_and_decide_the_release(root):
     assert checks["permissions"] == {"contents": "read"}
     assert "environment" not in checks
     assert checks["needs"] == "verify"
-    assert checks["if"] == "needs.verify.outputs.verified == 'true'"
+    assert checks["if"] == "!cancelled() && needs.verify.outputs.verified == 'true'"
     # A release moves on only when this job says so.
     verified = workflow[True]["workflow_call"]["outputs"]["verified"]["value"]
     assert verified == "${{ jobs.app-checks.outputs.verified }}"
@@ -129,3 +129,26 @@ def test_the_sample_image_is_built_from_main_only_and_cannot_sign_in(root):
     assert job["if"] == "github.ref == 'refs/heads/main'"
     assert job["permissions"] == {"contents": "read", "packages": "write"}
     assert "environment" not in job
+
+
+def test_no_job_is_skipped_just_because_an_earlier_one_was(root):
+    """GitHub skips a job when any job before it was skipped, unless its condition checks the
+    run's status itself. Deploy and consent are skipped whenever there is nothing to change, so
+    every job after them must say what it waits for."""
+    jobs = workflows(root)["deploy-environment.yml"]["jobs"]
+
+    def needs(name):
+        found = jobs[name].get("needs", [])
+        return [found] if isinstance(found, str) else found
+
+    def before(name):
+        found = set(needs(name))
+        for earlier in needs(name):
+            found |= before(earlier)
+        return found
+
+    skippable = {n for n, job in jobs.items() if "if" in job and "always()" not in job["if"]}
+    for name, job in jobs.items():
+        if before(name) & skippable:
+            condition = job.get("if", "")
+            assert "always()" in condition or "!cancelled()" in condition, name
