@@ -12,32 +12,48 @@ SUB = "11111111-1111-1111-1111-111111111111"
 DEV = Target("dev", TENANT, SUB)
 MANIFEST = {"tenantId": TENANT, "customDomain": "dev.barndogcorp.com"}
 IDENTITY = f"/subscriptions/{SUB}/resourceGroups/rg-idac-dev-sample/providers/x/id-service-desk"
+COMMIT = "c" * 40
+FQDN = "service-desk.calm-sky-1234.eastus.azurecontainerapps.io"
 
 
 class Azure(Shell):
     """A subscription that starts empty, and changes only as the commands say."""
 
-    def __init__(self, apps=None):
+    def __init__(self, apps=None, commit=COMMIT):
         super().__init__()
         self.apps = apps if apps is not None else [{"c": "client", "n": "idac:service-desk"}]
-        self.providers, self.group, self.plan = set(), False, False
-        self.identity, self.web, self.deployed = None, None, False
-        self.config, self.settings = {}, {}
-        self.passwords = {"scm": True, "ftp": True}
+        self.commit = commit
+        self.providers, self.group, self.environment = set(), False, False
+        self.identity, self.app = None, None
         self.changes = []
 
     def run(self, tool, *args, env=None, cwd=None):
-        args = [a for a in args if a not in ("--only-show-errors", "-o", "json", "none")]
-        answer = self.answer(args)
+        if tool == "git":
+            return Result(0, self.commit, "")
+        # Leave out how the answer is printed, which every command adds at its end.
+        if "-o" in args:
+            args = args[: args.index("-o")]
+        args = [a for a in args if a != "--only-show-errors"]
+        answer = self.answer(list(args))
         if answer is NOT_FOUND:
             return Result(NOT_FOUND, "", "not found")
         return Result(0, json.dumps(answer), "")
 
-    def value(self, args, flag):
+    @staticmethod
+    def value(args, flag):
         return args[args.index(flag) + 1]
 
+    @staticmethod
+    def trailing(args, flag):
+        """Every value after a flag that takes several, up to the next flag."""
+        values = []
+        for item in args[args.index(flag) + 1 :]:
+            if item.startswith("--"):
+                break
+            values.append(item)
+        return values
+
     def answer(self, args):
-        verb = " ".join(args[:4])
         if args[:2] == ["account", "list"]:
             return [{"tenantId": TENANT, "id": SUB, "state": "Enabled"}]
         if args[:2] in (["account", "set"], ["account", "show"]):
@@ -51,56 +67,80 @@ class Azure(Shell):
             return self.group
         if args[:2] == ["identity", "show"]:
             return self.identity or NOT_FOUND
-        if args[:3] == ["appservice", "plan", "show"]:
-            return {"sku": "F1"} if self.plan else NOT_FOUND
-        if args[:2] == ["webapp", "show"]:
-            return self.web or NOT_FOUND
-        if args[:2] == ["resource", "show"]:
-            return {"properties": {"allow": self.passwords[self.value(args, "--name")]}}
-        if args[:3] == ["webapp", "config", "show"]:
-            return self.config
-        if verb.startswith("webapp config appsettings list"):
-            return [{"name": k, "value": v} for k, v in self.settings.items()]
+        if args[:3] == ["containerapp", "env", "show"]:
+            return {"name": "cae"} if self.environment else NOT_FOUND
+        if args[:2] == ["containerapp", "show"]:
+            return self.app or NOT_FOUND
         return self.change(args)
 
     def change(self, args):
         """Every other command changes something, as the real one would."""
         self.changes.append(tuple(args))
-        verb = " ".join(args[:3])
         if args[:2] == ["provider", "register"]:
             self.providers.add(self.value(args, "--namespace"))
         elif args[:2] == ["group", "create"]:
             self.group = True
         elif args[:2] == ["identity", "create"]:
             self.identity = {"id": IDENTITY, "clientId": "mi-client", "principalId": "mi-principal"}
-        elif verb == "appservice plan create":
-            assert self.value(args, "--sku") == "F1" and "--is-linux" in args
-            self.plan = True
-        elif args[:2] == ["webapp", "create"]:
-            self.web = {"httpsOnly": False, "identity": None}
-        elif args[:2] == ["resource", "update"]:
-            self.passwords[self.value(args, "--name")] = False
-        elif args[:2] == ["webapp", "update"]:
-            self.web["httpsOnly"] = True
-        elif verb == "webapp config set":
-            self.config = {
-                "ftpsState": self.value(args, "--ftps-state"),
-                "minTlsVersion": self.value(args, "--min-tls-version"),
-                "appCommandLine": self.value(args, "--startup-file"),
+        elif args[:3] == ["containerapp", "env", "create"]:
+            assert self.value(args, "--logs-destination") == "none"
+            self.environment = True
+        elif args[:2] == ["containerapp", "create"]:
+            # Only an identity that exists can be given to the app.
+            assert self.value(args, "--user-assigned") == IDENTITY
+            self.app = {
+                "identity": {"userAssignedIdentities": {IDENTITY: {}}},
+                "properties": {
+                    "configuration": {
+                        "ingress": {
+                            "external": self.value(args, "--ingress") == "external",
+                            "targetPort": int(self.value(args, "--target-port")),
+                            "allowInsecure": False,
+                            "fqdn": FQDN,
+                        }
+                    },
+                    "template": {
+                        "containers": [
+                            {
+                                "image": self.value(args, "--image"),
+                                "env": self.env(self.trailing(args, "--env-vars")),
+                                "resources": {
+                                    "cpu": float(self.value(args, "--cpu")),
+                                    "memory": self.value(args, "--memory"),
+                                },
+                            }
+                        ],
+                        "scale": {
+                            "minReplicas": int(self.value(args, "--min-replicas")),
+                            "maxReplicas": int(self.value(args, "--max-replicas")),
+                        },
+                    },
+                },
             }
-        elif verb == "webapp identity assign":
-            # Only an identity that exists can be assigned.
-            assert self.value(args, "--identities") == IDENTITY
-            self.web["identity"] = {"userAssignedIdentities": {IDENTITY: {}}}
-        elif verb == "webapp config appsettings":
-            for item in args[args.index("--settings") + 1 :]:
-                key, value = item.split("=", 1)
-                self.settings[key] = value
-        elif args[:2] == ["webapp", "deploy"]:
-            self.deployed = True
+        elif args[:2] == ["containerapp", "update"] and "--image" in args:
+            self.container()["image"] = self.value(args, "--image")
+        elif args[:2] == ["containerapp", "update"] and "--set-env-vars" in args:
+            self.container()["env"] = self.env(self.trailing(args, "--set-env-vars"))
+        elif args[:2] == ["containerapp", "update"]:
+            self.app["properties"]["template"]["scale"] = {
+                "minReplicas": int(self.value(args, "--min-replicas")),
+                "maxReplicas": int(self.value(args, "--max-replicas")),
+            }
+        elif args[:3] == ["containerapp", "identity", "assign"]:
+            self.app["identity"] = {"userAssignedIdentities": {IDENTITY: {}}}
+        elif args[:3] == ["containerapp", "ingress", "enable"]:
+            ingress = self.app["properties"]["configuration"]["ingress"]
+            ingress.update(external=True, targetPort=int(self.value(args, "--target-port")))
         else:
             raise AssertionError(f"unexpected command: {args}")
         return {}
+
+    def container(self):
+        return self.app["properties"]["template"]["containers"][0]
+
+    @staticmethod
+    def env(pairs):
+        return [{"name": p.split("=", 1)[0], "value": p.split("=", 1)[1]} for p in pairs]
 
 
 @pytest.fixture
@@ -110,65 +150,91 @@ def azure(monkeypatch):
     return shell
 
 
-def test_the_check_script_and_the_setup_agree_on_the_address(root):
-    host = sample_app.names(DEV).host
-    assert host == "service-desk-dev-bae113fe.azurewebsites.net"
-    check = (root / "checks/service-desk/graph-access.py").read_text(encoding="utf-8")
-    assert "service-desk-{environment}-{tenant[:8]}.azurewebsites.net" in check
+@pytest.fixture
+def folder(tmp_path):
+    """Where the setup records the app's address, instead of the real file."""
+    (tmp_path / "checks" / "service-desk").mkdir(parents=True)
+    return tmp_path
 
 
-def test_a_preview_changes_nothing(root, azure, capsys):
-    assert sample_app.run(root, MANIFEST, "dev", apply=False) == 0
+def test_a_preview_changes_nothing(folder, azure, capsys):
+    assert sample_app.run(folder, MANIFEST, "dev", apply=False) == 0
     assert azure.changes == []
     out = capsys.readouterr().out
-    assert out.count("  missing ") == 14
+    assert out.count("  missing ") == 11
     assert "This was a preview" in out
+    assert not (folder / sample_app.ADDRESSES).exists()
 
 
-def test_a_new_tenant_gets_everything_in_order(root, azure, capsys):
-    assert sample_app.run(root, MANIFEST, "dev", apply=True) == 0
-    assert azure.deployed and azure.web["httpsOnly"]
-    assert azure.passwords == {"scm": False, "ftp": False}
-    assert azure.settings == {
+def test_a_new_tenant_gets_everything_in_order(folder, azure, capsys):
+    assert sample_app.run(folder, MANIFEST, "dev", apply=True) == 0
+    container = azure.container()
+    assert container["image"] == f"ghcr.io/billmath2/service-desk-sample:{COMMIT}"
+    assert {e["name"]: e["value"] for e in container["env"]} == {
         "IDAC_TENANT_ID": TENANT,
         "IDAC_CLIENT_ID": "client",
         "IDAC_IDENTITY_CLIENT_ID": "mi-client",
-        "SCM_DO_BUILD_DURING_DEPLOYMENT": "false",
-        "IDAC_CODE": sample_app.code_hash(root),
     }
+    assert azure.app["properties"]["template"]["scale"] == {"minReplicas": 0, "maxReplicas": 1}
+    # The app's own check finds it at the address the setup records.
+    addresses = json.loads((folder / sample_app.ADDRESSES).read_text(encoding="utf-8"))
+    assert addresses == {"dev": f"https://{FQDN}"}
     out = capsys.readouterr().out
     assert '"managedIdentity": "mi-principal" under environments.dev' in out
     # A second run finds everything ready, and changes nothing.
     azure.changes.clear()
-    assert sample_app.run(root, MANIFEST, "dev", apply=True) == 0
+    assert sample_app.run(folder, MANIFEST, "dev", apply=True) == 0
     assert azure.changes == []
 
 
-def test_changed_code_is_deployed_again(root, azure):
-    sample_app.run(root, MANIFEST, "dev", apply=True)
-    azure.settings["IDAC_CODE"] = "an older version"
+def test_a_new_commit_of_the_app_runs_its_own_image(folder, azure):
+    sample_app.run(folder, MANIFEST, "dev", apply=True)
     azure.changes.clear()
-    sample_app.run(root, MANIFEST, "dev", apply=True)
-    assert [c[:2] for c in azure.changes] == [("webapp", "deploy"), ("webapp", "config")]
+    azure.commit = "d" * 40
+    sample_app.run(folder, MANIFEST, "dev", apply=True)
+    assert azure.changes == [
+        (
+            *("containerapp", "update", "--name", "service-desk"),
+            *("--resource-group", "rg-idac-dev-sample", "--subscription", SUB),
+            *("--image", f"ghcr.io/billmath2/service-desk-sample:{'d' * 40}"),
+        )
+    ]
+
+
+def test_other_tenants_addresses_are_kept(folder, azure):
+    path = folder / sample_app.ADDRESSES
+    path.write_text(json.dumps({"test": "https://elsewhere"}), encoding="utf-8")
+    sample_app.run(folder, MANIFEST, "dev", apply=True)
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "dev": f"https://{FQDN}",
+        "test": "https://elsewhere",
+    }
 
 
 @pytest.mark.parametrize(
     "apps", [[], [{"c": "x", "n": None}], [{"c": "a", "n": "idac:service-desk"}] * 2]
 )
-def test_service_desk_is_found_by_its_key_and_only_once(root, monkeypatch, capsys, apps):
+def test_service_desk_is_found_by_its_key_and_only_once(folder, monkeypatch, capsys, apps):
     monkeypatch.setattr(sample_app, "Shell", lambda: Azure(apps))
-    assert sample_app.run(root, MANIFEST, "dev", apply=True) == 1
+    assert sample_app.run(folder, MANIFEST, "dev", apply=True) == 1
     assert "expected one service-desk application" in capsys.readouterr().out
 
 
-def test_a_step_that_does_not_take_effect_stops_the_run(root, azure, monkeypatch, capsys):
+def test_a_commit_that_cannot_be_read_stops_the_run(folder, monkeypatch, capsys):
+    monkeypatch.setattr(sample_app, "Shell", lambda: Azure(commit=""))
+    assert sample_app.run(folder, MANIFEST, "dev", apply=True) == 1
+    assert "which commit last changed the sample app" in capsys.readouterr().out
+
+
+def test_a_step_that_does_not_take_effect_stops_the_run(folder, azure, monkeypatch, capsys):
     monkeypatch.setattr(Azure, "change", lambda self, args: self.changes.append(tuple(args)) or {})
-    assert sample_app.run(root, MANIFEST, "dev", apply=True) == 1
-    assert "created, but not confirmed: turn on Microsoft.Web" in capsys.readouterr().out
+    assert sample_app.run(folder, MANIFEST, "dev", apply=True) == 1
+    assert "created, but not confirmed: turn on Microsoft.App" in capsys.readouterr().out
     assert len(azure.changes) == 1
 
 
-def test_names_never_reach_another_tenant():
+def test_each_tenant_gets_its_own_names():
     other = Target("test", "221d9498-364a-45f5-9eca-8bb5c5f517c1", SUB)
-    assert sample_app.names(other).site == "service-desk-test-221d9498"
-    assert sample_app.names(other).group == "rg-idac-test-sample"
+    assert sample_app.names(other) == sample_app.Names(
+        "rg-idac-test-sample", "id-service-desk", "cae-idac-test-sample", "service-desk"
+    )

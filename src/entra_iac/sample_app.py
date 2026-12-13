@@ -2,16 +2,17 @@
 
 The app is a test fixture, not part of the pipeline. It signs in as service-desk with a
 user-assigned managed identity that service-desk trusts, so it needs no secret, and it reports
-only whether Microsoft Graph allowed each of its calls. It runs on App Service's free plan.
+only whether Microsoft Graph allowed each of its calls. It runs on Azure Container Apps, from the
+image .github/workflows/sample-image.yml builds, and scales to zero between calls, so it stays
+within the free monthly allowance.
 
 Each step first shows what it would do. Nothing changes without --apply.
 """
 
 from __future__ import annotations
 
-import hashlib
-import tempfile
-import zipfile
+import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,28 +20,31 @@ from pathlib import Path
 from entra_iac.bootstrap import LOCATION, BootstrapError, Shell, Target, find_target
 
 KEY = "service-desk"
-CODE = Path("samples") / KEY / "app.py"
-RUNTIME = "PYTHON:3.12"
-STARTUP = "python app.py"
+SOURCE = Path("samples") / KEY
+# Where sample-image.yml stores each image, under the commit it was built from.
+IMAGE = "ghcr.io/billmath2/service-desk-sample"
+PORT = 8000
+CPU, MEMORY = 0.25, "0.5Gi"  # The smallest size Container Apps offers.
+# The address of the app in each tenant, which the app's own check reads.
+ADDRESSES = Path("checks") / KEY / "addresses.json"
+COMMIT = re.compile(r"^[0-9a-f]{40}$")
 
 
 @dataclass(frozen=True)
 class Names:
     group: str
     identity: str
-    plan: str
-    site: str
-
-    @property
-    def host(self) -> str:
-        # checks/service-desk/graph-access.py works out the same address.
-        return f"{self.site}.azurewebsites.net"
+    environment: str
+    app: str
 
 
 def names(target: Target) -> Names:
-    # Site names are shared by all of Azure, so part of the tenant ID makes this one unique.
-    site = f"{KEY}-{target.environment}-{target.tenant_id[:8]}"
-    return Names(f"rg-idac-{target.environment}-sample", f"id-{KEY}", f"asp-{KEY}", site)
+    return Names(
+        f"rg-idac-{target.environment}-sample",
+        f"id-{KEY}",
+        f"cae-idac-{target.environment}-sample",
+        KEY,
+    )
 
 
 @dataclass(frozen=True)
@@ -62,15 +66,12 @@ def client_id(shell: Shell) -> str:
     return matches[0]
 
 
-def code_hash(root: Path) -> str:
-    return hashlib.sha256((root / CODE).read_bytes()).hexdigest()
-
-
-def package(root: Path, folder: Path) -> Path:
-    path = folder / "app.zip"
-    with zipfile.ZipFile(path, "w") as archive:
-        archive.write(root / CODE, "app.py")
-    return path
+def image(shell: Shell, root: Path) -> str:
+    """The image of the last commit that changed the app. Only main's commits are built."""
+    commit = shell.ok("git", "log", "-1", "--format=%H", "--", SOURCE.as_posix(), cwd=root)
+    if not COMMIT.match(commit):
+        raise BootstrapError("could not tell which commit last changed the sample app")
+    return f"{IMAGE}:{commit}"
 
 
 class Host:
@@ -80,7 +81,6 @@ class Host:
         self.shell, self.target, self.n = shell, target, names(target)
         self.sub = ("--subscription", target.subscription_id)
         self.place = ("--resource-group", self.n.group, *self.sub)
-        self.site = ("--name", self.n.site, *self.place)
 
     def group(self) -> bool:
         return self.shell.az("group", "exists", "--name", self.n.group, *self.sub) is True
@@ -90,67 +90,84 @@ class Host:
             return None
         return self.shell.az_or_none("identity", "show", "--name", self.n.identity, *self.place)
 
-    def plan(self) -> dict | None:
+    def environment(self) -> dict | None:
         if not self.group():
             return None
         return self.shell.az_or_none(
-            "appservice", "plan", "show", "--name", self.n.plan, *self.place
+            "containerapp", "env", "show", "--name", self.n.environment, *self.place
         )
 
-    def web(self) -> dict | None:
+    def app(self) -> dict | None:
         if not self.group():
             return None
-        return self.shell.az_or_none("webapp", "show", *self.site)
+        return self.shell.az_or_none("containerapp", "show", "--name", self.n.app, *self.place)
 
-    def config(self) -> dict:
-        return self.shell.az("webapp", "config", "show", *self.site) if self.web() else {}
+    def container(self) -> dict:
+        found = self.app() or {}
+        containers = (found.get("properties") or {}).get("template", {}).get("containers") or [{}]
+        return containers[0]
 
-    def settings(self) -> dict:
-        if not self.web():
-            return {}
-        found = self.shell.az("webapp", "config", "appsettings", "list", *self.site)
-        return {item["name"]: item["value"] for item in found}
-
-    def passwords_allowed(self, kind: str) -> bool | None:
-        if not self.web():
-            return None
-        found = self.shell.az(*self.credentials_policy(kind))
-        return (found.get("properties") or {}).get("allow")
-
-    def credentials_policy(self, kind: str, verb: str = "show") -> tuple[str, ...]:
-        return (
-            *("resource", verb, "--namespace", "Microsoft.Web", "--parent", f"sites/{self.n.site}"),
-            *("--resource-type", "basicPublishingCredentialsPolicies", "--name", kind, *self.place),
-        )
+    def address(self) -> str | None:
+        ingress = ((self.app() or {}).get("properties") or {}).get("configuration", {})
+        fqdn = (ingress.get("ingress") or {}).get("fqdn")
+        return f"https://{fqdn}" if fqdn else None
 
 
-def sample_steps(host: Host, root: Path, client: str, zip_path: Path) -> list[Step]:
-    n, sub, place, site = host.n, host.sub, host.place, host.site
-    code = code_hash(root)
+def recorded(root: Path) -> dict:
+    path = root / ADDRESSES
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
-    def wanted_settings() -> dict[str, str]:
+
+def record(root: Path, environment: str, address: str) -> None:
+    addresses = {**recorded(root), environment: address}
+    text = json.dumps(dict(sorted(addresses.items())), indent=2) + "\n"
+    (root / ADDRESSES).write_text(text, encoding="utf-8", newline="\n")
+
+
+def sample_steps(host: Host, root: Path, client: str, wanted_image: str) -> list[Step]:
+    n, sub, place = host.n, host.sub, host.place
+    app = ("--name", n.app, *place)
+
+    def settings() -> dict[str, str]:
         found = host.identity()
         return {
             "IDAC_TENANT_ID": host.target.tenant_id,
             "IDAC_CLIENT_ID": client,
             "IDAC_IDENTITY_CLIENT_ID": found["clientId"] if found else "(not created yet)",
-            # The app uses Python's standard library only, so there is nothing to build.
-            "SCM_DO_BUILD_DURING_DEPLOYMENT": "false",
         }
 
+    def settings_ready() -> bool:
+        found = {e.get("name"): e.get("value") for e in host.container().get("env") or []}
+        return all(found.get(k) == v for k, v in settings().items())
+
+    def sized() -> bool:
+        found = host.app() or {}
+        scale = (found.get("properties") or {}).get("template", {}).get("scale") or {}
+        resources = host.container().get("resources") or {}
+        return (
+            scale.get("minReplicas") == 0
+            and scale.get("maxReplicas") == 1
+            and float(resources.get("cpu") or 0) == CPU
+            and resources.get("memory") == MEMORY
+        )
+
+    def reachable() -> bool:
+        found = ((host.app() or {}).get("properties") or {}).get("configuration", {})
+        ingress = found.get("ingress") or {}
+        return (
+            ingress.get("external") is True
+            and ingress.get("targetPort") == PORT
+            and ingress.get("allowInsecure") is False
+        )
+
     def identity_assigned() -> bool:
-        if (web := host.web()) is None or (mine := host.identity()) is None:
+        if (found := host.app()) is None or (mine := host.identity()) is None:
             return False
-        assigned = (web.get("identity") or {}).get("userAssignedIdentities") or {}
+        assigned = (found.get("identity") or {}).get("userAssignedIdentities") or {}
         return any(key.lower() == mine["id"].lower() for key in assigned)
 
-    def hardened() -> bool:
-        config = host.config()
-        return (
-            config.get("ftpsState") == "Disabled"
-            and config.get("minTlsVersion") == "1.2"
-            and config.get("appCommandLine") == STARTUP
-        )
+    def identity_id() -> str:
+        return (host.identity() or {}).get("id", "")
 
     def provider(namespace: str) -> Step:
         return Step(
@@ -164,15 +181,8 @@ def sample_steps(host: Host, root: Path, client: str, zip_path: Path) -> list[St
             lambda: ("provider", "register", "--namespace", namespace, "--wait", *sub),
         )
 
-    def no_passwords(kind: str, label: str) -> Step:
-        return Step(
-            f"no password for {label}: publishing signs in with Entra ID",
-            lambda: host.passwords_allowed(kind) is False,
-            lambda: (*host.credentials_policy(kind, "update"), "--set", "properties.allow=false"),
-        )
-
     return [
-        provider("Microsoft.Web"),
+        provider("Microsoft.App"),
         provider("Microsoft.ManagedIdentity"),
         Step(
             f"resource group {n.group}",
@@ -185,60 +195,57 @@ def sample_steps(host: Host, root: Path, client: str, zip_path: Path) -> list[St
             lambda: ("identity", "create", "--name", n.identity, "--location", LOCATION, *place),
         ),
         Step(
-            f"App Service plan {n.plan} (Linux, free)",
-            lambda: host.plan() is not None,
+            f"Container Apps environment {n.environment}, which keeps no logs",
+            lambda: host.environment() is not None,
             lambda: (
-                *("appservice", "plan", "create", "--name", n.plan, "--is-linux"),
-                *("--sku", "F1", "--location", LOCATION, *place),
+                *("containerapp", "env", "create", "--name", n.environment),
+                *("--location", LOCATION, "--logs-destination", "none", *place),
             ),
         ),
         Step(
-            f"web app {n.host}",
-            lambda: host.web() is not None,
-            lambda: ("webapp", "create", "--plan", n.plan, "--runtime", RUNTIME, *site),
-        ),
-        no_passwords("scm", "deployments"),
-        no_passwords("ftp", "FTP"),
-        Step(
-            "HTTPS only",
-            lambda: (host.web() or {}).get("httpsOnly") is True,
-            lambda: ("webapp", "update", "--https-only", "true", *site),
-        ),
-        Step(
-            "TLS 1.2, no FTP, and the app's start command",
-            hardened,
+            f"container app {n.app}, running as {n.identity}",
+            lambda: host.app() is not None,
             lambda: (
-                *("webapp", "config", "set", "--ftps-state", "Disabled"),
-                *("--min-tls-version", "1.2", "--startup-file", STARTUP, *site),
+                *("containerapp", "create", *app, "--environment", n.environment),
+                *("--image", wanted_image, "--user-assigned", identity_id()),
+                *("--ingress", "external", "--target-port", str(PORT)),
+                *("--min-replicas", "0", "--max-replicas", "1"),
+                *("--cpu", str(CPU), "--memory", MEMORY, "--env-vars"),
+                *(f"{k}={v}" for k, v in settings().items()),
             ),
         ),
         Step(
-            f"the web app runs as {n.identity}",
+            f"it runs {wanted_image}",
+            lambda: host.container().get("image") == wanted_image,
+            lambda: ("containerapp", "update", *app, "--image", wanted_image),
+        ),
+        Step(
+            "its settings: this tenant, service-desk's client ID, and the identity's",
+            settings_ready,
+            lambda: (
+                *("containerapp", "update", *app, "--set-env-vars"),
+                *(f"{k}={v}" for k, v in settings().items()),
+            ),
+        ),
+        Step(
+            "it scales to zero between calls, at the smallest size",
+            sized,
+            lambda: (
+                *("containerapp", "update", *app, "--min-replicas", "0", "--max-replicas", "1"),
+                *("--cpu", str(CPU), "--memory", MEMORY),
+            ),
+        ),
+        Step(
+            f"it runs as {n.identity}",
             identity_assigned,
-            lambda: (
-                *("webapp", "identity", "assign", *site),
-                *("--identities", (host.identity() or {}).get("id", "")),
-            ),
+            lambda: ("containerapp", "identity", "assign", *app, "--user-assigned", identity_id()),
         ),
         Step(
-            "the app's settings: this tenant, service-desk's client ID, and the identity's",
-            lambda: all(host.settings().get(k) == v for k, v in wanted_settings().items()),
+            f"it is reachable from outside, over HTTPS only, on port {PORT}",
+            reachable,
             lambda: (
-                *("webapp", "config", "appsettings", "set", *site, "--settings"),
-                *(f"{k}={v}" for k, v in wanted_settings().items()),
-            ),
-        ),
-        Step(
-            f"the code in {CODE.as_posix()}",
-            lambda: host.settings().get("IDAC_CODE") == code,
-            lambda: ("webapp", "deploy", "--src-path", str(zip_path), "--type", "zip", *site),
-        ),
-        Step(
-            "a record of which code is deployed",
-            lambda: host.settings().get("IDAC_CODE") == code,
-            lambda: (
-                ("webapp", "config", "appsettings", "set", *site, "--settings")
-                + (f"IDAC_CODE={code}",)
+                *("containerapp", "ingress", "enable", *app, "--type", "external"),
+                *("--target-port", str(PORT), "--allow-insecure", "false"),
             ),
         ),
     ]
@@ -252,8 +259,7 @@ def make(host: Host, steps: list[Step], apply: bool) -> int:
             print(f"  ready   {step.label}")
         elif apply:
             host.shell.ok("az", *step.command(), "--only-show-errors", "-o", "none")
-            # The code step is confirmed by the step after it, which records what was deployed.
-            if not step.done() and not step.label.startswith("the code in"):
+            if not step.done():
                 raise BootstrapError(f"created, but not confirmed: {step.label}")
             print(f"  created {step.label}")
         else:
@@ -268,10 +274,12 @@ def run(root: Path, manifest: dict, environment: str, apply: bool) -> int:
         target = find_target(shell, environment, manifest)
         print(f"{environment}: {manifest['customDomain']} ({target.tenant_id})")
         host = Host(shell, target)
-        client = client_id(shell)
-        with tempfile.TemporaryDirectory(prefix="idac-") as temp:
-            make(host, sample_steps(host, root, client, package(root, Path(temp))), apply)
-        print(f"  address https://{host.n.host}/graph-access")
+        make(host, sample_steps(host, root, client_id(shell), image(shell, root)), apply)
+        if address := host.address():
+            if recorded(root).get(environment) != address and apply:
+                record(root, environment, address)
+                print(f"  recorded {address} in {ADDRESSES.as_posix()}")
+            print(f"  address {address}/graph-access")
         if identity := host.identity():
             print(
                 f'  record  "managedIdentity": "{identity["principalId"]}" under '
