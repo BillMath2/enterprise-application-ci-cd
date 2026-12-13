@@ -42,6 +42,7 @@ We do not trust pull requests, forks, or anything a pull request changes, until 
 | An application is deleted by accident | Removals must be declared, and applications can only be retired | Built for files and plans |
 | The permission-granting identity is misused | Its own identity and environment, `main` only, an approval in Test and Prod, a job that runs only when grants change, and a record of every request. Alerts for unapproved grants come in Phase 8. None of this contains it once compromised: it is equivalent to a Global Administrator | Built in Phase 3, alerts in Phase 8 |
 | A plan changes after it is approved | The deploy job plans again and stops unless the result is identical | Built |
+| A release stops part way while reporting success | Every job after one that can be skipped states what it waits for, so a skipped deploy or grant cannot skip the checks after it. A test enforces it | Built in Phase 3, after a release stopped after Dev this way |
 | An old release overwrites a newer one | Each release records its commit before it changes anything, and older commits are refused | Built |
 | An interrupted release creates a duplicate | The plan looks for an existing application first, including one a template run left under a temporary name. See the [runbook](runbooks/interrupted-release.md) | Built; the template case in Phase 2, tested by a drill |
 | An administrator is locked out | Emergency accounts with tested passkeys that do not depend on the custom domain | Done December 11, 2026 |

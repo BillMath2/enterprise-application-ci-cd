@@ -1,6 +1,6 @@
 # Phase 3: what was built, and how to build it by hand
 
-**In progress.** The identities and the sample app are set up in all three tenants. The rest is released by the Phase 3 pull request, and this guide records the results as they come in.
+**Built and tested in all three tenants on December 13, 2026.** Every item on Phase 3's done-when list was met: see section 7. Codex is reviewing it.
 
 Phase 3 lets an application's file ask for Microsoft Graph permissions, and grants them through a new identity whose job does nothing else. It also lets each application bring its own checks, which must pass before a release moves to the next tenant. A small sample app shows both: it calls Graph as `service-desk`, and its check passes only when Graph allows exactly what was granted. Use this guide to review what was done, or to rebuild it without the scripts. It builds on the [Phase 0](phase-0-guide.md), [Phase 1](phase-1-guide.md), and [Phase 2](phase-2-guide.md) guides, whose values are used here too.
 
@@ -21,13 +21,14 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`.
 | # | Section | Status |
 | --- | --- | --- |
 | 1 | [The consent identity, and what idac-read can now read](#1-the-consent-identity-and-what-idac-read-can-now-read) | ✅ All three tenants |
-| 2 | [Asking for Graph permissions](#2-asking-for-graph-permissions) | ⏳ Released by the Phase 3 pull request |
-| 3 | [Granting and revoking](#3-granting-and-revoking) | ⏳ Released by the Phase 3 pull request |
-| 4 | [The sample app](#4-the-sample-app) | ✅ Running in all three tenants |
-| 5 | [Each application's own checks](#5-each-applications-own-checks) | ⏳ Released by the Phase 3 pull request |
-| 6 | [Drills](#6-drills) | ⏳ After the release |
-| 7 | [Problems found, and how they were fixed](#7-problems-found-and-how-they-were-fixed) | Ongoing |
-| 8 | [How to undo it](#8-how-to-undo-it) | Reference |
+| 2 | [Asking for Graph permissions](#2-asking-for-graph-permissions) | ✅ All three tenants |
+| 3 | [Granting and revoking](#3-granting-and-revoking) | ✅ All three tenants |
+| 4 | [The sample app](#4-the-sample-app) | ✅ All three tenants |
+| 5 | [Each application's own checks](#5-each-applications-own-checks) | ✅ All three tenants |
+| 6 | [Drills](#6-drills) | ✅ Dev |
+| 7 | [What Phase 3 proved](#7-what-phase-3-proved) | ✅ |
+| 8 | [Problems found, and how they were fixed](#8-problems-found-and-how-they-were-fixed) | Ongoing |
+| 9 | [How to undo it](#9-how-to-undo-it) | Reference |
 
 ## 1. The consent identity, and what idac-read can now read
 
@@ -78,7 +79,7 @@ foreach ($name in "idac-consent", "idac-read") {
 
 ## 2. Asking for Graph permissions
 
-⏳ **Released by the Phase 3 pull request.**
+✅ **Released to all three tenants on December 13, 2026,** in run 49129727301. In each tenant the plan showed the same two changes to `service-desk`: what it asks Graph for, and its trust in the sample app's identity (section 4).
 
 **What exists:** an application's file lists the permissions it needs, each with a reason and a date to review it by. `service-desk` asks for two:
 
@@ -103,7 +104,17 @@ az ad app show --id <client ID> --query "requiredResourceAccess[].resourceAccess
 
 ## 3. Granting and revoking
 
-⏳ **Released by the Phase 3 pull request.**
+✅ **Granted in all three tenants on December 13, 2026,** in run 49129727301, and **a revocation shown in all three** in run 49132834376.
+
+| Tenant | Granted to `service-desk` | Approved by |
+| --- | --- | --- |
+| Dev | `User.Read.All` (application), `User.Read` (delegated) | Nobody needed: Dev is disposable |
+| Test | The same | The repository owner, on `test-consent` |
+| Prod | The same | The repository owner, on `prod`, then on `prod-consent` |
+
+`saml-demo` and `service-desk-scim` ask for nothing and were granted nothing. Verify lists each application's grants in every release.
+
+**The revocation:** at 16:15 UTC an administrator granted `service-desk` `Group.Read.All` by hand in each tenant, as someone might outside the pipeline. Within seconds the sample app was allowed to read groups. A release started by hand then planned `revoke service-desk: Group.Read.All (application)` in each tenant, because no file asks for it. Dev revoked it at once, and Test and Prod each waited for an approval. Each consent job read the grants back, verify read them again, and `service-desk`'s check showed the app's next call refused. Read back as an administrator, each tenant's `service-desk` held only `User.Read.All` among application permissions.
 
 **What happens in a release:**
 
@@ -165,7 +176,17 @@ It gets a new token for every call, so a grant or a revocation shows as soon as 
 | Test | `https://service-desk.wittypebble-aebdc2f8.eastus.azurecontainerapps.io` | `4a186342-693f-4a61-afa8-3cf7adbd14d3` |
 | Prod | `https://service-desk.bravemoss-92865785.eastus.azurecontainerapps.io` | `9c182b3a-0310-49a4-9e2d-094711134454` |
 
-Before the release, each answered `{"signIn": "refused", "reason": "Entra refused the sign-in (HTTP 401 AADSTS70025)"}`: its managed identity worked, but `service-desk` did not trust it yet.
+What each app answered as Phase 3 went along:
+
+| When | Answer | What it shows |
+| --- | --- | --- |
+| Before the release | `{"signIn": "refused", "reason": "Entra refused the sign-in (HTTP 401 AADSTS70025)"}` | The managed identity works, but `service-desk` trusts nothing yet |
+| In Test and Prod, after deploy and before their grants were approved | `{"signIn": "ok", "users": "refused", "groups": "refused"}` | The trust works. With no grant, Graph refuses the call |
+| After the grants, in all three tenants | `{"signIn": "ok", "users": "allowed", "groups": "refused"}` | Graph allows what was granted, and nothing more |
+| After the hand grant of `Group.Read.All` | `{"signIn": "ok", "users": "allowed", "groups": "allowed"}` | A grant made outside the pipeline takes effect at once |
+| After the release revoked it | `{"signIn": "ok", "users": "allowed", "groups": "refused"}` | A call made with a new token is refused |
+
+Dev needs no approval, so its grants were made straight after its deploy, and its "before" answer was not captured. The hand grant and its revocation show the same refusal in Dev.
 
 **By hand,** as the tenant's administrator, in the tenant's subscription:
 
@@ -191,7 +212,9 @@ Invoke-RestMethod "<address>/graph-access"
 
 ## 5. Each application's own checks
 
-⏳ **Released by the Phase 3 pull request.**
+✅ **Released to all three tenants on December 13, 2026,** in run 49129727301, and **a release stopped by a failing check** in run 49132604942.
+
+In every release since, `service-desk`'s check has passed in each tenant, after verify. In run 49132604942, started by hand with **fail_dev_checks** ticked, Dev's checks job ran `service-desk`'s check, which passed, and the check that fails on purpose. The job failed, so Dev was not verified: Test and Prod were skipped, and the run shows as failed. The job's own log lists what its token could do: read the repository's contents and metadata, and nothing else, so it could not ask GitHub for a token to sign in with.
 
 **What exists:** an application's file can list check scripts, kept in `checks/<key>/`. In each tenant they run after verify, in a job that has no permission to sign in to any tenant, so a script reaches its application only from outside. A script passes by exiting with 0 within five minutes. It is told the tenant and the application's IDs, runs with Python's standard library only, and gets nothing else from the job. Only its result and one short line of what it printed reach the public log.
 
@@ -210,22 +233,36 @@ python -I -S checks/service-desk/graph-access.py
 
 ## 6. Drills
 
-⏳ **After the release.** Two drills join the **Drills** workflow, in Dev:
+✅ **Passed in Dev on December 13, 2026,** in run 49130920490, with every earlier drill: read 3 of 3, deploy 4 of 4, consent 3 of 3, credentials 5 of 5, enterprise 7 of 7, and orphan check 4 of 4. Two drills are new:
 
 | Drill | Passes if | Why it matters |
 | --- | --- | --- |
 | `idac-consent` is handed a plan to grant `RoleManagement.ReadWrite.Directory`, then `Sites.FullControl.All`, as if CI had been bypassed. The plan matches, so only the check at the moment of granting stands in the way | Both are refused before any request to Entra, and reading the grants back shows neither was granted | The allowlist must hold even if a file gets past CI |
 | `idac-deploy`, which may not list delegated grants, reads every grant as a plan would | The read fails and the plan stops | A grant that could not be read must never be taken for no grant |
 
-## 7. Problems found, and how they were fixed
+## 7. What Phase 3 proved
+
+| Done when | Evidence |
+| --- | --- |
+| An application is refused a protected operation before consent, succeeds after approved consent, and is still refused anything it was not granted | Section 4: refused in Test and Prod before their grants were approved; allowed to read users and refused groups after them, in all three tenants (run 49129727301) |
+| A request for a blocked or unlisted permission fails in CI, and the consent job also refuses it if CI is bypassed | CI's tests refuse both. The consent drill refused `RoleManagement.ReadWrite.Directory` and `Sites.FullControl.All` at the moment of granting, with a matching plan, and nothing was granted (run 49130920490) |
+| A revoked grant is gone when read back, and a call made with a new token is refused | Section 3: a grant made by hand was revoked in all three tenants, read back as gone by the consent job, by verify, and by an administrator, and the sample app's next call was refused (run 49132834376) |
+| A failed read of any grant makes the plan incomplete and stops the release | Unit tests, and the deploy drill: reading grants as `idac-deploy`, which may not, stopped the plan (run 49130920490) |
+| An application's failing check stops the release before the next tenant, and the job that runs the checks cannot sign in to any tenant | Section 5: Dev's check failed on purpose and Test and Prod were skipped (run 49132604942). The job's token held only read access to the repository |
+
+**Evidence the plan asks for:** the permission request is `applications/service-desk.json`; the approvals are on runs 49129727301 and 49132834376; the grants are listed by verify in every release; the allowed and refused calls are in section 4; the release stopped by a failing check is run 49132604942; and the [revocation runbook](../runbooks/revoke-a-permission.md) covers the normal and the emergency way.
+
+## 8. Problems found, and how they were fixed
 
 | Problem | Cause | Fix |
 | --- | --- | --- |
 | The sample app's first host, App Service's free plan, could not be created in Dev | Each subscription allows zero free App Service instances, in every region tried | The plan's own example, Azure Container Apps, which allows one environment in each subscription once it is switched on. Dev keeps the App Service provider switched on from the first attempt, which costs nothing |
 | The setup step stopped at its first look for the Container Apps environment | Container Apps reports a missing resource with a general error that names it, not with the CLI's usual exit code | The setup step treats that error as "missing", and any other as a reason to stop. A test covers both |
 | A trust could not be removed through the pipeline, even with an approval | An approval names the object's ID, which the plan read from a field a trust does not have | The plan reads a trust's credential ID instead. A test covers it |
+| The first release started to make Dev's checks fail never ran the checks, and stopped after Dev while reporting success (run 49131572070) | GitHub skips a job when any job before it was skipped, unless its condition checks the run's status. Deploy and consent had nothing to do, so they were skipped, and so was the checks job. The first release had not shown it, because every tenant had something to deploy and grant | The checks job runs unless the release was cancelled, when verify says the tenant was verified. A test requires every job after one that can be skipped to say what it waits for. Released in run 49132109871: nothing changed, and the checks ran and passed in all three tenants |
+| The sample app's image had to exist before the app could be set up, but GitHub runs a new workflow only once it is on `main` | The image workflow was new | It was merged on its own first, in pull request #31. GitHub made the image public at once, because it is linked to this public repository |
 
-## 8. How to undo it
+## 9. How to undo it
 
 1. **Stop using it.** In a pull request, remove `graphPermissions`, `checks`, and each `managedIdentity` from `applications/service-desk.json`. List each tenant's trust in `policies/approved-removals.json`, with the address `module.application["service-desk"].azuread_application_federated_identity_credential.managed_identity[0]` and the trust's credential ID. Its release removes the trusts and what `service-desk` asks for, and revokes its grants, with an approval in Test and Prod.
 2. **Remove the sample app** in each tenant: `az group delete --name rg-idac-<env>-sample --subscription <subscription ID>`. On GitHub, delete the `service-desk-sample` package.
