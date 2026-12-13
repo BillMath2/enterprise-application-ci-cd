@@ -35,3 +35,6 @@ select = ["B", "E", "F", "I", "S", "UP"]
 "src/entra_iac/bootstrap.py" = ["S603"] # Fixed commands, never a shell.
 "src/entra_iac/signin.py" = ["S310"] # Fixed https addresses.
 "src/entra_iac/tenants.py" = ["S310"]
+# Fixed https addresses, and App Service's own address for the managed identity.
+"samples/**" = ["S104", "S310"]
+"checks/**" = ["S310"]

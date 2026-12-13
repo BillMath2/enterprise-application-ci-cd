@@ -84,3 +84,16 @@ def test_required_check_covers_every_job_and_always_runs(ci):
     assert final["if"] == "always()"
     assert set(final["needs"]) == set(ci["jobs"]) - {"ci"}
     assert all("if" not in job for name, job in ci["jobs"].items() if name != "ci")
+
+
+def test_the_sample_image_is_built_from_main_only_and_cannot_sign_in(root):
+    workflow = workflows(root)["sample-image.yml"]
+    assert workflow[True] == {
+        "push": {"branches": ["main"], "paths": ["samples/service-desk/**"]},
+        "workflow_dispatch": None,
+    }
+    assert workflow["permissions"] == {}
+    [job] = workflow["jobs"].values()
+    assert job["if"] == "github.ref == 'refs/heads/main'"
+    assert job["permissions"] == {"contents": "read", "packages": "write"}
+    assert "environment" not in job

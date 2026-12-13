@@ -1,0 +1,40 @@
+name: Sample app image
+
+# Builds the sample service desk app into a container image, and stores it on GitHub's registry
+# under the commit it was built from. It cannot sign in to any tenant and deploys nothing: an
+# administrator sets the app up in each tenant with "entra-iac bootstrap <environment> sample-app".
+on:
+  push:
+    branches: [main]
+    paths: [samples/service-desk/**]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  build:
+    # A manual start can name another branch, but only reviewed code is built.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the image and store it
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          owner=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          image="ghcr.io/$owner/service-desk-sample:$GITHUB_SHA"
+          echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker build --pull --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag "$image" samples/service-desk
+          docker push "$image"
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$image")
+          echo "Stored $image" >> "$GITHUB_STEP_SUMMARY"
+          echo "Digest: $digest" >> "$GITHUB_STEP_SUMMARY"
+          docker logout ghcr.io
