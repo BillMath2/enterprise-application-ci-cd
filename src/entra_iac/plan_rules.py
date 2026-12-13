@@ -64,7 +64,9 @@ def summary(change: dict) -> str:
 
 
 def object_id(change: dict) -> str | None:
-    return (change["before"] or {}).get("object_id")
+    """The Entra ID of what a change touches. A trust has a credential ID instead."""
+    before = change["before"] or {}
+    return before.get("object_id") or before.get("credential_id")
 
 
 def check(

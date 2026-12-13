@@ -184,3 +184,24 @@ def test_a_real_duplicate_is_named_before_a_half_made_application(policies):
     existing = [HALF_MADE, {"displayName": "renamed", "notes": "idac:service-desk"}]
     (problem,) = check(policies, resource(["create"], after=APP), existing=existing)
     assert "already exists" in problem
+
+
+TRUST_TYPE = "azuread_application_federated_identity_credential"
+TRUST = f'module.application["service-desk"].{TRUST_TYPE}.managed_identity[0]'
+
+
+def trust(actions):
+    before = {"credential_id": ITEM, "subject": DEPLOY}
+    return {**resource(actions, before=before), "address": TRUST, "type": TRUST_TYPE}
+
+
+def test_a_trust_can_be_made(policies):
+    made = {**resource(["create"], after={"subject": DEPLOY}), "address": TRUST, "type": TRUST_TYPE}
+    assert check(policies, made) == []
+
+
+def test_removing_a_trust_must_be_approved_by_its_credential_id(policies):
+    (problem,) = check(policies, trust(["delete"]))
+    assert "delete was not approved in advance" in problem
+    policies["approved-removals"]["removals"] = [approval(address=TRUST)]
+    assert check(policies, trust(["delete"])) == []
