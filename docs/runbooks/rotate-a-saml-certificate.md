@@ -7,7 +7,7 @@ Never replace the only active certificate in one step. The service that receives
 ## The normal way: three pull requests
 
 1. **Add the new certificate.** In the application's file, add a second entry to `signingCertificates`, with a new name, an end date less than a year away, and `"active": false`. Its release makes the certificate in each tenant. Nothing changes for people signing in.
-2. **Make the service trust it.** In each tenant, download the new certificate from the admin center: **Enterprise applications** > the application > **Single sign-on** > **SAML Certificates**, the inactive one > **Certificate (Base64)**. Upload it to the service. For the SAML Toolkit, that is its **SAML Configuration** for that tenant. If the service trusts only one certificate at a time, do this in step 3 instead, straight after the release, and expect sign-ins to fail for those few minutes.
+2. **Make the service trust it.** In each tenant, download the new certificate from the admin center: **Enterprise applications** > the application > **Single sign-on** > **SAML Certificates**, the inactive one > **Certificate (Base64)**. Upload it to the service. For `saml-demo`, the service is the sample app's SAML page, and nothing needs downloading: run `entra-iac bootstrap <env> sample-app --apply` in each tenant, which sets the page to trust every certificate `saml-demo` has, and check that `<address>/saml` lists both thumbprints. If the service trusts only one certificate at a time, do this in step 3 instead, straight after the release, and expect sign-ins to fail for those few minutes.
 3. **Switch.** In a second pull request, set the new entry's `active` to `true` and the old one's to `false`. Its release makes the new certificate active in each tenant: the deploy job sets it, reads it back, and verify checks it. Sign in to the service in each tenant, and confirm it works.
 4. **Remove the old one.** In a third pull request, delete the old entry from the file, and list its removal in `policies/approved-removals.json` for each tenant:
 
@@ -23,7 +23,7 @@ Never replace the only active certificate in one step. The service that receives
    }
    ```
 
-   The key ID is in the plan the release shows for that tenant, or under the certificate in the admin center. Its release deletes the old certificate. Remove the approvals in a later pull request.
+   The key ID is in the plan the release shows for that tenant, or under the certificate in the admin center. Its release deletes the old certificate. Remove the approvals in a later pull request. For `saml-demo`, run the bootstrap of step 2 again, so the page stops trusting the old certificate.
 
 ## If sign-in fails after the switch
 

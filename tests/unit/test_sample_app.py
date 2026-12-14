@@ -1,5 +1,6 @@
 """Setting up the sample web app, against an imitation of one tenant's Azure subscription."""
 
+import base64
 import json
 
 import pytest
@@ -16,6 +17,13 @@ COMMIT = "c" * 40
 FQDN = "service-desk.calm-sky-1234.eastus.azurecontainerapps.io"
 GROUP_ID = f"/subscriptions/{SUB}/resourceGroups/rg-idac-dev-sample"
 ENV_ID = f"{GROUP_ID}/providers/Microsoft.App/managedEnvironments/cae-idac-dev-sample"
+OLD, NEW = "6D1B0132C0A75BD44DB0A9E8E10681E80B66527C", "4C3847EE5241CC88F8C3C5F163B217028AC624AA"
+
+
+def certificate(thumbprint):
+    """A SAML signing certificate's two keys on an enterprise application, as Graph lists them."""
+    found = base64.b64encode(bytes.fromhex(thumbprint)).decode()
+    return [{"usage": u, "customKeyIdentifier": found} for u in ("Sign", "Verify")]
 
 
 class Azure(Shell):
@@ -23,8 +31,16 @@ class Azure(Shell):
 
     def __init__(self, apps=None, commit=COMMIT):
         super().__init__()
-        self.apps = apps if apps is not None else [{"c": "client", "n": "idac:service-desk"}]
+        self.apps = (
+            apps
+            if apps is not None
+            else [
+                {"c": "client", "n": "idac:service-desk"},
+                {"c": "saml-client", "n": "idac:saml-demo"},
+            ]
+        )
         self.commit = commit
+        self.saml_keys = certificate(OLD)  # saml-demo's, with one certificate
         self.providers, self.group, self.environment = set(), False, False
         self.logs = None  # Where the environment sends logs; None for nowhere
         self.identity, self.app = None, None
@@ -66,6 +82,9 @@ class Azure(Shell):
             return {"tenantId": TENANT}
         if args[:3] == ["ad", "app", "list"]:
             return self.apps
+        if args[:3] == ["ad", "sp", "show"]:
+            assert self.value(args, "--id") == "saml-client"
+            return self.saml_keys
         if args[:2] == ["provider", "show"]:
             found = self.value(args, "--namespace") in self.providers
             return {"registrationState": "Registered" if found else "NotRegistered"}
@@ -189,6 +208,7 @@ def test_a_new_tenant_gets_everything_in_order(folder, azure, capsys):
         "IDAC_TENANT_ID": TENANT,
         "IDAC_CLIENT_ID": "client",
         "IDAC_IDENTITY_CLIENT_ID": "mi-client",
+        "IDAC_SAML_THUMBPRINTS": OLD,
     }
     assert azure.app["properties"]["template"]["scale"] == {"minReplicas": 0, "maxReplicas": 1}
     # The app's own check finds it at the address the setup records.
@@ -214,6 +234,28 @@ def test_a_new_commit_of_the_app_runs_its_own_image(folder, azure):
             *("--image", f"ghcr.io/billmath2/service-desk-sample:{'d' * 40}"),
         )
     ]
+
+
+def test_the_saml_page_trusts_each_certificate_saml_demo_has(folder, azure):
+    """A rollover's second step: saml-demo gains a certificate, and the page trusts both."""
+    sample_app.run(folder, MANIFEST, "dev", apply=True)
+    azure.changes.clear()
+    azure.saml_keys = certificate(OLD) + certificate(NEW)
+    sample_app.run(folder, MANIFEST, "dev", apply=True)
+    assert len(azure.changes) == 1
+    assert f"IDAC_SAML_THUMBPRINTS={NEW},{OLD}" in azure.changes[0]
+    # Once the old one is removed, the page stops trusting it.
+    azure.saml_keys = certificate(NEW)
+    sample_app.run(folder, MANIFEST, "dev", apply=True)
+    assert f"IDAC_SAML_THUMBPRINTS={NEW}" in azure.changes[1]
+
+
+def test_saml_demo_is_found_by_its_key(folder, monkeypatch, capsys):
+    monkeypatch.setattr(
+        sample_app, "Shell", lambda: Azure([{"c": "client", "n": "idac:service-desk"}])
+    )
+    assert sample_app.run(folder, MANIFEST, "dev", apply=True) == 1
+    assert "expected one saml-demo application" in capsys.readouterr().out
 
 
 def test_other_tenants_addresses_are_kept(folder, azure):

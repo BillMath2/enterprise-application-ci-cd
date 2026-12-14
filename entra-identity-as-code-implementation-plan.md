@@ -248,7 +248,7 @@ One small sample web app carries most of the story. It needs two applications in
 | --- | --- | --- | --- |
 | `service-desk` | Sign-in for the sample web app: OIDC, two roles, and one Graph permission | An app registration | Phases 0–4, 7, and 9 |
 | `service-desk-scim` | Provisioning into the same web app | The non-gallery template | Phases 2, 5, 7, and 9 |
-| `saml-demo` | Microsoft Entra SAML Toolkit | The application gallery | Phases 2 and 4 |
+| `saml-demo` | SAML sign-in to a small page in the sample web app. Made from the Microsoft Entra SAML Toolkit's template, whose website was stopped | The application gallery | Phases 2 and 4 |
 | `ai-agent` | A small agent with one test tool | An Agent ID blueprint | Phase 10 |
 
 Host the sample app and the agent in each tenant's own subscription, for example on Azure Container Apps, which has a free monthly allowance. Deploy them with a simple script; they are test fixtures, not part of this pipeline.
@@ -461,7 +461,7 @@ The sample web app's checks are the first: it must be allowed what it was grante
 **Build:** one working application for each protocol.
 
 - **OIDC:** add sign-in to the sample web app, using authorization code flow with PKCE and a supported library. Configure redirects, single-tenant authority, logout, claims, and roles. The application checks issuer, audience, nonce, state, and authorization. [Authorization code flow](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow)
-- **SAML:** `saml-demo`, the Microsoft Entra SAML Toolkit. Configure entity ID, reply URL, claims, and signing certificate, and document the vendor-side steps. [SAML configuration](https://learn.microsoft.com/en-us/graph/application-saml-sso-configure-api), [SAML Toolkit](https://learn.microsoft.com/en-us/entra/identity/saas-apps/saml-toolkit-tutorial)
+- **SAML:** `saml-demo`, the Microsoft Entra SAML Toolkit. Configure entity ID, reply URL, claims, and signing certificate, and document the vendor-side steps. **Changed December 14, 2026:** the toolkit's website was stopped, so `saml-demo` signs in to a small SAML page in the sample web app instead. The page checks Entra's signature against the certificates it trusts, which an administrator sets from `saml-demo`'s own. [SAML configuration](https://learn.microsoft.com/en-us/graph/application-saml-sso-configure-api), [SAML Toolkit](https://learn.microsoft.com/en-us/entra/identity/saas-apps/saml-toolkit-tutorial)
 
 **Certificate rollover.** Add a second certificate, confirm the application trusts it, switch the active certificate, test sign-in, and only then remove the old one through a declared removal. Never replace the only active certificate in one step. Warn at 60, 30, and 7 days before expiry.
 
