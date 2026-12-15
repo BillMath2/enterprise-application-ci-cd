@@ -96,6 +96,17 @@ flowchart LR
 
 For an application made from a template, one call makes both halves, so Terraform never creates either half by itself. It asks Entra to make the pair, then takes over the enterprise application that Entra made. A template also sets a home page, sign-in addresses, a token version, and tags of its own. Terraform writes those as it takes the pair over, so [`templates.json`](../terraform/modules/application/templates.json) records each template's values and Terraform writes them back; a drill checks that the templates still set them. Terraform leaves the template's roles and `user_impersonation` scope as they are, because no file describes them yet.
 
+## Sign-in
+
+The sample app in each tenant serves both protocols, from one container on Azure Container Apps:
+
+| Application | Protocol | Pages | Who gets in |
+| --- | --- | --- | --- |
+| `service-desk` | OIDC: the authorization code flow with PKCE, through MSAL. Its credential is the app's managed identity, so it has no secret | `/login`, then `/me`, `/agent` and `/admin`, by role | People given a role on its enterprise application |
+| `saml-demo` | SAML, signed with the certificate its file marks active. The page accepts only certificates it trusts, by thumbprint | `/saml/login`, then `/saml/me` | People given access to its enterprise application |
+
+Each application's own check runs after every release, in each tenant, without signing anyone in. Signing in as a person is tested by hand, because automating it would mean weakening MFA. The [Phase 4 guide](phases/phase-4-guide.md) shows each sign-in step by step, and the [rollover runbook](runbooks/rotate-a-saml-certificate.md) shows how `saml-demo`'s certificate is replaced without a failed sign-in.
+
 ## Trust
 
 A job asks GitHub for a token, and Entra exchanges it for one of its own only if every value below matches. There are nine trusts: three identities in each of the three tenants.

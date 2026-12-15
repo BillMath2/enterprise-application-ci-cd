@@ -469,13 +469,14 @@ The sample web app's checks are the first: it must be allowed what it was grante
 
 **Done when**
 
-- Assigned users sign in through both protocols with the expected claims and roles, and unassigned users are refused.
-- A wrong redirect, issuer, audience, or role is refused.
-- A certificate rollover completes without a failed sign-in, and the recovery steps are tested.
+- Assigned users sign in through both protocols with the expected claims and roles, and unassigned users are refused. (Passed December 15, 2026, by hand in all three tenants: the test user given access signed in with OIDC, with the `Agent` role, and with SAML, and the one without was refused by both applications with `AADSTS50105`.)
+- A wrong redirect, issuer, audience, or role is refused. (Passed: the test user was refused the `Administrator` page in all three tenants. `service-desk`'s check proves after every release that Entra answers no address nobody registered. The sample app's and the SAML page's tests forge a wrong issuer, audience, tenant and address. Entra refused a Dev account at Prod's page.)
+- A certificate rollover completes without a failed sign-in, and the recovery steps are tested. (Passed December 15, 2026: `saml-demo` moved from certificate `2026-12` to `2026-12-b` in all three tenants through three pull requests, with sign-in tested after the switch. Switching back by hand, and the next release switching forward again, were tested in Dev.)
+- The [Phase 4 guide](docs/phases/phase-4-guide.md) is complete, and Codex has reviewed everything built in this phase and signed off.
 
 Interactive sign-in stays a recorded manual check, because automating it would mean weakening MFA.
 
-**Evidence:** sequence diagrams, sanitized sign-in traces, pass and fail results, and a rollover runbook.
+**Evidence:** sequence diagrams, sanitized sign-in traces, pass and fail results, and a rollover runbook. All are in the [Phase 4 guide](docs/phases/phase-4-guide.md) and the [rollover runbook](docs/runbooks/rotate-a-saml-certificate.md).
 
 ### Phase 5 — SCIM provisioning configuration
 

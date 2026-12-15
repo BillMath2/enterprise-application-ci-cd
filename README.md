@@ -10,11 +10,11 @@ The diagram shows the finished design. The status below shows what exists today.
 
 ## Status
 
-**Phases 0 to 3 are complete, and were signed off on December 11, 12 and 13, 2026.** See the [Phase 0](docs/phases/phase-0-guide.md), [Phase 1](docs/phases/phase-1-guide.md), [Phase 2](docs/phases/phase-2-guide.md), and [Phase 3](docs/phases/phase-3-guide.md) guides.
+**Phases 0 to 3 are complete, and were signed off on December 11, 12 and 13, 2026.** See the [Phase 0](docs/phases/phase-0-guide.md), [Phase 1](docs/phases/phase-1-guide.md), [Phase 2](docs/phases/phase-2-guide.md), and [Phase 3](docs/phases/phase-3-guide.md) guides. **Phase 4 is built and tested in all three tenants, and Codex's review is in progress:** see the [Phase 4 guide](docs/phases/phase-4-guide.md).
 
 | Built | Planned |
 | --- | --- |
-| Manifests for the three tenants and three applications | Everything in phases 4 to 10 |
+| Manifests for the three tenants and three applications | Everything in phases 5 to 10 |
 | Schemas and safety checks, with tests | |
 | Pull request checks that never sign in to a tenant | |
 | Private storage and three identities with no passwords, in each tenant | |
@@ -28,6 +28,8 @@ The diagram shows the finished design. The status below shows what exists today.
 | Microsoft Graph permissions asked for in files, and granted and revoked by an identity of their own, with your approval in Test and Prod | |
 | Each application's own checks, which must pass before a release moves to the next tenant | |
 | A sample app in each tenant that signs in with no secret and shows what its grants allow | |
+| Sign-in with OIDC and SAML in each tenant, tested by hand: a person given access gets in, and one without is refused | |
+| SAML signing certificates replaced in three steps, without a failed sign-in | |
 
 Every merge to `main` starts promotion through Dev, Test and Prod. Each tenant must verify, and pass each application's own checks, before the next starts. A Prod deployment that changes resources requires the owner's approval, and so does a change to permissions in Test or Prod; a release with nothing to change skips both.
 
