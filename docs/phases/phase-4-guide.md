@@ -1,6 +1,6 @@
 # Phase 4: what was built, and how to build it by hand
 
-**Built and tested in all three tenants, December 13 to 15, 2026.** Every item on its done-when list was met: see section 7. Codex's review is in progress.
+**Signed off on December 15, 2026.** Everything in Phase 4 is built and tested in all three tenants, and every item on its done-when list was met: see section 7. Codex reviewed it in two rounds, and all five of its findings were fixed: see section 8.
 
 Phase 4 makes real sign-in work through both protocols. `service-desk` signs people in to the sample app with OIDC, and `saml-demo` signs them in with SAML to a small page of its own in the sample app, which took the place of Microsoft's SAML Toolkit website when that was stopped. Each tenant has two synthetic test users: `test1`, who is given access, and `test2`, who is not. Use this guide to review what was done, or to rebuild it without the scripts. It builds on the [Phase 0](phase-0-guide.md) to [Phase 3](phase-3-guide.md) guides, whose values are used here too.
 
