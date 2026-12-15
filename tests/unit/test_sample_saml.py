@@ -316,6 +316,7 @@ def test_the_setting_names_thumbprints_and_nothing_else():
 def server(monkeypatch):
     monkeypatch.setitem(sys.modules, "msal", types.SimpleNamespace())  # OIDC is not used here.
     monkeypatch.setitem(sys.modules, "saml_page", saml_page)
+    monkeypatch.syspath_prepend(str(SAMPLE))  # The app's other files.
     monkeypatch.setenv("IDAC_TENANT_ID", TENANT)
     monkeypatch.setenv("IDAC_SAML_THUMBPRINTS", f"{OLD.thumbprint},{NEW.thumbprint}")
     app = load("app.py", "sample_service_desk_saml")

@@ -153,6 +153,26 @@ ACCOUNT_SETTINGS = {
 }
 
 
+def account_command(name: str, *place: str) -> tuple[str, ...]:
+    """Make a storage account with the settings above."""
+    return (
+        *("storage", "account", "create", "--name", name, *place),
+        *("--location", LOCATION, "--sku", "Standard_LRS", "--kind", "StorageV2"),
+        *("--min-tls-version", "TLS1_2", "--https-only", "true"),
+        *("--allow-blob-public-access", "false", "--allow-shared-key-access", "false"),
+        *("--allow-cross-tenant-replication", "false"),
+    )
+
+
+def account_safe(name: str, found: dict | None) -> bool:
+    """False if it does not exist. One with other settings is refused, never put right."""
+    if found is None:
+        return False
+    if wrong := [k for k, v in ACCOUNT_SETTINGS.items() if found.get(k) != v]:
+        raise BootstrapError(f"{name} exists with unsafe settings: {', '.join(wrong)}")
+    return True
+
+
 def storage_steps(shell: Shell, target: Target, admin_id: str) -> list[Step]:
     sub = ("--subscription", target.subscription_id)
     place = ("--resource-group", target.group)
@@ -165,16 +185,6 @@ def storage_steps(shell: Shell, target: Target, admin_id: str) -> list[Step]:
         return shell.az_or_none(
             "storage", "account", "show", "--name", target.account, *place, *sub
         )
-
-    def account_ready() -> bool:
-        if (found := account()) is None:
-            return False
-        wrong = [k for k, v in ACCOUNT_SETTINGS.items() if found.get(k) != v]
-        if wrong:
-            raise BootstrapError(
-                f"{target.account} exists with unsafe settings: {', '.join(wrong)}"
-            )
-        return True
 
     def recovery_ready() -> bool:
         if account() is None:
@@ -242,14 +252,8 @@ def storage_steps(shell: Shell, target: Target, admin_id: str) -> list[Step]:
         ),
         Step(
             f"storage account {target.account} (private, sign-in only, no access keys)",
-            account_ready,
-            (
-                *("storage", "account", "create", "--name", target.account, *place),
-                *("--location", LOCATION, "--sku", "Standard_LRS", "--kind", "StorageV2"),
-                *("--min-tls-version", "TLS1_2", "--https-only", "true"),
-                *("--allow-blob-public-access", "false", "--allow-shared-key-access", "false"),
-                *("--allow-cross-tenant-replication", "false", *sub),
-            ),
+            lambda: account_safe(target.account, account()),
+            account_command(target.account, *place, *sub),
         ),
         Step(
             f"version history, and {RECOVERY_DAYS} days to recover anything deleted",

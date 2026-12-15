@@ -10,6 +10,10 @@ The app is also saml-demo's SAML page, which trusts the certificates its setting
 them to saml-demo's own, active or not, so run it again after saml-demo gains or loses one, as
 docs/runbooks/rotate-a-saml-certificate.md says.
 
+Entra provisions accounts into the app. They are kept in one table, in a storage account of the
+app's own: the app faces the public, so it has nothing in the account that holds the pipeline's
+state. Its identity may read and write that table, and nothing else in storage.
+
 Each step first shows what it would do. Nothing changes without --apply.
 """
 
@@ -21,7 +25,16 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from entra_iac.bootstrap import LOCATION, NOT_FOUND, BootstrapError, Shell, Target, find_target
+from entra_iac.bootstrap import (
+    LOCATION,
+    NOT_FOUND,
+    BootstrapError,
+    Shell,
+    Target,
+    account_command,
+    account_safe,
+    find_target,
+)
 from entra_iac.saml import identifier
 
 KEY = "service-desk"
@@ -34,6 +47,9 @@ CPU, MEMORY = 0.25, "0.5Gi"  # The smallest size Container Apps offers.
 # The address of the app in each tenant, which the app's own check reads.
 ADDRESSES = Path("checks") / KEY / "addresses.json"
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
+TABLE = "scim"  # Accounts, and the tokens Entra's provisioning service was given.
+TABLE_ROLE = "Storage Table Data Contributor"
+TABLE_API = "2023-05-01"
 
 
 @dataclass(frozen=True)
@@ -42,6 +58,7 @@ class Names:
     identity: str
     environment: str
     app: str
+    account: str
 
 
 def names(target: Target) -> Names:
@@ -50,6 +67,7 @@ def names(target: Target) -> Names:
         f"id-{KEY}",
         f"cae-idac-{target.environment}-sample",
         KEY,
+        f"{target.account}app",
     )
 
 
@@ -145,6 +163,39 @@ class Host:
         containers = (found.get("properties") or {}).get("template", {}).get("containers") or [{}]
         return containers[0]
 
+    def account(self) -> dict | None:
+        if not self.group():
+            return None
+        return self.shell.az_or_none(
+            "storage", "account", "show", "--name", self.n.account, *self.place
+        )
+
+    @property
+    def table_id(self) -> str:
+        return (
+            f"/subscriptions/{self.target.subscription_id}/resourceGroups/{self.n.group}"
+            f"/providers/Microsoft.Storage/storageAccounts/{self.n.account}"
+            f"/tableServices/default/tables/{TABLE}"
+        )
+
+    def table(self) -> bool:
+        if self.account() is None:
+            return False
+        found = self.shell.az_or_none(
+            *("resource", "show", "--ids", self.table_id, "--api-version", TABLE_API, *self.sub)
+        )
+        return found is not None
+
+    def may_use_table(self) -> bool:
+        """The role must be on this table itself. One given more widely is not counted."""
+        if not self.table() or (mine := self.identity()) is None:
+            return False
+        found = self.shell.az(
+            *("role", "assignment", "list", "--assignee", mine["principalId"]),
+            *("--scope", self.table_id, "--role", TABLE_ROLE, *self.sub),
+        )
+        return bool(found)
+
     def address(self) -> str | None:
         ingress = ((self.app() or {}).get("properties") or {}).get("configuration", {})
         fqdn = (ingress.get("ingress") or {}).get("fqdn")
@@ -180,6 +231,7 @@ def sample_steps(
             "IDAC_CLIENT_ID": client,
             "IDAC_IDENTITY_CLIENT_ID": found["clientId"] if found else "(not created yet)",
             "IDAC_SAML_THUMBPRINTS": saml_trusted,
+            "IDAC_SCIM_TABLE": f"https://{n.account}.table.core.windows.net/{TABLE}",
         }
 
     def settings_ready() -> bool:
@@ -230,6 +282,7 @@ def sample_steps(
     return [
         provider("Microsoft.App"),
         provider("Microsoft.ManagedIdentity"),
+        provider("Microsoft.Storage"),
         Step(
             f"resource group {n.group}",
             host.group,
@@ -239,6 +292,28 @@ def sample_steps(
             f"managed identity {n.identity}, which may sign in as {KEY} and as nothing else",
             lambda: host.identity() is not None,
             lambda: ("identity", "create", "--name", n.identity, "--location", LOCATION, *place),
+        ),
+        Step(
+            f"storage account {n.account} for the app (private, sign-in only, no access keys)",
+            lambda: account_safe(n.account, host.account()),
+            lambda: account_command(n.account, *place),
+        ),
+        Step(
+            f"table {TABLE}, for the accounts Entra provisions",
+            host.table,
+            lambda: (
+                *("resource", "create", "--id", host.table_id, "--api-version", TABLE_API),
+                *("--properties", "{}", *sub),
+            ),
+        ),
+        Step(
+            f"{n.identity} may read and write that table, and nothing else in storage",
+            host.may_use_table,
+            lambda: (
+                *("role", "assignment", "create", "--role", TABLE_ROLE),
+                *("--assignee-object-id", (host.identity() or {}).get("principalId", "")),
+                *("--assignee-principal-type", "ServicePrincipal", "--scope", host.table_id, *sub),
+            ),
         ),
         Step(
             f"Container Apps environment {n.environment}",
@@ -282,8 +357,8 @@ def sample_steps(
             lambda: ("containerapp", "update", *app, "--image", wanted_image),
         ),
         Step(
-            "its settings: this tenant, service-desk's client ID, the identity's, and the "
-            "saml-demo certificates its SAML page trusts",
+            "its settings: this tenant, service-desk's client ID, the identity's, the saml-demo "
+            "certificates its SAML page trusts, and the accounts' table",
             settings_ready,
             lambda: (
                 *("containerapp", "update", *app, "--set-env-vars"),

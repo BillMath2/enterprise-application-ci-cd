@@ -17,6 +17,18 @@ COMMIT = "c" * 40
 FQDN = "service-desk.calm-sky-1234.eastus.azurecontainerapps.io"
 GROUP_ID = f"/subscriptions/{SUB}/resourceGroups/rg-idac-dev-sample"
 ENV_ID = f"{GROUP_ID}/providers/Microsoft.App/managedEnvironments/cae-idac-dev-sample"
+ACCOUNT = "stidacdevbae113feapp"
+TABLE_ID = (
+    f"{GROUP_ID}/providers/Microsoft.Storage/storageAccounts/{ACCOUNT}"
+    "/tableServices/default/tables/scim"
+)
+SAFE = {
+    "allowBlobPublicAccess": False,
+    "allowSharedKeyAccess": False,
+    "allowCrossTenantReplication": False,
+    "enableHttpsTrafficOnly": True,
+    "minimumTlsVersion": "TLS1_2",
+}
 OLD, NEW = "6D1B0132C0A75BD44DB0A9E8E10681E80B66527C", "4C3847EE5241CC88F8C3C5F163B217028AC624AA"
 
 
@@ -44,6 +56,7 @@ class Azure(Shell):
         self.providers, self.group, self.environment = set(), False, False
         self.logs = None  # Where the environment sends logs; None for nowhere
         self.identity, self.app = None, None
+        self.account, self.table, self.roles = None, False, []
         self.changes = []
 
     def run(self, tool, *args, env=None, cwd=None):
@@ -92,6 +105,15 @@ class Azure(Shell):
             return self.group
         if args[:2] == ["identity", "show"]:
             return self.identity or NOT_FOUND
+        if args[:3] == ["storage", "account", "show"]:
+            assert self.value(args, "--name") == ACCOUNT
+            return self.account or NOT_FOUND
+        if args[:2] == ["resource", "show"]:
+            assert self.value(args, "--ids") == TABLE_ID
+            return {"id": TABLE_ID} if self.table else NOT_FOUND
+        if args[:3] == ["role", "assignment", "list"]:
+            wanted = [self.value(args, f) for f in ("--assignee", "--role", "--scope")]
+            return [role for role in self.roles if role == wanted]
         if args[:3] == ["containerapp", "env", "show"]:
             if not self.environment:
                 return NOT_FOUND
@@ -112,6 +134,15 @@ class Azure(Shell):
             self.group = True
         elif args[:2] == ["identity", "create"]:
             self.identity = {"id": IDENTITY, "clientId": "mi-client", "principalId": "mi-principal"}
+        elif args[:3] == ["storage", "account", "create"]:
+            assert self.value(args, "--allow-shared-key-access") == "false"
+            self.account = dict(SAFE)
+        elif args[:2] == ["resource", "create"]:
+            assert self.account and self.value(args, "--id") == TABLE_ID
+            self.table = True
+        elif args[:3] == ["role", "assignment", "create"]:
+            flags = ("--assignee-object-id", "--role", "--scope")
+            self.roles.append([self.value(args, f) for f in flags])
         elif args[:3] == ["containerapp", "env", "create"]:
             assert self.value(args, "--logs-destination") == "none"
             self.environment = True
@@ -195,7 +226,7 @@ def test_a_preview_changes_nothing(folder, azure, capsys):
     assert sample_app.run(folder, MANIFEST, "dev", apply=False) == 0
     assert azure.changes == []
     out = capsys.readouterr().out
-    assert out.count("  missing ") == 13
+    assert out.count("  missing ") == 17
     assert "This was a preview" in out
     assert not (folder / sample_app.ADDRESSES).exists()
 
@@ -209,7 +240,10 @@ def test_a_new_tenant_gets_everything_in_order(folder, azure, capsys):
         "IDAC_CLIENT_ID": "client",
         "IDAC_IDENTITY_CLIENT_ID": "mi-client",
         "IDAC_SAML_THUMBPRINTS": OLD,
+        "IDAC_SCIM_TABLE": f"https://{ACCOUNT}.table.core.windows.net/scim",
     }
+    # The app's identity gets one role, on its one table.
+    assert azure.roles == [["mi-principal", "Storage Table Data Contributor", TABLE_ID]]
     assert azure.app["properties"]["template"]["scale"] == {"minReplicas": 0, "maxReplicas": 1}
     # The app's own check finds it at the address the setup records.
     addresses = json.loads((folder / sample_app.ADDRESSES).read_text(encoding="utf-8"))
@@ -293,8 +327,42 @@ def test_a_step_that_does_not_take_effect_stops_the_run(folder, azure, monkeypat
 def test_each_tenant_gets_its_own_names():
     other = Target("test", "221d9498-364a-45f5-9eca-8bb5c5f517c1", SUB)
     assert sample_app.names(other) == sample_app.Names(
-        "rg-idac-test-sample", "id-service-desk", "cae-idac-test-sample", "service-desk"
+        "rg-idac-test-sample",
+        "id-service-desk",
+        "cae-idac-test-sample",
+        "service-desk",
+        "stidactest221d9498app",
     )
+    # Storage names are at most 24 characters, and the app never uses the pipeline's account.
+    for environment in ("dev", "test", "prod"):
+        target = Target(environment, TENANT, SUB)
+        assert len(sample_app.names(target).account) <= 24
+        assert sample_app.names(target).account != target.account
+
+
+def test_an_app_set_up_before_provisioning_gains_only_its_storage(folder, azure):
+    sample_app.run(folder, MANIFEST, "dev", apply=True)
+    azure.account, azure.table, azure.roles = None, False, []
+    azure.container()["env"] = [
+        e for e in azure.container()["env"] if e["name"] != "IDAC_SCIM_TABLE"
+    ]
+    azure.changes.clear()
+    assert sample_app.run(folder, MANIFEST, "dev", apply=True) == 0
+    assert [c[:3] for c in azure.changes] == [
+        ("storage", "account", "create"),
+        ("resource", "create", "--id"),
+        ("role", "assignment", "create"),
+        ("containerapp", "update", "--name"),
+    ]
+
+
+def test_an_account_that_accepts_keys_stops_the_run(folder, azure, capsys):
+    sample_app.run(folder, MANIFEST, "dev", apply=True)
+    azure.account["allowSharedKeyAccess"] = True  # Turned on by hand, after the setup.
+    azure.changes.clear()
+    assert sample_app.run(folder, MANIFEST, "dev", apply=True) == 1
+    assert f"{ACCOUNT} exists with unsafe settings: allowSharedKey" in capsys.readouterr().out
+    assert azure.changes == []
 
 
 def test_any_other_container_apps_error_stops_the_run(folder, azure, monkeypatch, capsys):
