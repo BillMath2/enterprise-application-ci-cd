@@ -13,6 +13,9 @@ It runs with a user-assigned managed identity that service-desk trusts, so it ne
   allowed. The app never returns what it read.
 
   GET /graph-access  ->  {"signIn": "ok", "users": "allowed", "groups": "refused"}
+
+- /saml is saml-demo's own small SAML page, which saml_page.py describes. saml-demo is a separate
+  application in Entra, with its own access, so a SAML sign-in opens only the /saml pages.
 """
 
 from __future__ import annotations
@@ -29,10 +32,13 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import msal
+import saml_page
 
 TENANT = os.environ.get("IDAC_TENANT_ID", "")
 CLIENT = os.environ.get("IDAC_CLIENT_ID", "")  # service-desk's client ID in this tenant
 IDENTITY = os.environ.get("IDAC_IDENTITY_CLIENT_ID", "")  # The managed identity's client ID
+# The thumbprints of saml-demo's signing certificates, which the SAML page trusts.
+SAML_TRUSTED = saml_page.thumbprints(os.environ.get("IDAC_SAML_THUMBPRINTS", ""))
 AUTHORITY = f"https://login.microsoftonline.com/{TENANT}"
 GRAPH = "https://graph.microsoft.com/v1.0"
 EXCHANGE = "api://AzureADTokenExchange"
@@ -142,9 +148,29 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, graph_access())
         if url.path == "/":
             pages = ["/login", "/me", "/agent", "/admin", "/logout", "/graph-access"]
+            pages += ["/saml", "/saml/login", "/saml/me"]
             return self.reply(200, {"app": "service-desk sample", "pages": pages})
         if url.path == "/login":
             return self.login(session if session is not None else self.session(start=True))
+        if url.path == "/saml":
+            page = self.saml()
+            return self.reply(
+                200,
+                {
+                    "app": "saml-demo's SAML page",
+                    "identifier": page.identifier,
+                    "replyAddress": page.reply,
+                    "signOnAddress": f"{self.base()}/saml/login",
+                    "trusts": sorted(page.trusted),
+                },
+            )
+        if url.path == "/saml/login":
+            return self.saml_login(session if session is not None else self.session(start=True))
+        if url.path == "/saml/me":
+            saml_user = (session or {}).get("samlUser")
+            if saml_user is None:
+                return self.redirect("/saml/login")
+            return self.reply(200, {"signedIn": True, "with": "SAML", **saml_user})
         if url.path == "/logout":
             if session is not None:
                 session.clear()
@@ -163,17 +189,42 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(404, {"error": "not found"})
 
     def do_POST(self) -> None:  # Entra posts its answer to a sign-in here.
-        if urllib.parse.urlsplit(self.path).path != "/signin-oidc":
+        path = urllib.parse.urlsplit(self.path).path
+        if path not in ("/signin-oidc", "/saml/acs"):
             return self.reply(404, {"error": "not found"})
         length = int(self.headers.get("Content-Length") or 0)
         if length > LONGEST_FORM:
             return self.reply(413, {"refused": "the form is too large"})
         form = self.rfile.read(length).decode("utf-8", "replace")
-        self.signed_in(self.session() or {}, dict(urllib.parse.parse_qsl(form)))
+        answer = dict(urllib.parse.parse_qsl(form))
+        if path == "/saml/acs":
+            return self.saml_signed_in(self.session() or {}, answer)
+        self.signed_in(self.session() or {}, answer)
 
     def base(self) -> str:
         # Container Apps passes the address it was asked for. Entra refuses any other.
         return f"https://{self.headers.get('Host', '')}"
+
+    def saml(self) -> saml_page.Page:
+        """saml-demo's identifier and reply address are this page's own addresses."""
+        base = self.base()
+        return saml_page.Page(TENANT, f"{base}/saml", f"{base}/saml/acs", SAML_TRUSTED)
+
+    def saml_login(self, session: dict) -> None:
+        request_id, address = self.saml().start()
+        session["samlRequest"] = request_id  # Entra's answer must name it, once.
+        self.redirect(address)
+
+    def saml_signed_in(self, session: dict, answer: dict) -> None:
+        request_id = session.pop("samlRequest", None)
+        if request_id is None:
+            return self.reply(400, {"refused": "no SAML sign-in was started here"})
+        try:
+            user = self.saml().accept(answer.get("SAMLResponse", ""), request_id)
+        except saml_page.Refused as reason:
+            return self.reply(401, {"refused": str(reason)})
+        session["samlUser"] = user
+        self.redirect("/saml/me")
 
     def login(self, session: dict) -> None:
         flow = confidential().initiate_auth_code_flow(

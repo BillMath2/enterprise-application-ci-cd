@@ -6,10 +6,11 @@ LABEL org.opencontainers.image.source=https://github.com/BillMath2/enterprise-ap
 LABEL org.opencontainers.image.description="Sample service desk app for Entra identity as code"
 
 WORKDIR /app
-# MSAL and what it needs, each checked against its recorded hash, from built packages only.
+# MSAL, signxml, and what they need, each checked against its recorded hash, from built
+# packages only.
 COPY requirements.txt .
 RUN pip install --no-cache-dir --require-hashes --only-binary=:all: -r requirements.txt
-COPY app.py .
+COPY app.py saml_page.py ./
 
 # Not root: the app needs no privileges.
 USER 65534

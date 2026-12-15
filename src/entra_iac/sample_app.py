@@ -6,6 +6,10 @@ only whether Microsoft Graph allowed each of its calls. It runs on Azure Contain
 image .github/workflows/sample-image.yml builds, and scales to zero between calls, so it stays
 within the free monthly allowance.
 
+The app is also saml-demo's SAML page, which trusts the certificates its settings name. This sets
+them to saml-demo's own, active or not, so run it again after saml-demo gains or loses one, as
+docs/runbooks/rotate-a-saml-certificate.md says.
+
 Each step first shows what it would do. Nothing changes without --apply.
 """
 
@@ -18,8 +22,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from entra_iac.bootstrap import LOCATION, NOT_FOUND, BootstrapError, Shell, Target, find_target
+from entra_iac.saml import identifier
 
 KEY = "service-desk"
+SAML_KEY = "saml-demo"  # Its SAML page is part of the app.
 SOURCE = Path("samples") / KEY
 # Where sample-image.yml stores each image, under the commit it was built from.
 IMAGE = "ghcr.io/billmath2/service-desk-sample"
@@ -57,13 +63,23 @@ class Step:
     command: Callable[[], tuple[str, ...]]
 
 
-def client_id(shell: Shell) -> str:
-    """service-desk's client ID in this tenant, found by its key, never by its name alone."""
-    found = shell.az("ad", "app", "list", "--display-name", KEY, "--query", "[].{c:appId,n:notes}")
-    matches = [a["c"] for a in found if a["n"] == f"idac:{KEY}"]
+def client_id(shell: Shell, key: str = KEY) -> str:
+    """An application's client ID in this tenant, found by its key, never by its name alone."""
+    found = shell.az("ad", "app", "list", "--display-name", key, "--query", "[].{c:appId,n:notes}")
+    matches = [a["c"] for a in found if a["n"] == f"idac:{key}"]
     if len(matches) != 1:
-        raise BootstrapError(f"expected one {KEY} application in this tenant, found {len(matches)}")
+        raise BootstrapError(f"expected one {key} application in this tenant, found {len(matches)}")
     return matches[0]
+
+
+def saml_thumbprints(shell: Shell) -> str:
+    """saml-demo's signing certificates, active or not, by thumbprint: what its page trusts."""
+    found = shell.az(
+        "ad", "sp", "show", "--id", client_id(shell, SAML_KEY), "--query", "keyCredentials"
+    )
+    # Each certificate also has a signing key with the same thumbprint. Count each one once.
+    thumbprints = {identifier(c) for c in found or [] if c.get("usage") == "Verify"} - {""}
+    return ",".join(sorted(thumbprints)) or "(none yet)"
 
 
 def image(shell: Shell, root: Path) -> str:
@@ -151,7 +167,9 @@ def refuse(message: str) -> tuple[str, ...]:
     raise BootstrapError(message)
 
 
-def sample_steps(host: Host, root: Path, client: str, wanted_image: str) -> list[Step]:
+def sample_steps(
+    host: Host, root: Path, client: str, wanted_image: str, saml_trusted: str
+) -> list[Step]:
     n, sub, place = host.n, host.sub, host.place
     app = ("--name", n.app, *place)
 
@@ -161,6 +179,7 @@ def sample_steps(host: Host, root: Path, client: str, wanted_image: str) -> list
             "IDAC_TENANT_ID": host.target.tenant_id,
             "IDAC_CLIENT_ID": client,
             "IDAC_IDENTITY_CLIENT_ID": found["clientId"] if found else "(not created yet)",
+            "IDAC_SAML_THUMBPRINTS": saml_trusted,
         }
 
     def settings_ready() -> bool:
@@ -263,7 +282,8 @@ def sample_steps(host: Host, root: Path, client: str, wanted_image: str) -> list
             lambda: ("containerapp", "update", *app, "--image", wanted_image),
         ),
         Step(
-            "its settings: this tenant, service-desk's client ID, and the identity's",
+            "its settings: this tenant, service-desk's client ID, the identity's, and the "
+            "saml-demo certificates its SAML page trusts",
             settings_ready,
             lambda: (
                 *("containerapp", "update", *app, "--set-env-vars"),
@@ -317,7 +337,10 @@ def run(root: Path, manifest: dict, environment: str, apply: bool) -> int:
         target = find_target(shell, environment, manifest)
         print(f"{environment}: {manifest['customDomain']} ({target.tenant_id})")
         host = Host(shell, target)
-        make(host, sample_steps(host, root, client_id(shell), image(shell, root)), apply)
+        steps = sample_steps(
+            host, root, client_id(shell), image(shell, root), saml_thumbprints(shell)
+        )
+        make(host, steps, apply)
         if address := host.address():
             if recorded(root).get(environment) != address and apply:
                 record(root, environment, address)

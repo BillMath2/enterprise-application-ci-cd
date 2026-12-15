@@ -59,6 +59,7 @@ def server(monkeypatch):
     monkeypatch.setenv("IDAC_TENANT_ID", TENANT)
     monkeypatch.setenv("IDAC_CLIENT_ID", CLIENT)
     path = Path(__file__).parents[2] / "samples" / "service-desk" / "app.py"
+    monkeypatch.syspath_prepend(str(path.parent))  # The app imports its SAML page from there.
     spec = importlib.util.spec_from_file_location("sample_service_desk", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
