@@ -18,6 +18,8 @@ It runs with a user-assigned managed identity that service-desk trusts, so it ne
 
 - /saml is saml-demo's own small SAML page, which saml_page.py describes. saml-demo is a separate
   application in Entra, with its own access, so a SAML sign-in opens only the /saml pages.
+- /scim is where Entra provisions the app's accounts, as service-desk-scim. scim.py describes it.
+  No sign-in opens it, and its tokens open nothing else.
 """
 
 from __future__ import annotations
@@ -36,6 +38,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import msal
 import saml_page
+import scim
+import scim_store
+import scim_token
 
 TENANT = os.environ.get("IDAC_TENANT_ID", "")
 CLIENT = os.environ.get("IDAC_CLIENT_ID", "")  # service-desk's client ID in this tenant
@@ -45,6 +50,14 @@ SAML_TRUSTED = saml_page.thumbprints(os.environ.get("IDAC_SAML_THUMBPRINTS", "")
 AUTHORITY = f"https://login.microsoftonline.com/{TENANT}"
 GRAPH = "https://graph.microsoft.com/v1.0"
 EXCHANGE = "api://AzureADTokenExchange"
+# The table that keeps the accounts, and what Entra must present to provision them.
+SCIM_TABLE = os.environ.get("IDAC_SCIM_TABLE", "")
+CONNECTION = scim_token.Connection(
+    TENANT,
+    client=os.environ.get("IDAC_SCIM_CLIENT", ""),
+    audience=os.environ.get("IDAC_SCIM_AUDIENCE", ""),
+    caller=os.environ.get("IDAC_SCIM_CALLER", ""),
+)
 
 # Each call needs one application permission: users needs User.Read.All, groups Group.Read.All.
 CALLS = {"users": "/users?$top=1&$select=id", "groups": "/groups?$top=1&$select=id"}
@@ -78,18 +91,23 @@ def send(url: str, data: bytes | None = None, headers: dict | None = None) -> tu
             return error.code, {}
 
 
-def identity_token() -> str:
-    """A token from the managed identity, good only for exchanging. Azure provides it."""
+def managed_token(resource: str) -> tuple[str, float]:
+    """A token for one resource as the managed identity, and when it expires. Azure provides it."""
     endpoint, secret = os.environ.get("IDENTITY_ENDPOINT"), os.environ.get("IDENTITY_HEADER")
     if not (endpoint and secret):
         raise RuntimeError("no managed identity is available here")
     query = urllib.parse.urlencode(
-        {"api-version": "2019-08-01", "resource": EXCHANGE, "client_id": IDENTITY}
+        {"api-version": "2019-08-01", "resource": resource, "client_id": IDENTITY}
     )
     status, body = send(f"{endpoint}?{query}", headers={"X-IDENTITY-HEADER": secret})
     if status != 200:
         raise RuntimeError(f"the managed identity gave no token (HTTP {status})")
-    return body["access_token"]
+    return body["access_token"], float(body.get("expires_on") or 0)
+
+
+def identity_token() -> str:
+    """The managed identity's token that is good only for exchanging."""
+    return managed_token(EXCHANGE)[0]
 
 
 def entra_code(text: str) -> str:
@@ -148,18 +166,33 @@ def confidential() -> msal.ConfidentialClientApplication:
     )
 
 
+def accounts() -> scim.Endpoint:
+    """The SCIM endpoint. It is closed until this tenant's storage and connection are both set."""
+    if not SCIM_TABLE:
+        return scim.Endpoint(None, None)
+    table = scim_store.Table(SCIM_TABLE, lambda: managed_token(scim_store.RESOURCE))
+    keys = scim_token.Keys(lambda: send(CONNECTION.keys_at)[1])
+    gate = scim_token.Gate(CONNECTION, keys, table) if CONNECTION.complete else None
+    return scim.Endpoint(gate, table)
+
+
+ACCOUNTS = accounts()
+
+
 class Handler(BaseHTTPRequestHandler):
     cookie = ""  # A session this request started.
     ended = False  # Whether this request ended the browser's session.
 
     def do_GET(self) -> None:  # The name http.server calls.
         url = urllib.parse.urlsplit(self.path)
+        if url.path.startswith("/scim"):
+            return self.scim(b"")
         session = self.session()  # Only a sign-in starts a new one.
         if url.path == "/graph-access":
             return self.reply(200, graph_access())
         if url.path == "/":
             pages = ["/login", "/me", "/agent", "/admin", "/logout", "/graph-access"]
-            pages += ["/saml", "/saml/login", "/saml/me"]
+            pages += ["/saml", "/saml/login", "/saml/me", "/scim"]
             return self.reply(200, {"app": "service-desk sample", "pages": pages})
         if url.path == "/login":
             return self.login(session if session is not None else self.session(start=True))
@@ -200,16 +233,37 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # Entra posts its answer to a sign-in here.
         path = urllib.parse.urlsplit(self.path).path
-        if path not in ("/signin-oidc", "/saml/acs"):
+        provisioning = path.startswith("/scim")
+        if path not in ("/signin-oidc", "/saml/acs") and not provisioning:
             return self.reply(404, {"error": "not found"})
-        length = int(self.headers.get("Content-Length") or 0)
-        if length > LONGEST_FORM:
+        if (body := self.body()) is None:
             return self.reply(413, {"refused": "the form is too large"})
-        form = self.rfile.read(length).decode("utf-8", "replace")
-        answer = dict(urllib.parse.parse_qsl(form))
+        if provisioning:
+            return self.scim(body)
+        answer = dict(urllib.parse.parse_qsl(body.decode("utf-8", "replace")))
         if path == "/saml/acs":
             return self.saml_signed_in(self.session() or {}, answer)
         self.signed_in(self.session() or {}, answer)
+
+    def do_PATCH(self) -> None:  # Only provisioning updates or deletes anything.
+        if (body := self.body()) is None:
+            return self.reply(413, {"refused": "the request is too large"})
+        self.scim(body)
+
+    def do_DELETE(self) -> None:
+        self.scim(b"")
+
+    def body(self) -> bytes | None:
+        """What was sent, or None if it is longer than anything Entra sends."""
+        length = int(self.headers.get("Content-Length") or 0)
+        return self.rfile.read(length) if 0 <= length <= LONGEST_FORM else None
+
+    def scim(self, body: bytes) -> None:
+        authorization = self.headers.get("Authorization", "")
+        status, told, kind = ACCOUNTS.answer(
+            self.command, self.path, self.base(), authorization, body
+        )
+        self.reply(status, told, kind)
 
     def base(self) -> str:
         # Container Apps passes the address it was asked for. Entra refuses any other.
@@ -311,12 +365,18 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Location", location)
         self.finish_headers(0)
 
-    def reply(self, status: int, body: dict) -> None:
-        data = json.dumps(body).encode()
+    def reply(self, status: int, body: dict | None, kind: str = "application/json") -> None:
+        data = b"" if body is None else json.dumps(body).encode()
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", kind)
         self.finish_headers(len(data))
         self.wfile.write(data)
+
+    def log_request(self, code: object = "-", size: object = "-") -> None:
+        """The path only. What follows it can name a person, or carry a sign-in request."""
+        self.log_message(
+            "%s %s %s", self.command, urllib.parse.urlsplit(getattr(self, "path", "")).path, code
+        )
 
     def finish_headers(self, length: int) -> None:
         self.send_header("Cache-Control", "no-store")
