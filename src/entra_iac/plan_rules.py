@@ -67,7 +67,7 @@ def summary(change: dict) -> str:
 
 def object_id(change: dict) -> str | None:
     """The Entra ID of what a change touches. A trust has a credential ID instead, and a
-    signing certificate the key ID of its signing key."""
+    signing certificate the key ID Terraform records for it, which is its verifying key's."""
     before = change["before"] or {}
     return before.get("object_id") or before.get("credential_id") or before.get("key_id")
 

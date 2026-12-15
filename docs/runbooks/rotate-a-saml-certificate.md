@@ -23,7 +23,7 @@ Never replace the only active certificate in one step. The service that receives
    }
    ```
 
-   The key ID is in the plan the release shows for that tenant, or under the certificate in the admin center. Its release deletes the old certificate. Remove the approvals in a later pull request. For `saml-demo`, run the bootstrap of step 2 again, so the page stops trusting the old certificate.
+   The key ID is the one Terraform records for the certificate: the `keyId` of its `Verify` credential on the enterprise application, named `CN=<key>-<old name>`. Neither the plan nor the admin center shows it, but the command under **Check** lists it, in each tenant. Its release deletes the old certificate, with all three of its credentials. Remove the approvals in a later pull request. For `saml-demo`, run the bootstrap of step 2 again, so the page stops trusting the old certificate.
 
 ## If sign-in fails after the switch
 
@@ -33,5 +33,5 @@ The old certificate is still there until step 4, so switch back: set the old ent
 
 ```powershell
 $sp = az ad sp list --filter "appId eq '<client ID>'" --query "[0].id" -o tsv
-az rest --method GET --url "https://graph.microsoft.com/v1.0/servicePrincipals/$sp?`$select=preferredTokenSigningKeyThumbprint,keyCredentials" --query "{active:preferredTokenSigningKeyThumbprint, certificates:keyCredentials[?usage=='Verify'].{name:displayName, ends:endDateTime}}"
+az rest --method GET --url "https://graph.microsoft.com/v1.0/servicePrincipals/$sp?`$select=preferredTokenSigningKeyThumbprint,keyCredentials" --query "{active:preferredTokenSigningKeyThumbprint, certificates:keyCredentials[?usage=='Verify'].{name:displayName, keyId:keyId, ends:endDateTime}}"
 ```
