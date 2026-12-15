@@ -908,8 +908,10 @@ def test_verify_refuses_any_other_credential_on_a_saml_application(make, monkeyp
 def test_verify_warns_before_the_certificate_expires(make, monkeypatch, tmp_path, capsys):
     graph(monkeypatch)
     job = make("read", changes=(), existing=ALL)[0]
-    job.repo.applications["saml-demo"]["signingCertificates"][0]["expires"] = "2027-01-15"
+    certificate = job.repo.applications["saml-demo"]["signingCertificates"][0]
+    certificate["expires"] = "2027-01-15"
     pipeline.verify(job)
     assert output(tmp_path)["verified"] == "true"
     out = capsys.readouterr().out
-    assert "saml-demo: warning: signing certificate 2026-12 expires in 35 days, within 60" in out
+    name = certificate["name"]
+    assert f"saml-demo: warning: signing certificate {name} expires in 35 days, within 60" in out
