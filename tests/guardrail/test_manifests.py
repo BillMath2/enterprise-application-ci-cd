@@ -431,6 +431,12 @@ def saml_app(app, **changed):
     app.update({"signOn": {"mode": "saml"}, "signingCertificates": [CERT], **changed})
 
 
+def saml_app_without_certificates(app):
+    """Built here, not taken from the file, which may have none after an undo."""
+    saml_app(app)
+    del app["signingCertificates"]
+
+
 def test_a_saml_application_with_its_certificate_and_addresses_is_accepted(sandbox):
     def change(app):
         saml_app(app)
@@ -458,7 +464,7 @@ def test_a_saml_application_with_its_certificate_and_addresses_is_accepted(sandb
             "OIDC sign-in is for a registered application",
         ),
         (SAML, lambda a: a.update(roles=["Agent"]), "keeps its template's roles"),
-        (SAML, lambda a: a.pop("signingCertificates"), "SAML sign-in needs a signing certificate"),
+        (SAML, saml_app_without_certificates, "SAML sign-in needs a signing certificate"),
         (
             SAML,
             lambda a: saml_app(a, signingCertificates=[{**CERT, "active": False}]),

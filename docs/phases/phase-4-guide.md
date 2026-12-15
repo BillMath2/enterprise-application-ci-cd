@@ -48,6 +48,7 @@ So `saml-demo` needs no exemption from the tenant's rule. Its certificates last 
 - **Sign-in:** it uses MSAL, Microsoft's supported library, with the authorization code flow and PKCE. Entra posts the code back in a form, so it never appears in an address.
 - **No secret:** the app's credential, when it redeems the code, is its managed identity's token. `service-desk` trusts that identity, from Phase 3.
 - **Checks on the token:** MSAL checks the state and the nonce. The app also checks the token's issuer, audience and tenant.
+- **Sessions,** kept in memory and shared with the SAML page: a session lasts an hour from when it starts, about as long as Entra's tokens, and a sign-in must be finished within ten minutes of starting. Signing out ends the session at once.
 - **Roles:** the roles in the token decide what someone may open:
 
 | Page | Opens for |
@@ -126,8 +127,8 @@ python -I -S checks/service-desk/sign-in.py   # with IDAC_ENVIRONMENT, IDAC_TENA
   The tenants' rule for identifiers refuses one that names no tenant, but SAML applications are exempt from it (`excludeSaml`). So `saml-demo` can use the page's own address.
 - **Verify's checks:**
   - the active certificate is the one the file marks;
-  - the enterprise application holds only the three credentials of each listed certificate;
-  - a warning 60, 30 and 7 days before a certificate expires, and a failure once the active one has.
+  - each listed certificate has exactly its three credentials on the enterprise application: a signing key, a verifying key, and the signing key's password, which has the signing key's ID. Without the signing key or its password, Entra could not sign with it. Any other credential is refused;
+  - a warning 60, 30 and 7 days before a certificate expires, and a failure from the day the active one expires. A certificate ends at midnight UTC as the date in its file begins.
 
 **The page** is in `samples/service-desk/saml_page.py`:
 
@@ -174,10 +175,21 @@ sequenceDiagram
 Unlike `service-desk`'s check, this one cannot watch Entra refuse a wrong reply address. A normal request shows the sign-in page whatever the address, and a silent one is refused for having no session before Entra looks at the address. Verify already compares the addresses Entra holds with the file, and signing in is tested by hand.
 
 **By hand:**
-1. In the admin center, go to **Enterprise applications** > `saml-demo` > **Single sign-on** > **SAML**. Under **SAML Certificates**, add a certificate that expires in less than a year, and make it active. Note its thumbprint.
-2. Under **Basic SAML Configuration**, set the identifier, reply address and sign-on address in the table above. Remove the toolkit's reply address.
-3. Redeploy the sample app with `entra-iac bootstrap <env> sample-app --apply`. It runs the image built from the last commit that changed the app, and sets the page to trust `saml-demo`'s certificates. To set them by hand instead, go to **Container Apps** > `service-desk` > **Containers** > **Environment variables**, and set `IDAC_SAML_THUMBPRINTS` to the thumbprints, separated by commas.
-4. Open `<address>/saml`, and check that it lists the thumbprint.
+1. In the admin center, go to **Enterprise applications** > `saml-demo` > **Single sign-on**, and select **SAML**.
+2. Make its signing certificate with Graph, not in the admin center. `saml-demo`'s check finds the certificate by the name Terraform gives it, `CN=saml-demo-<name>`, and the admin center names each new certificate itself. A certificate's name cannot be changed once it is made. Here `<name>` and `<expires>` are the active entry in `saml-demo`'s file:
+
+   ```powershell
+   $sp = az ad sp list --filter "appId eq '<client ID>'" --query "[0].id" -o tsv
+   '{"displayName":"CN=saml-demo-<name>","endDateTime":"<expires>T00:00:00Z"}' | Set-Content -Encoding ascii certificate.json
+   $thumbprint = az rest --method POST --uri "https://graph.microsoft.com/v1.0/servicePrincipals/$sp/addTokenSigningCertificate" --headers "Content-Type=application/json" --body '@certificate.json' --query thumbprint -o tsv
+   "{`"preferredTokenSigningKeyThumbprint`":`"$thumbprint`"}" | Set-Content -Encoding ascii active.json
+   az rest --method PATCH --uri "https://graph.microsoft.com/v1.0/servicePrincipals/$sp" --headers "Content-Type=application/json" --body '@active.json'
+   ```
+
+   The second command makes the certificate, with its three credentials, and prints its thumbprint. The last makes it the one Entra signs with. Under **SAML Certificates**, the admin center then shows it as active.
+3. Under **Basic SAML Configuration**, set the identifier, reply address and sign-on address in the table above. Remove the toolkit's reply address.
+4. Redeploy the sample app with `entra-iac bootstrap <env> sample-app --apply`. It runs the image built from the last commit that changed the app, and sets the page to trust `saml-demo`'s certificates. To set them by hand instead, go to **Container Apps** > `service-desk` > **Containers** > **Environment variables**, and set `IDAC_SAML_THUMBPRINTS` to the thumbprints, separated by commas.
+5. Open `<address>/saml`, and check that it lists the thumbprint.
 
 **Check:**
 
@@ -259,6 +271,8 @@ These are Entra's standard claims, since no claims policy was built. The name ID
 
 **One more refusal, by accident:** Dev's `test1` and `test2` were first tried at Prod's page. Entra in Prod refused both with `AADSTS50020`, because the account is not in that tenant, and named `saml-demo` by the page's identifier. So an account from one tenant cannot use another tenant's application, even one it has access to at home.
 
+**A wrong reply address, in Dev:** a sign-in request made with the page's own code, for `saml-demo`'s identifier but with the reply address `<address>/saml/acs-not-registered`, which `saml-demo` does not list. After `test1`'s password, Entra refused it with `AADSTS50011`: the reply address in the request does not match those configured for the application, which it named by the page's identifier. No automated check can show this, because Entra looks at the reply address only after a sign-in.
+
 After the certificate rollover, `test1` signed in again with SAML in each tenant: see [section 6](#6-the-certificate-rollover).
 
 ## 6. The certificate rollover
@@ -310,7 +324,7 @@ Then open `<address>/saml`, which lists the thumbprints the page trusts.
 | Done when | Evidence |
 | --- | --- |
 | Assigned users sign in through both protocols with the expected claims and roles, and unassigned users are refused | Section 5: in all three tenants, `test1` signed in with OIDC, with the `Agent` role, and with SAML, and each token or answer came from that tenant, for that application. `test2` was refused by both applications in all three |
-| A wrong redirect, issuer, audience, or role is refused | **Role:** `test1` was refused `/admin` in all three tenants. **Redirect:** after every release, `service-desk`'s check proves Entra answers no address nobody registered, and verify compares every address Entra holds with the files. **Issuer and audience:** the sample app refuses an OIDC token from another issuer, for another audience or from another tenant, and the SAML page refuses an answer from another tenant, for another application or sent to another address. Their tests forge each one. Entra itself refused a Dev account at Prod's page |
+| A wrong redirect, issuer, audience, or role is refused | **Role:** `test1` was refused `/admin` in all three tenants. **Redirect:** after every release, `service-desk`'s check proves Entra answers no address nobody registered, and verify compares every address Entra holds with the files. For SAML, Entra refused a request with an unregistered reply address in Dev, with `AADSTS50011`. **Issuer and audience:** the sample app refuses an OIDC token from another issuer, for another audience or from another tenant, and the SAML page refuses an answer from another tenant, for another application or sent to another address. Their tests forge each one. Entra itself refused a Dev account at Prod's page |
 | A certificate rollover completes without a failed sign-in, and the recovery steps are tested | Section 6: three pull requests and two bootstraps in each tenant, with sign-in tested after the switch, and the recovery tested in Dev |
 
 **Evidence the plan asks for:** the sequence diagrams are in sections 2 and 3. What the pages showed, with names removed, and the pass and fail results are in section 5. The rollover's results are in section 6, and its runbook is [rotate-a-saml-certificate.md](../runbooks/rotate-a-saml-certificate.md).
@@ -329,6 +343,11 @@ Then open `<address>/saml`, which lists the thumbprints the page trusts.
 | GitHub started no runs for the merge of #39: no CI, no release, no image build | The push never reached GitHub Actions. GitHub's status page showed no incident | The image workflow was started by hand, which builds only `main`. That release would have changed nothing, and #40's release covered it. Had the old run arrived late, it would have stopped itself, because every release refuses to run after a newer one |
 | The check from #40 would have stopped #41's release in Dev | It required the page to trust every certificate in Entra's metadata, and Entra publishes a certificate before it is active. The page can trust it only after the release that made it | The check requires the page to trust the active certificate, which it finds by name, and only reports the others (#41) |
 | The runbook said a certificate's key ID, needed to approve its removal, is in the plan or the admin center | Neither shows it. It is the ID of the certificate's verifying key, which the azuread provider records on purpose, and a comment said its signing key | The runbook's **Check** command lists each certificate's key ID by name, and the comment is fixed (#43) |
+| Codex: verify accepted a certificate that had lost its signing key or its password, so Entra could not sign with it | Verify checked only that every credential belonged to a listed certificate, not that each certificate kept all three | Verify requires exactly a signing key, a verifying key, and a password with the signing key's ID for each listed certificate. A missing verifying key was already caught: Terraform's plan, which verify runs first, would make the certificate again |
+| Codex: verify called the active certificate fine for a day after it expired | A certificate ends at midnight UTC as the date in its file begins, and verify counted that date as still valid | Verify fails from that date, and its warnings count down to it |
+| Codex: a signed-in session never expired | Sessions stayed in memory until the app restarted, and signing out only emptied one | A session lasts an hour from when it starts, a sign-in must be finished within ten minutes, every request forgets expired sessions, and signing out deletes the session and its cookie (#44). Each tenant's sample app runs this once bootstrap deploys the new image |
+| Codex: the by-hand step made the certificate in the admin center | The admin center names a new certificate itself, so `saml-demo`'s check could not find it by name | Section 3 makes it with Graph's `addTokenSigningCertificate`, named as Terraform names it, then makes it active |
+| Codex: tests pinned the certificates in `saml-demo`'s file, or removed them from it | A rollover changes that list and an undo removes it, so either would fail CI | The tests build their own SAML settings. The one test of the real files checks only that each names an active certificate it lists |
 
 ## 9. How to undo it
 

@@ -65,28 +65,49 @@ def identifier(credential: dict) -> str:
         return ""
 
 
-def credential_problems(enterprise: dict, thumbprints: set[str]) -> list[str]:
-    """Credentials on a SAML application that no certificate in its file accounts for."""
-    wanted_ids = {t.upper() for t in thumbprints}
-    credentials = (enterprise.get("keyCredentials") or []) + (
-        enterprise.get("passwordCredentials") or []
-    )
-    others = [c for c in credentials if identifier(c) not in wanted_ids]
+def credential_problems(enterprise: dict, certificates: dict[str, str]) -> list[str]:
+    """What is wrong with a SAML application's credentials. "certificates" is each certificate
+    its file lists, by name, with its thumbprint.
+
+    Each certificate must have exactly its three credentials: a signing key, a verifying key,
+    and the signing key's password, which has the signing key's ID. Without the signing key or
+    its password, Entra cannot sign with the certificate. Any other credential is refused.
+    """
+    wanted_ids = {t.upper() for t in certificates.values()}
+    keys = enterprise.get("keyCredentials") or []
+    passwords = enterprise.get("passwordCredentials") or []
+    problems = []
+    others = [c for c in keys + passwords if identifier(c) not in wanted_ids]
     if others:
-        return [
+        problems.append(
             f"its enterprise application has {len(others)} credential(s) its file does not list"
-        ]
-    return []
+        )
+    for name, thumbprint in sorted(certificates.items()):
+        mine = [c for c in keys if identifier(c) == thumbprint.upper()]
+        signing = [c for c in mine if c.get("usage") == "Sign"]
+        verifying = [c for c in mine if c.get("usage") == "Verify"]
+        password = [c for c in passwords if identifier(c) == thumbprint.upper()]
+        whole = len(mine) == 2 and len(signing) == len(verifying) == len(password) == 1
+        if not whole or signing[0].get("keyId") != password[0].get("keyId"):
+            problems.append(
+                f"signing certificate {name} does not have exactly its signing key, "
+                "verifying key, and the signing key's password"
+            )
+    return problems
 
 
 def expiry(settings: dict, today: date) -> tuple[list[str], list[str]]:
-    """Warnings for certificates that expire soon, and a problem if the active one has."""
+    """Warnings for certificates that expire soon, and a problem if the active one has.
+
+    A certificate ends at midnight UTC at the start of the date its file gives, so on that date
+    it has already expired.
+    """
     warnings, problems = [], []
     for name, expires in sorted(settings["expires"].items()):
         left = (expires - today).days
-        if left < 0 and name == settings["active"]:
+        if left <= 0 and name == settings["active"]:
             problems.append(f"its active signing certificate {name} expired on {expires}")
-        elif left < 0:
+        elif left <= 0:
             warnings.append(f"signing certificate {name} expired on {expires}; remove it")
         elif left <= max(WARN_DAYS):
             limit = min(d for d in WARN_DAYS if left <= d)

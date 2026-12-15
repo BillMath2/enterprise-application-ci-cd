@@ -9,6 +9,8 @@ It runs with a user-assigned managed identity that service-desk trusts, so it ne
   audience, and tenant itself.
 - The roles in the token decide what a person may open: Agent or Administrator opens /agent,
   and only Administrator opens /admin.
+- A session lasts an hour from when it starts, about as long as Entra's tokens, and a sign-in
+  must be finished within ten minutes of starting. Signing out ends the session at once.
 - /graph-access tries two Graph calls as service-desk itself, and reports only whether each was
   allowed. The app never returns what it read.
 
@@ -26,6 +28,7 @@ import os
 import re
 import secrets
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -49,11 +52,18 @@ CALLS = {"users": "/users?$top=1&$select=id", "groups": "/groups?$top=1&$select=
 PAGES = {"/agent": {"Agent", "Administrator"}, "/admin": {"Administrator"}}
 COOKIE = "sid"
 LONGEST_FORM = 64 * 1024  # Entra's answer is far smaller.
+SIGN_IN_TIME = 10 * 60  # Seconds from sending someone to Entra to taking its answer.
+SESSION_TIME = 60 * 60  # Seconds a session lasts from when it starts, signed in or not.
 
-# Sign-ins in progress and signed-in people, in memory. The app runs as one replica at most, and
-# everyone signs in again when it restarts.
-SESSIONS: dict[str, dict] = {}
+# Sign-ins in progress and signed-in people, in memory: each browser's session, and when it
+# started. The app runs as one replica at most, and everyone signs in again when it restarts.
+SESSIONS: dict[str, tuple[float, dict]] = {}
 LOCK = threading.Lock()
+
+
+def clock() -> float:
+    """Seconds, to time sessions and sign-ins. The tests move it on."""
+    return time.monotonic()
 
 
 def send(url: str, data: bytes | None = None, headers: dict | None = None) -> tuple[int, dict]:
@@ -139,7 +149,8 @@ def confidential() -> msal.ConfidentialClientApplication:
 
 
 class Handler(BaseHTTPRequestHandler):
-    cookie = ""
+    cookie = ""  # A session this request started.
+    ended = False  # Whether this request ended the browser's session.
 
     def do_GET(self) -> None:  # The name http.server calls.
         url = urllib.parse.urlsplit(self.path)
@@ -172,8 +183,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.redirect("/saml/login")
             return self.reply(200, {"signedIn": True, "with": "SAML", **saml_user})
         if url.path == "/logout":
-            if session is not None:
-                session.clear()
+            self.end_session()
             back = urllib.parse.quote(f"{self.base()}/", safe="")
             return self.redirect(f"{AUTHORITY}/oauth2/v2.0/logout?post_logout_redirect_uri={back}")
         if url.path in ("/me", *PAGES):
@@ -212,13 +222,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def saml_login(self, session: dict) -> None:
         request_id, address = self.saml().start()
-        session["samlRequest"] = request_id  # Entra's answer must name it, once.
+        session["samlRequest"] = (request_id, clock())  # Entra's answer must name it, once.
         self.redirect(address)
 
     def saml_signed_in(self, session: dict, answer: dict) -> None:
-        request_id = session.pop("samlRequest", None)
-        if request_id is None:
+        started = session.pop("samlRequest", None)
+        if started is None:
             return self.reply(400, {"refused": "no SAML sign-in was started here"})
+        request_id, at = started
+        if clock() - at > SIGN_IN_TIME:
+            return self.reply(400, {"refused": "the sign-in took too long: start it again"})
         try:
             user = self.saml().accept(answer.get("SAMLResponse", ""), request_id)
         except saml_page.Refused as reason:
@@ -232,13 +245,17 @@ class Handler(BaseHTTPRequestHandler):
             redirect_uri=f"{self.base()}/signin-oidc",
             response_mode="form_post",
         )
-        session["flow"] = flow  # Holds the state, the nonce, and the PKCE verifier.
+        # The flow holds the state, the nonce, and the PKCE verifier.
+        session["flow"] = (flow, clock())
         self.redirect(flow["auth_uri"])
 
     def signed_in(self, session: dict, answer: dict) -> None:
-        flow = session.pop("flow", None)
-        if flow is None:
+        started = session.pop("flow", None)
+        if started is None:
             return self.reply(400, {"refused": "no sign-in was started here"})
+        flow, at = started
+        if clock() - at > SIGN_IN_TIME:
+            return self.reply(400, {"refused": "the sign-in took too long: start it again"})
         try:
             result = confidential().acquire_token_by_auth_code_flow(flow, answer)
         except ValueError:
@@ -258,20 +275,36 @@ class Handler(BaseHTTPRequestHandler):
         self.redirect("/me")
 
     def session(self, start: bool = False) -> dict | None:
-        """This browser's session, or a new one when a sign-in starts."""
+        """This browser's session, or a new one when a sign-in starts.
+
+        A session lasts SESSION_TIME from when it started, whatever it holds. Every request
+        forgets the sessions that have expired, including sign-ins nobody finished.
+        """
+        key = self.session_key()
+        with LOCK:
+            now = clock()
+            for old in [k for k, (began, _) in SESSIONS.items() if now - began > SESSION_TIME]:
+                del SESSIONS[old]
+            if key in SESSIONS:
+                return SESSIONS[key][1]
+            if not start:
+                return None
+            self.cookie = secrets.token_urlsafe(32)
+            SESSIONS[self.cookie] = (now, {})
+            return SESSIONS[self.cookie][1]
+
+    def session_key(self) -> str:
         try:
             cookie = http.cookies.SimpleCookie(self.headers.get("Cookie", ""))
         except http.cookies.CookieError:
             cookie = http.cookies.SimpleCookie()
-        key = cookie[COOKIE].value if COOKIE in cookie else ""
+        return cookie[COOKIE].value if COOKIE in cookie else ""
+
+    def end_session(self) -> None:
+        """Forget this browser's session, and tell the browser to forget its cookie."""
         with LOCK:
-            if key in SESSIONS:
-                return SESSIONS[key]
-            if not start:
-                return None
-            self.cookie = secrets.token_urlsafe(32)
-            SESSIONS[self.cookie] = {}
-            return SESSIONS[self.cookie]
+            SESSIONS.pop(self.session_key(), None)
+        self.ended = True
 
     def redirect(self, location: str) -> None:
         self.send_response(302)
@@ -292,6 +325,10 @@ class Handler(BaseHTTPRequestHandler):
             # MSAL checks is what ties that answer to this sign-in.
             self.send_header(
                 "Set-Cookie", f"{COOKIE}={self.cookie}; Path=/; Secure; HttpOnly; SameSite=None"
+            )
+        elif self.ended:
+            self.send_header(
+                "Set-Cookie", f"{COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=None"
             )
         self.send_header("Content-Length", str(length))
         self.end_headers()
