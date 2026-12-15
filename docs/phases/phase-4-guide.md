@@ -14,7 +14,7 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`.
 | --- | --- | --- |
 | 1 | [What Phase 4 found out first](#1-what-phase-4-found-out-first) | ✅ Answered |
 | 2 | [OIDC sign-in to the sample app](#2-oidc-sign-in-to-the-sample-app) | ⏳ The app is deployed; its registration is released by pull request 2 |
-| 3 | [SAML sign-in to saml-demo's page](#3-saml-sign-in-to-saml-demos-page) | ⏳ The page is built by pull request #39; `saml-demo` gets its addresses next |
+| 3 | [SAML sign-in to saml-demo's page](#3-saml-sign-in-to-saml-demos-page) | ⏳ Pull request #40 gives `saml-demo` the page's addresses |
 | 4 | [Who may sign in](#4-who-may-sign-in) | ⏳ After pull request 2 |
 | 5 | [The sign-in tests](#5-the-sign-in-tests) | ⏳ |
 | 6 | [The certificate rollover](#6-the-certificate-rollover) | ⏳ |
@@ -81,7 +81,7 @@ python -I -S checks/service-desk/sign-in.py   # with IDAC_ENVIRONMENT, IDAC_TENA
 
 ## 3. SAML sign-in to saml-demo's page
 
-⏳ **Built in parts.** Pull request #37 gave `saml-demo` SAML sign-in and its certificate. Pull request #39 builds the page it signs in to. The next pull request gives `saml-demo` the page's addresses.
+⏳ **Built in three parts.** Pull request #37 gave `saml-demo` SAML sign-in and its certificate. Pull request #39 built the page it signs in to, and pull request #40 gives `saml-demo` the page's addresses.
 
 **Why a page of our own:** the plan named Microsoft's SAML Toolkit website as `saml-demo`'s service. On December 14, 2026, every page of it answered "Error 403 - This web app is stopped", and Claims X-Ray, the other tool Microsoft suggested, no longer exists. So the sample app plays the toolkit's part. `saml-demo`'s page is at `<address>/saml`, in the same container as the OIDC sample, and needs no outside account.
 
@@ -89,6 +89,15 @@ python -I -S checks/service-desk/sign-in.py   # with IDAC_ENVIRONMENT, IDAC_TENA
 - **SAML sign-in.** Its enterprise application's single sign-on mode is set to SAML.
 - **A signing certificate,** listed in its file as `2026-12`, which expires on December 1, 2027. Terraform makes it in each tenant.
 - **That certificate made active.** Terraform cannot set which certificate is active, so the deploy job does it once the certificate exists, then reads it back.
+- **The page's addresses,** in each tenant. The sample app's address is in `checks/service-desk/addresses.json`:
+
+  | Setting in Entra | Value |
+  | --- | --- |
+  | Identifier | `<address>/saml` |
+  | Reply address | `<address>/saml/acs`, in place of the toolkit's |
+  | Sign-on address | `<address>/saml/login`, so the My Apps tile starts the sign-in at the page |
+
+  The tenants' rule for identifiers refuses one that names no tenant, but SAML applications are exempt from it (`excludeSaml`). So `saml-demo` can use the page's own address.
 - **Verify's checks:**
   - the active certificate is the one the file marks;
   - the enterprise application holds only the three credentials of each listed certificate;
@@ -114,10 +123,24 @@ python -I -S checks/service-desk/sign-in.py   # with IDAC_ENVIRONMENT, IDAC_TENA
 - **Separate from `service-desk`.** `saml-demo` is its own application in Entra, with its own access. A SAML sign-in opens only the `/saml` pages, never `service-desk`'s.
 - **The library.** `signxml` checks the signature. It refuses SHA-1, DTDs and expired certificates, and hands back only the part of the answer that was signed.
 
+**Its own check:** `checks/saml-demo/sign-in.py` runs after every release, without signing anyone in:
+1. `saml-demo`'s sign-on address sends a browser to this tenant's SAML sign-in. The request names `saml-demo`'s identifier and reply address, exactly as its file lists them, and asks for the answer to be posted back.
+2. The page trusts the certificate that Entra's published metadata for `saml-demo` names, the one Entra signs with. If a release switches to a certificate the page does not trust yet, it stops in that tenant, before the next one.
+
+Unlike `service-desk`'s check, this one cannot watch Entra refuse a wrong reply address. A normal request shows the sign-in page whatever the address, and a silent one is refused for having no session before Entra looks at the address. Verify already compares the addresses Entra holds with the file, and signing in is tested by hand.
+
 **By hand:**
 1. In the admin center, go to **Enterprise applications** > `saml-demo` > **Single sign-on** > **SAML**. Under **SAML Certificates**, add a certificate that expires in less than a year, and make it active. Note its thumbprint.
-2. Redeploy the sample app with `entra-iac bootstrap <env> sample-app --apply`. It runs the image built from the last commit that changed the app, and sets the page to trust `saml-demo`'s certificates. To set them by hand instead, go to **Container Apps** > `service-desk` > **Containers** > **Environment variables**, and set `IDAC_SAML_THUMBPRINTS` to the thumbprints, separated by commas.
-3. Open `<address>/saml`, and check that it lists the thumbprint.
+2. Under **Basic SAML Configuration**, set the identifier, reply address and sign-on address in the table above. Remove the toolkit's reply address.
+3. Redeploy the sample app with `entra-iac bootstrap <env> sample-app --apply`. It runs the image built from the last commit that changed the app, and sets the page to trust `saml-demo`'s certificates. To set them by hand instead, go to **Container Apps** > `service-desk` > **Containers** > **Environment variables**, and set `IDAC_SAML_THUMBPRINTS` to the thumbprints, separated by commas.
+4. Open `<address>/saml`, and check that it lists the thumbprint.
+
+**Check:**
+
+```powershell
+az ad app show --id <client ID> --query "{identifier:identifierUris, addresses:web.redirectUris}"
+python -I -S checks/saml-demo/sign-in.py   # with IDAC_ENVIRONMENT, IDAC_TENANT_ID, IDAC_CLIENT_ID set
+```
 
 ## 4. Who may sign in
 
@@ -144,10 +167,11 @@ python -I -S checks/service-desk/sign-in.py   # with IDAC_ENVIRONMENT, IDAC_TENA
 | The first version of the sign-in check could not find the app's redirect | The Container Apps front end sends header names in lower case | The check reads headers without regard to case |
 | Entra showed its sign-in page even for a wrong reply address, so the check could not see a refusal | Entra checks the address only after someone signs in | The check asks with `prompt=none`, which makes Entra decide at once where to answer |
 | Microsoft's SAML Toolkit website answered "Error 403 - This web app is stopped" on December 14, 2026 | Microsoft stopped it. No notice was found, and Claims X-Ray, the other tool it suggested, is gone too | The sample app has its own SAML page. See [section 3](#3-saml-sign-in-to-saml-demos-page) |
+| `saml-demo`'s check could not watch Entra refuse a wrong reply address, as `service-desk`'s does | Asked for a silent sign-in (`IsPassive`), Entra answers `AADSTS50058`, nobody is signed in, before it looks at the identifier or the address. A normal request shows the sign-in page whatever they are | The check proves what the page asks for and what it trusts. Verify compares Entra's addresses with the file, and signing in is tested by hand |
 | The admin center greyed out `saml-demo`'s certificate downloads | They stay unavailable until the application has an identifier | Not needed: the page trusts thumbprints, which bootstrap reads from Entra. The certificate itself is in the application's federation metadata, `https://login.microsoftonline.com/<tenant ID>/federationmetadata/2007-06/federationmetadata.xml?appid=<client ID>`, as the `X509Certificate` of the signing key |
 
 ## 8. How to undo it
 
 1. **The sign-in addresses and roles.** In a pull request, restore `service-desk`'s file to Phase 3: no `signOn` or `roles`, and its old addresses. Its release removes the roles and the addresses.
-2. **SAML.** In the same pull request, remove `signOn` and `signingCertificates` from `saml-demo`'s file, and list each tenant's certificate in `policies/approved-removals.json`, as the [rollover runbook](../runbooks/rotate-a-saml-certificate.md) shows. Then, in each tenant, set the single sign-on mode back to none in the admin center: Terraform no longer sets it.
+2. **SAML.** In the same pull request, remove `signOn`, `signingCertificates` and `checks` from `saml-demo`'s file, and its `entityId`, `redirectUris` and `signOnUrl`, which puts back the toolkit's reply address. Remove `checks/saml-demo/`, and list each tenant's certificate in `policies/approved-removals.json`, as the [rollover runbook](../runbooks/rotate-a-saml-certificate.md) shows. Then, in each tenant, set the single sign-on mode back to none in the admin center: Terraform no longer sets it.
 3. **The sample app.** Revert pull requests #39 and #36, and redeploy with `entra-iac bootstrap <env> sample-app --apply`.

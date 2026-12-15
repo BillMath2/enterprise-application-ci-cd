@@ -1,6 +1,6 @@
 {
   "key": "saml-demo",
-  "purpose": "Microsoft Entra SAML Toolkit, to test sign-in with SAML",
+  "purpose": "Test sign-in with SAML, at the sample app's own SAML page",
   "businessOwner": "identity-team",
   "technicalOwner": "identity-team",
   "lifecycle": "active",
@@ -10,9 +10,22 @@
   "signingCertificates": [
     { "name": "2026-12", "expires": "2027-12-01", "active": true }
   ],
+  "checks": ["checks/saml-demo/sign-in.py"],
   "environments": {
-    "dev": {},
-    "test": {},
-    "prod": {}
+    "dev": {
+      "entityId": "https://service-desk.greendune-3693a1aa.eastus.azurecontainerapps.io/saml",
+      "redirectUris": ["https://service-desk.greendune-3693a1aa.eastus.azurecontainerapps.io/saml/acs"],
+      "signOnUrl": "https://service-desk.greendune-3693a1aa.eastus.azurecontainerapps.io/saml/login"
+    },
+    "test": {
+      "entityId": "https://service-desk.wittypebble-aebdc2f8.eastus.azurecontainerapps.io/saml",
+      "redirectUris": ["https://service-desk.wittypebble-aebdc2f8.eastus.azurecontainerapps.io/saml/acs"],
+      "signOnUrl": "https://service-desk.wittypebble-aebdc2f8.eastus.azurecontainerapps.io/saml/login"
+    },
+    "prod": {
+      "entityId": "https://service-desk.bravemoss-92865785.eastus.azurecontainerapps.io/saml",
+      "redirectUris": ["https://service-desk.bravemoss-92865785.eastus.azurecontainerapps.io/saml/acs"],
+      "signOnUrl": "https://service-desk.bravemoss-92865785.eastus.azurecontainerapps.io/saml/login"
+    }
   }
 }
