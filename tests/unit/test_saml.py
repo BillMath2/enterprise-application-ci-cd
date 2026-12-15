@@ -20,7 +20,10 @@ SP = "00000000-0000-0000-0000-0000000000b1"
 def test_the_files_saml_applications_and_their_active_certificates(root):
     repo = repository.load(root)[0]
     assert saml.wanted(repo) == {
-        "saml-demo": {"active": "2026-12", "expires": {"2026-12": date(2027, 12, 1)}}
+        "saml-demo": {
+            "active": "2026-12",
+            "expires": {"2026-12": date(2027, 12, 1), "2026-12-b": date(2027, 12, 14)},
+        }
     }
 
 

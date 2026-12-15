@@ -125,7 +125,7 @@ python -I -S checks/service-desk/sign-in.py   # with IDAC_ENVIRONMENT, IDAC_TENA
 
 **Its own check:** `checks/saml-demo/sign-in.py` runs after every release, without signing anyone in:
 1. `saml-demo`'s sign-on address sends a browser to this tenant's SAML sign-in. The request names `saml-demo`'s identifier and reply address, exactly as its file lists them, and asks for the answer to be posted back.
-2. The page trusts the certificate that Entra's published metadata for `saml-demo` names, the one Entra signs with. If a release switches to a certificate the page does not trust yet, it stops in that tenant, before the next one.
+2. The page trusts the certificate `saml-demo`'s file marks active, which verify has already found Entra signs with. The check finds it in Entra's published metadata by its name, since Terraform gives each certificate the common name `saml-demo-<name>`. If a release switches to a certificate the page does not trust yet, it stops in that tenant, before the next one. Entra also publishes a new certificate before it is active. The page can trust it only once bootstrap runs, after the release that made it, so the check reports it and does not stop for it.
 
 Unlike `service-desk`'s check, this one cannot watch Entra refuse a wrong reply address. A normal request shows the sign-in page whatever the address, and a silent one is refused for having no session before Entra looks at the address. Verify already compares the addresses Entra holds with the file, and signing in is tested by hand.
 
