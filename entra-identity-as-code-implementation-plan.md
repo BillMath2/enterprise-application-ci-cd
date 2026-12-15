@@ -47,7 +47,7 @@ Only one release can be in a tenant at a time.
 | 2. Enterprise applications | Custom and gallery applications, closed until access is granted | 2–3 | None |
 | 3. Graph permissions | Permission requests checked, approved, granted, and revoked; each application's own checks must pass before a release moves on | 5–7 | None |
 | 4. SAML and OIDC | Real sign-in through both protocols, and a certificate rollover | 5–8 | None |
-| 5. SCIM provisioning | Accounts created, updated, and disabled in a target system | 5–8 | None, if its first test in Dev passes; otherwise P1 |
+| 5. SCIM provisioning | Accounts created, updated, and disabled in a target system | 5–8 | None; provisioning must work on Free in Dev and Test |
 | 6. Conditional Access | Tested policies replacing security defaults, and a recovery drill | 6–8 | P1 |
 | 7. Access packages | Access requested, approved, reviewed, and expired | 5–8 | P2 |
 | 8. Drift detection | Changes made outside the pipeline found and reported | 3–5 | None |
@@ -480,28 +480,35 @@ Interactive sign-in stays a recorded manual check, because automating it would m
 
 ### Phase 5 — SCIM provisioning configuration
 
-**No new license, if one test passes.** **Changed December 15, 2026:** the plan first started licenses here. Microsoft lists automated user provisioning to SaaS applications in Free, but the documentation reviewed does not confirm that for a custom SCIM endpoint. So before building, create a temporary non-gallery application and provisioning job in Dev, see what Entra allows, and delete both. A refusal shows at once; the full answer comes when Dev's endpoint receives its first user. If Free is not enough, Dev and Test need P1 from that point. [Entra licensing](https://learn.microsoft.com/en-us/entra/fundamentals/licensing)
+**No new licenses are bought for this phase.** **Changed December 15, 2026:** the plan first started licenses here. Microsoft lists automated user provisioning to SaaS applications in Free, but the documentation reviewed does not confirm that for a custom SCIM endpoint. So before building, create a temporary non-gallery application and provisioning job in Dev, see what Entra allows, and delete both. That is only a first check: this phase is accepted when users are provisioned end to end in Dev and Test on Free. If licensing prevents that, the phase stays open, and any change to licenses is a separate decision. [Entra licensing](https://learn.microsoft.com/en-us/entra/fundamentals/licensing)
 
 Provisioning logs do need P1 or P2. Prod has them through the P2 licenses it already holds. Dev and Test are diagnosed with the job's status, the result of provisioning one user on demand, and the endpoint's own records. Groups are not provisioned: that needs P1, and nothing here uses them.
 
 **Build:** a small SCIM 2.0 endpoint in the sample web app, and a Python adapter for `service-desk-scim`.
 
-- **The endpoint** creates, finds, reads, updates, disables, and deletes users, and never holds two accounts for one person. The sample app scales to zero and keeps nothing in memory, so the accounts are kept in Azure Table Storage in the tenant's own subscription. The app reaches it with its managed identity, and shared keys are turned off.
+- **The endpoint** creates, finds, reads, updates, disables, and deletes users, and never holds two accounts for one person. The sample app scales to zero, and what it holds in memory goes with it, so the accounts are kept in Azure Table Storage. The administrator's sample app setup makes a small storage account for it in the app's own resource group, apart from the account that holds the pipeline's state, with shared keys turned off. It gives the app's managed identity `Storage Table Data Contributor` on that table alone. [Table roles](https://learn.microsoft.com/en-us/azure/storage/tables/assign-azure-role-data-access)
 - **The adapter** finds the provisioning template, creates the job without starting it, saves and tests the connection, sets the mappings, limits the scope to assigned users, turns on accidental-deletion protection, and only then starts the job for a few synthetic users. The guardrails refuse a file that widens the scope or turns the protection off. [Create job](https://learn.microsoft.com/en-us/graph/api/synchronization-synchronization-post-jobs?view=graph-rest-1.0), [Start job](https://learn.microsoft.com/en-us/graph/api/synchronization-synchronizationjob-start?view=graph-rest-1.0), [Set connection settings](https://learn.microsoft.com/en-us/graph/api/synchronization-serviceprincipal-put-synchronization?view=graph-rest-1.0)
 
 Each environment has its own endpoint, data, and trust, so a Dev run cannot change Prod accounts.
 
-**Entra connects without a stored secret.** **Changed December 15, 2026:** the plan first kept one token per tenant as a GitHub environment secret. Microsoft now supports workload identity federation for non-gallery applications. Entra's provisioning service sends the app a short-lived token that Entra signed. The app checks its signature, that this tenant issued it, that it is meant for this tenant's workload identity, that the provisioning service asked for it, and that it is still valid. It then returns a short-lived token of its own, which opens only the SCIM endpoint. Verify accepts exactly the trust this needs, and refuses any other. [SCIM authentication](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups), [Workload identity federation for SCIM](https://github.com/AzureAD/SCIMReferenceCode/blob/master/Workload-Identity-Federation-for-SCIM-Provisioning.md)
+**Entra connects without a stored secret.** **Changed December 15, 2026:** the plan first kept one token per tenant as a GitHub environment secret. Microsoft now supports workload identity federation for non-gallery applications. Entra's provisioning service sends the app a short-lived token that Entra signed, and gets a short-lived token from the app in return. [SCIM authentication](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups), [Workload identity federation for SCIM](https://github.com/AzureAD/SCIMReferenceCode/blob/master/Workload-Identity-Federation-for-SCIM-Provisioning.md)
 
-Microsoft documents this setup only in the admin center, so find out in Dev whether Graph can do it. If not, an administrator does it once per tenant, as with catalogs, and the pipeline checks the result. If it does not work for this application at all, fall back to the long-lived token: a GitHub environment secret, passed to the reusable workflow explicitly and marked `required`, with the job checking that it is not empty, because GitHub can otherwise supply an empty value without an error. [Reusable workflow secrets](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)
+- **What the app accepts.** Only the `client_credentials` grant with a JWT assertion, for the one client identifier its settings name. A maintained JWT library checks an allowed signing algorithm, Entra's signature, the exact issuer, audience, and calling application (`azp`), and the token's times, with a small allowance for clock differences. The signing keys come only from this tenant's Microsoft address, and are fetched again when they rotate. Microsoft's pages give the audience in three forms, so Dev shows which one Entra sends, and the app accepts that one only. [JWT security](https://www.rfc-editor.org/rfc/rfc8725.html)
+- **What the app issues.** A random token that lasts an hour at most, works only on this tenant's SCIM endpoint, and opens no sign-in page. Table Storage keeps its hash and expiry, so it outlives a restart and can be revoked. There are no refresh tokens, and no token is ever logged.
+
+Microsoft documents this setup only in the admin center, so find out in Dev whether Graph can do it. If not, an administrator does it once per tenant, as with catalogs, and the pipeline checks the result. Either way, record every application, service principal, and federated credential the setup makes or changes. Verify accepts exactly those, with no general exception for provisioning.
+
+If it does not work for this application at all, fall back to the long-lived token: a GitHub environment secret, passed to the reusable workflow explicitly and marked `required`, with the job checking that it is not empty, because GitHub can otherwise supply an empty value without an error. [Reusable workflow secrets](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)
 
 **Done when**
 
 - Creating, updating, removing, and re-adding a user each reach the target system without creating duplicates, and out-of-scope users never appear.
 - A broken connection stops the job before it starts, and a spike in deletions triggers protection instead of mass removal.
-- The app refuses an Entra token that is unsigned, expired, from another tenant, for another audience, or requested by anything but the provisioning service, and the SCIM endpoint refuses any request without a token the app issued.
+- The app refuses an Entra token that is unsigned, expired, from another tenant, for another audience, or requested by anything but the provisioning service.
+- The SCIM endpoint accepts one kind of credential only. With federation, that is an unexpired token the app issued in that tenant. With the fallback, it is that tenant's stored token.
+- Accounts, their disabled state, and a valid token survive a restart of the app.
 - Results are checked in the target system. A successful Graph call is not enough.
-- A removed trust and a paused job are both recovered. With the fallback token, a credential rotation replaces the first.
+- A removed trust and a paused job are both recovered. Tokens already issued can keep working until they expire, so the drill also shows the immediate way: turn the connection off in the app and revoke its tokens. With the fallback token, a credential rotation replaces this test.
 - The Phase 5 guide is complete, and Codex has reviewed everything built in this phase and signed off.
 
 **Evidence:** attribute mapping, lifecycle results, target account state, and an operations runbook.
@@ -668,7 +675,7 @@ These add breadth, not a missing capability. Start them only after Phase 10.
 
 | License | List price per user per month | Needed for |
 | --- | --- | --- |
-| Entra ID Free | $0 | Phases 0–4, and Phase 5 if its first test in Dev passes; Agent ID itself also needs nothing extra |
+| Entra ID Free | $0 | Phases 0–5, once Phase 5 proves provisioning works on Free; Agent ID itself also needs nothing extra |
 | Entra ID P1 | $7 | Provisioning logs, Conditional Access, custom roles, and reading sign-in logs through Graph |
 | Entra ID P2 | $10 | Access packages, access reviews, and separation of duties; includes P1 |
 | Entra ID Governance | $7, on top of P1 or P2 | Optional |
@@ -705,7 +712,7 @@ The documentation does not settle these. Test each one, record the result as a d
 | Does `idac-deploy` own both halves of an application it creates from a template, or can it make itself the owner? | 2 | Add read-only `Directory.Read.All`, which Graph lists for adding a service principal owner; otherwise an administrator creates the pair. **Answered:** it owns both halves, for the gallery and non-gallery templates, and the service principal it adds to an application it registers (run 49002134225) |
 | Can `idac-deploy` assign users to applications it owns? | 2 | Keep assigning test users by hand. **Answered: yes,** although Graph's permission table lists only `AppRoleAssignment.ReadWrite.All` (run 49002134225). The pipeline never does it. Test users are still given access by hand until Phase 7, and Phase 8 reports access given outside access packages |
 | Can `idac-deploy` assign an existing claims policy without policy write access? | 4 | Assign it with Python, or in the bootstrap |
-| Does provisioning to a custom SCIM endpoint work without P1? | 5 | Use P1 in Dev and Test. Prod already has P2 |
+| Does provisioning to a custom SCIM endpoint work without P1? | 5 | Phase 5 stays open, and licenses are decided separately. Prod already has P2 |
 | Can Graph set up workload identity federation for a non-gallery provisioning application, and does it work with the sample app? | 5 | An administrator sets it up once per tenant. If it does not work at all, use a long-lived token kept as a GitHub environment secret |
 | Can a custom role tied to a consent policy replace `AppRoleAssignment.ReadWrite.All`? | 6 | Keep the current identity |
 | Do report-only policies collect results while security defaults are on? | 6 | Use the exception described in Phase 6 |
