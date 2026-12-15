@@ -79,6 +79,12 @@ def make(root, tmp_path, monkeypatch):
     dev = repo.environments["dev"]
     # Until the bootstrap records it, give the consent identity a stand-in client ID.
     dev["clientIds"].setdefault("consent", "00000000-0000-0000-0000-00000000c0c0")
+    # The tests' own SAML certificate, whatever saml-demo's file lists today, so that a rollover
+    # or an undo of that file does not break them.
+    repo.applications["saml-demo"].update(
+        signOn={"mode": "saml"},
+        signingCertificates=[{"name": "2026-12", "expires": "2027-12-01", "active": True}],
+    )
 
     def build(
         identity="deploy",
@@ -873,13 +879,14 @@ def test_verify_refuses_while_a_certificate_waits_to_become_active(make, monkeyp
 
 
 def signing_credentials(thumbprint):
+    """A certificate's three credentials, as Entra makes them."""
     identifier = base64.b64encode(bytes.fromhex(thumbprint)).decode()
     return {
         "keyCredentials": [
-            {"customKeyIdentifier": identifier},
-            {"customKeyIdentifier": identifier},
+            {"customKeyIdentifier": identifier, "usage": "Sign", "keyId": "k1"},
+            {"customKeyIdentifier": identifier, "usage": "Verify", "keyId": "k2"},
         ],
-        "passwordCredentials": [{"customKeyIdentifier": identifier}],
+        "passwordCredentials": [{"customKeyIdentifier": identifier, "keyId": "k1"}],
     }
 
 
@@ -891,7 +898,17 @@ def test_verify_accepts_the_credentials_of_the_listed_certificate(
     pipeline.verify(make("read", changes=(), existing=ALL, outputs=made(**{"2026-12": THUMB}))[0])
     assert output(tmp_path)["verified"] == "true"
     out = capsys.readouterr().out
-    assert "saml-demo: signs in with SAML, signing with certificate 2026-12" in out
+    assert "saml-demo: signs in with SAML, signing with certificate 2026-12, which" in out
+
+
+def test_verify_refuses_a_certificate_that_has_lost_its_signing_key(make, monkeypatch):
+    sp = {**ENTERPRISE, "id": "s1", **signing_credentials(THUMB)}
+    sp["keyCredentials"] = sp["keyCredentials"][1:]  # Entra could no longer sign with it.
+    graph(monkeypatch, enterprise_of={"c1": [sp]})
+    with pytest.raises(PipelineError, match="2026-12 does not have exactly its signing key"):
+        pipeline.verify(
+            make("read", changes=(), existing=ALL, outputs=made(**{"2026-12": THUMB}))[0]
+        )
 
 
 def test_verify_refuses_any_other_credential_on_a_saml_application(make, monkeypatch):

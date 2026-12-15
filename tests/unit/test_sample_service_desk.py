@@ -182,11 +182,61 @@ def test_pages_ask_for_sign_in_and_start_no_session_on_their_own(server):
 
 
 def test_signing_out_ends_the_session_and_goes_to_entra(server):
-    _, _, port = server
+    module, _, port = server
     cookie, _ = sign_in(port)
     status, headers, _ = get(port, "/logout", cookie)
     assert status == 302
     assert headers["Location"].startswith(
         f"https://login.microsoftonline.com/{TENANT}/oauth2/v2.0/logout"
     )
+    assert "Max-Age=0" in headers["Set-Cookie"]  # The browser forgets its cookie,
+    assert module.SESSIONS == {}  # and the app forgets the session.
     assert get(port, "/me", cookie)[0] == 302
+
+
+class Clock:
+    """The app's clock, which a test moves on."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def clock(server, monkeypatch):
+    module, _, _ = server
+    moving = Clock()
+    monkeypatch.setattr(module, "clock", moving)
+    return moving
+
+
+def test_a_session_lasts_an_hour_from_when_it_starts(server, clock):
+    module, _, port = server
+    cookie, _ = sign_in(port)
+    clock.now += module.SESSION_TIME - 1
+    assert get(port, "/me", cookie)[0] == 200
+    clock.now += 2
+    status, headers, _ = get(port, "/me", cookie)
+    assert (status, headers["Location"]) == (302, "/login")
+    assert module.SESSIONS == {}
+
+
+def test_a_sign_in_must_be_finished_within_ten_minutes(server, clock):
+    module, _, port = server
+    _, headers, _ = get(port, "/login")
+    cookie = headers["Set-Cookie"].split(";")[0]
+    clock.now += module.SIGN_IN_TIME + 1
+    status, _, answer = get(port, "/signin-oidc", cookie, form="code=c1&state=s1")
+    assert (status, answer) == (400, {"refused": "the sign-in took too long: start it again"})
+    assert get(port, "/me", cookie)[0] == 302
+
+
+def test_sign_ins_nobody_finished_are_forgotten(server, clock):
+    module, _, port = server
+    get(port, "/login")
+    assert len(module.SESSIONS) == 1
+    clock.now += module.SESSION_TIME + 1
+    get(port, "/")
+    assert module.SESSIONS == {}

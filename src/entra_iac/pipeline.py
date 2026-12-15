@@ -538,10 +538,14 @@ LISTED = "WindowsAzureActiveDirectoryIntegratedApp"
 
 
 def enterprise_problems(
-    enterprise: dict, owners: list[str], deploy_id: str, certificates: set[str] | None = None
+    enterprise: dict,
+    owners: list[str],
+    deploy_id: str,
+    certificates: dict[str, str] | None = None,
 ) -> list[str]:
-    """certificates is a SAML application's signing certificates, by thumbprint. Their
-    credentials are the only ones its enterprise application may hold. Any other has none."""
+    """certificates is a SAML application's signing certificates: each one's thumbprint, by its
+    name in the file. Their credentials are the only ones its enterprise application may hold,
+    and each must have all three. Any other application has none."""
     problems = []
     if owners != [deploy_id]:
         problems.append("its enterprise application has an owner other than the pipeline")
@@ -625,7 +629,7 @@ def verify(job: Job) -> None:
                 sp,
                 [o["id"] for o in owners],
                 job.manifest["deployObjectId"],
-                set(made.values()) if key in signing else None,
+                made if key in signing else None,
             )
             if key in signing:
                 warnings, expired = saml.expiry(signing[key], job.now.date())

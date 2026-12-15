@@ -391,6 +391,45 @@ def test_an_answer_is_accepted_once(server):
     assert (status, refused) == (400, {"refused": "no SAML sign-in was started here"})
 
 
+class Clock:
+    """The app's clock, which a test moves on."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def clock(server, monkeypatch):
+    moving = Clock()
+    monkeypatch.setattr(sys.modules["sample_service_desk_saml"], "clock", moving)
+    return moving
+
+
+def test_a_saml_sign_in_must_be_finished_within_ten_minutes(server, clock):
+    port, page = server
+    app = sys.modules["sample_service_desk_saml"]
+    cookie, _, request = start(port)
+    clock.now += app.SIGN_IN_TIME + 1
+    status, _, refused = post(port, cookie, answer(request.get("ID"), page=page))
+    assert (status, refused) == (400, {"refused": "the sign-in took too long: start it again"})
+    assert get(port, "/saml/me", cookie)[0] == 302
+
+
+def test_a_saml_session_lasts_an_hour_from_when_it_starts(server, clock):
+    port, page = server
+    app = sys.modules["sample_service_desk_saml"]
+    cookie, _, request = start(port)
+    assert post(port, cookie, answer(request.get("ID"), page=page))[0] == 302
+    clock.now += app.SESSION_TIME - 1
+    assert get(port, "/saml/me", cookie)[0] == 200
+    clock.now += 2
+    status, headers, _ = get(port, "/saml/me", cookie)
+    assert (status, headers["Location"]) == (302, "/saml/login")
+
+
 def test_an_answer_nobody_started_is_refused(server):
     port, page = server
     status, _, refused = post(port, "", answer("id1", page=page))

@@ -1,6 +1,7 @@
 """SAML sign-in: which signing certificate is active, and what a SAML application may hold."""
 
 import base64
+import types
 from datetime import date
 
 import pytest
@@ -17,14 +18,26 @@ WANTED = {
 SP = "00000000-0000-0000-0000-0000000000b1"
 
 
-def test_the_files_saml_applications_and_their_active_certificates(root):
-    repo = repository.load(root)[0]
-    assert saml.wanted(repo) == {
-        "saml-demo": {
-            "active": "2026-12-b",
-            "expires": {"2026-12-b": date(2027, 12, 14)},
+def test_each_active_saml_application_and_its_active_certificate():
+    certificates = [
+        {"name": "first", "expires": "2027-06-30", "active": True},
+        {"name": "second", "expires": "2027-11-30", "active": False},
+    ]
+    saml_app = {"lifecycle": "active", "signOn": {"mode": "saml"}}
+    repo = types.SimpleNamespace(
+        applications={
+            "saml-demo": {**saml_app, "signingCertificates": certificates},
+            "old-saml": {**saml_app, "lifecycle": "retired", "signingCertificates": certificates},
+            "service-desk": {"lifecycle": "active", "signOn": {"mode": "oidc"}},
         }
-    }
+    )
+    assert saml.wanted(repo) == WANTED
+
+
+def test_the_files_each_name_an_active_certificate_they_list(root):
+    """Whatever certificates the files list today, so that a rollover or an undo still passes."""
+    for key, settings in saml.wanted(repository.load(root)[0]).items():
+        assert settings["active"] in settings["expires"], key
 
 
 def outputs(**certificates):
@@ -55,12 +68,23 @@ def credential(thumbprint, **extra):
     return {"customKeyIdentifier": identifier, **extra}
 
 
-def test_the_three_credentials_of_a_listed_certificate_are_accepted():
-    sp = {
-        "keyCredentials": [credential(THUMB_A, usage="Sign"), credential(THUMB_A, usage="Verify")],
-        "passwordCredentials": [credential(THUMB_A)],
+def three(thumbprint, key="k1"):
+    """A certificate's credentials as Entra makes them: the password has the signing key's ID."""
+    return {
+        "keyCredentials": [
+            credential(thumbprint, usage="Sign", keyId=key),
+            credential(thumbprint, usage="Verify", keyId=f"{key}-verify"),
+        ],
+        "passwordCredentials": [credential(thumbprint, keyId=key)],
     }
-    assert saml.credential_problems(sp, {THUMB_A}) == []
+
+
+def test_the_three_credentials_of_each_listed_certificate_are_accepted():
+    sp = three(THUMB_A)
+    other = three(THUMB_B, key="k2")
+    sp["keyCredentials"] += other["keyCredentials"]
+    sp["passwordCredentials"] += other["passwordCredentials"]
+    assert saml.credential_problems(sp, {"first": THUMB_A, "second": THUMB_B}) == []
 
 
 @pytest.mark.parametrize(
@@ -72,10 +96,36 @@ def test_the_three_credentials_of_a_listed_certificate_are_accepted():
     ],
 )
 def test_any_other_credential_is_refused(extra):
-    sp = {"keyCredentials": [credential(THUMB_A, usage="Sign")], "passwordCredentials": [], **extra}
-    sp["keyCredentials"] = [credential(THUMB_A, usage="Sign"), *extra.get("keyCredentials", [])]
-    assert saml.credential_problems(sp, {THUMB_A}) == [
+    sp = three(THUMB_A)
+    for kind, credentials in extra.items():
+        sp[kind] += credentials
+    assert saml.credential_problems(sp, {"first": THUMB_A}) == [
         "its enterprise application has 1 credential(s) its file does not list"
+    ]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(lambda sp: sp["keyCredentials"].pop(0), id="no signing key"),
+        pytest.param(lambda sp: sp["keyCredentials"].pop(1), id="no verifying key"),
+        pytest.param(lambda sp: sp["passwordCredentials"].clear(), id="no password"),
+        pytest.param(
+            lambda sp: sp["keyCredentials"].append(credential(THUMB_A, usage="Sign", keyId="k2")),
+            id="a second signing key",
+        ),
+        pytest.param(
+            lambda sp: sp["passwordCredentials"][0].update(keyId="k2"),
+            id="the password of another key",
+        ),
+    ],
+)
+def test_a_certificate_without_exactly_its_three_credentials_is_refused(change):
+    sp = three(THUMB_A)
+    change(sp)
+    assert saml.credential_problems(sp, {"first": THUMB_A}) == [
+        "signing certificate first does not have exactly its signing key, verifying key, "
+        "and the signing key's password"
     ]
 
 
@@ -85,7 +135,9 @@ def test_any_other_credential_is_refused(extra):
         (date(2027, 4, 1), [], []),
         (date(2027, 5, 1), ["signing certificate first expires in 60 days, within 60"], []),
         (date(2027, 6, 1), ["signing certificate first expires in 29 days, within 30"], []),
-        (date(2027, 6, 25), ["signing certificate first expires in 5 days, within 7"], []),
+        (date(2027, 6, 29), ["signing certificate first expires in 1 days, within 7"], []),
+        # It ends at midnight UTC as June 30 begins, so on June 30 it has already expired.
+        (date(2027, 6, 30), [], ["its active signing certificate first expired on 2027-06-30"]),
         (date(2027, 7, 1), [], ["its active signing certificate first expired on 2027-06-30"]),
     ],
 )
@@ -95,8 +147,9 @@ def test_warnings_before_a_certificate_expires(today, warnings, problems):
     assert found_problems == problems
 
 
-def test_an_expired_certificate_that_is_not_active_is_only_a_warning():
+@pytest.mark.parametrize("today", [date(2027, 6, 30), date(2027, 7, 1)])
+def test_an_expired_certificate_that_is_not_active_is_only_a_warning(today):
     settings = {"active": "second", "expires": WANTED["saml-demo"]["expires"]}
-    warnings, problems = saml.expiry(settings, date(2027, 7, 1))
+    warnings, problems = saml.expiry(settings, today)
     assert problems == []
     assert warnings[0] == "signing certificate first expired on 2027-06-30; remove it"
