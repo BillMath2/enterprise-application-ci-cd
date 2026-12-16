@@ -3,5 +3,3 @@
 msal
 # Checks the signature on Entra's SAML answers, for saml-demo's page.
 signxml
-# Checks the token Entra's provisioning service presents. MSAL brings it too.
-pyjwt[crypto]

@@ -185,7 +185,10 @@ class Azure(Shell):
         elif args[:2] == ["containerapp", "update"] and "--image" in args:
             self.container()["image"] = self.value(args, "--image")
         elif args[:2] == ["containerapp", "update"] and "--set-env-vars" in args:
-            self.container()["env"] = self.env(self.trailing(args, "--set-env-vars"))
+            # The real command keeps every setting it is not given.
+            held = {e["name"]: e for e in self.container()["env"]}
+            held |= {e["name"]: e for e in self.env(self.trailing(args, "--set-env-vars"))}
+            self.container()["env"] = list(held.values())
         elif args[:2] == ["containerapp", "update"]:
             self.app["properties"]["template"]["scale"] = {
                 "minReplicas": int(self.value(args, "--min-replicas")),

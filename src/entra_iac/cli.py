@@ -11,6 +11,7 @@ from entra_iac import (
     drills,
     guardrails,
     pipeline,
+    provisioning,
     repository,
     sample_app,
     signin,
@@ -26,10 +27,12 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("check-tenants", help="check that each domain matches its tenant ID")
     setup = commands.add_parser("bootstrap", help="set up one tenant (administrator only)")
     setup.add_argument("environment", choices=repository.ENVIRONMENTS)
-    setup.add_argument(
-        "step", choices=("storage", "identities", "github", "app-policy", "sample-app")
-    )
+    steps = ("storage", "identities", "github", "app-policy", "sample-app", "provisioning")
+    setup.add_argument("step", choices=steps)
     setup.add_argument("--apply", action="store_true", help="make the changes")
+    setup.add_argument(
+        "--new-secret", action="store_true", help="provisioning only: replace the secret"
+    )
     test = commands.add_parser("signin-test", help="used by GitHub to test its own sign-in")
     test.add_argument("environment", choices=repository.ENVIRONMENTS)
     flow = commands.add_parser("pipeline", help="used by GitHub to plan, deploy, and verify")
@@ -66,6 +69,8 @@ def main(argv: list[str] | None = None) -> int:
         manifest = repo.environments[args.environment]
         if args.step == "sample-app":
             return sample_app.run(args.root, manifest, args.environment, args.apply)
+        if args.step == "provisioning":
+            return provisioning.run(manifest, args.environment, args.apply, args.new_secret)
         return bootstrap.run(args.root, manifest, args.environment, args.step, args.apply)
     print(f"OK    {len(repo.environments)} environments, {len(repo.applications)} application(s)")
     return 0

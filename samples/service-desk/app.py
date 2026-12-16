@@ -53,10 +53,7 @@ EXCHANGE = "api://AzureADTokenExchange"
 # The table that keeps the accounts, and what Entra must present to provision them.
 SCIM_TABLE = os.environ.get("IDAC_SCIM_TABLE", "")
 CONNECTION = scim_token.Connection(
-    TENANT,
-    client=os.environ.get("IDAC_SCIM_CLIENT", ""),
-    audience=os.environ.get("IDAC_SCIM_AUDIENCE", ""),
-    caller=os.environ.get("IDAC_SCIM_CALLER", ""),
+    os.environ.get("IDAC_SCIM_CLIENT", ""), os.environ.get("IDAC_SCIM_SECRET_HASH", "")
 )
 
 # Each call needs one application permission: users needs User.Read.All, groups Group.Read.All.
@@ -171,8 +168,7 @@ def accounts() -> scim.Endpoint:
     if not SCIM_TABLE:
         return scim.Endpoint(None, None)
     table = scim_store.Table(SCIM_TABLE, lambda: managed_token(scim_store.RESOURCE))
-    keys = scim_token.Keys(lambda: send(CONNECTION.keys_at)[1])
-    gate = scim_token.Gate(CONNECTION, keys, table) if CONNECTION.complete else None
+    gate = scim_token.Gate(CONNECTION, table) if CONNECTION.complete else None
     return scim.Endpoint(gate, table)
 
 

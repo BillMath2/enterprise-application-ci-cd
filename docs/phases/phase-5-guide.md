@@ -11,20 +11,18 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`. `<address>`
 | # | Section | Status |
 | --- | --- | --- |
 | 1 | [What Phase 5 found out first](#1-what-phase-5-found-out-first) | ✅ Answered for setup; users flowing is proven later |
-| 2 | [The endpoint](#2-the-endpoint) | ⏳ Built and tested; not deployed |
-| 3 | [Where accounts are kept](#3-where-accounts-are-kept) | ⏳ Built and tested; not set up in any tenant |
+| 2 | [The endpoint](#2-the-endpoint) | ✅ Deployed in all three tenants; closed until a tenant is connected |
+| 3 | [Where accounts are kept](#3-where-accounts-are-kept) | ✅ Set up in all three tenants |
 | 4 | [How Entra signs in to it](#4-how-entra-signs-in-to-it) | ⏳ Built and tested; not connected |
 | 5 | [Problems found, and how they were fixed](#5-problems-found-and-how-they-were-fixed) | Ongoing |
 
-**Decisions made with the engineer at the start, December 15, 2026:**
-- **No stored secret.** Entra proves itself through workload identity federation. The plan's first choice, one long-lived token per tenant, is the fallback.
-- **No new licenses.** Dev and Test stay on Entra ID Free. The phase is accepted only when provisioning works there end to end.
-
-Codex reviewed and signed off this change to the plan before anything was built.
+**Decisions made with the engineer:**
+- **No new licenses** (December 15, 2026). Dev and Test stay on Entra ID Free. The phase is accepted only when provisioning works there end to end.
+- **One secret per tenant, held only by Entra** (December 16, 2026). The first decision was no stored secret at all, through workload identity federation. Entra turned out not to offer that for a custom application: see [section 1](#1-what-phase-5-found-out-first).
 
 ## 1. What Phase 5 found out first
 
-✅ **Checked on December 15, 2026,** as an administrator in Dev, with a temporary non-gallery application and provisioning job that were then deleted. Nobody was assigned, and the endpoint's name could not resolve, so no user data went anywhere.
+✅ **Checked on December 15 and 16, 2026,** as an administrator in Dev, with temporary non-gallery applications. No user data went anywhere: the first had nobody assigned and an endpoint whose name could not resolve, and the second had no provisioning job.
 
 | Question | Answer |
 | --- | --- |
@@ -32,11 +30,13 @@ Codex reviewed and signed off this change to the plan before anything was built.
 | Which template does a non-gallery application use? | `scim`, the default of the four offered |
 | Does Entra refuse to start a job whose connection test failed? | **No.** It started one whose test had just failed, so the pipeline has to enforce that order |
 | What does the template provision? | Users and groups. Groups have to be turned off |
-| Can the saved settings be read back? | **Yes,** with the token's value hidden, so verify can compare them |
+| Can the saved settings be read back? | **Yes,** with the secret's value hidden, so verify can compare the rest |
+| Can Entra connect with no stored secret? | **No.** Microsoft's guide says workload identity federation is supported for non-gallery applications, but the form in the admin center offers only **Bearer authentication** and **OAuth2 client credentials grant**. Graph agrees: the template's `SupportedAuthenticationTypes` lists those two |
+| Does saving one setting keep the others? | **No.** Each save replaces them all. Saving only the scope removed the address, the client identifier, and the secret |
 
 ## 2. The endpoint
 
-⏳ **Built and tested, not deployed.** It is in `samples/service-desk/scim.py`:
+✅ **Deployed in all three tenants on December 15, 2026.** It answers `404` until a tenant is connected. It is in `samples/service-desk/scim.py`:
 
 | Address | What it does |
 | --- | --- |
@@ -55,7 +55,7 @@ Codex reviewed and signed off this change to the plan before anything was built.
 
 ## 3. Where accounts are kept
 
-⏳ **Built and tested, not set up in any tenant.** The app scales to zero and loses what it holds in memory, so accounts are kept in Azure Table Storage (`samples/service-desk/scim_store.py`). `entra-iac bootstrap <env> sample-app` sets it up, in the sample app's own resource group:
+✅ **Set up in all three tenants on December 15, 2026.** The app scales to zero and loses what it holds in memory, so accounts are kept in Azure Table Storage (`samples/service-desk/scim_store.py`). `entra-iac bootstrap <env> sample-app` sets it up, in the sample app's own resource group:
 
 | What | Setting |
 | --- | --- |
@@ -83,21 +83,57 @@ az containerapp update --name service-desk --resource-group $group --set-env-var
 
 ## 4. How Entra signs in to it
 
-⏳ **Built and tested, not connected to any tenant.** No secret is stored on either side (`samples/service-desk/scim_token.py`):
+⏳ **Built and tested, not connected to any tenant.** Entra uses the OAuth2 client credentials grant (`samples/service-desk/scim_token.py`):
 
-1. Entra's provisioning service asks `POST /scim/token` for a token. It presents a short-lived token that Entra signed, naming this tenant's workload identity.
-2. The app checks:
-   - the request is the `client_credentials` grant, for the client identifier in its settings;
-   - Entra's signature, with RS256 only, using this tenant's keys from Microsoft's address for them;
-   - the issuer is this tenant, and the audience and the calling application are exactly the ones in its settings. A list of audiences is refused;
-   - the token is valid now, give or take two minutes.
-3. The app answers with a random token of its own. It lasts an hour, and opens only the addresses in section 2. The table keeps its hash, so it survives a restart, and reading the table gives nobody a token that works.
+1. Entra's provisioning service asks `POST /scim/token` for a token, with a client identifier and a secret.
+2. The app compares them with its settings. It holds only the secret's hash, so nothing in its settings or its table gives anyone a credential that works.
+3. The app answers with a random token of its own. It lasts an hour, and opens only the addresses in section 2. The table keeps its hash, so it survives a restart.
 
-- **Cutting it off at once:** each token is tied to the connection it was issued for. Changing or removing any of the settings refuses every token already issued.
-- **A refusal says why.** For a token Entra really signed, it names the audience or the calling application it found. Microsoft's pages give the audience in three forms, so this shows which one Entra sends.
-- **Keys:** Microsoft can change its signing keys at any time, so an unknown key makes the app fetch them again, at most once a minute.
+- **The secret opens nothing by itself.** It is sent only to get a token.
+- **Cutting it off at once:** each token is tied to the connection it was issued for. A new secret, or removing either setting, refuses every token already issued.
+- **The endpoint stays closed** until both settings are present: `IDAC_SCIM_CLIENT` and `IDAC_SCIM_SECRET_HASH`.
 
-The endpoint stays closed until all three settings are present: `IDAC_SCIM_CLIENT`, `IDAC_SCIM_AUDIENCE`, and `IDAC_SCIM_CALLER`. They are set when a tenant is connected.
+`entra-iac bootstrap <env> provisioning` connects a tenant (`src/entra_iac/provisioning.py`). An administrator runs it, after `sample-app`. It shows what is missing. Only `--apply` tests a connection, because the app then issues a token. With `--apply` it:
+
+1. makes 256 random bits, and gives the app their hash;
+2. waits until the app takes the new secret;
+3. asks Entra to test the connection, and stops if the test fails, with nothing saved in Entra;
+4. saves every setting in `service-desk-scim` at once, then reads them back and tests again.
+
+| Setting in Entra | Value |
+| --- | --- |
+| `BaseAddress` | `<address>/scim` |
+| `Oauth2TokenExchangeUri` | `<address>/scim/token` |
+| `Oauth2ClientId` | `service-desk-scim` |
+| `Oauth2ClientSecret` | The secret. Entra never shows it again |
+| `SyncAll` | `false`: only assigned users |
+| `SyncNotificationSettings` | Accidental-deletion protection on, with a limit of 2 |
+
+The secret is never printed, written to a file, or passed to another program. If it might be known to someone, replace it with `--apply --new-secret`. Between steps 1 and 4 Entra still has the old secret, so a provisioning cycle that starts then fails and is tried again later. If a step fails, run the same command again.
+
+Once a tenant is connected, `--apply` only tests the connection. If that test fails, nothing is changed, because Entra does not say whether the secret is wrong or something is down. Try again later, and replace the secret if it still fails.
+
+**By hand,** as an administrator, in each tenant, with `$group` from section 3:
+
+```powershell
+$bytes = New-Object byte[] 32
+[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+$secret = [Convert]::ToBase64String($bytes).TrimEnd("=").Replace("+", "-").Replace("/", "_")
+$sha = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($secret))
+$hash = -join ($sha | ForEach-Object { $_.ToString("x2") })
+az containerapp update --name service-desk --resource-group $group --set-env-vars "IDAC_SCIM_CLIENT=service-desk-scim" "IDAC_SCIM_SECRET_HASH=$hash" --output none
+Set-Clipboard $secret
+```
+
+Then, in the admin center:
+
+1. Go to **Enterprise apps > service-desk-scim > Provisioning**, and select **+ New configuration**.
+2. For **Select authentication method**, choose **OAuth2 client credentials grant**. Enter the first three values in the table above, and paste the secret.
+3. Select **Test connection**. If it passes, select **Create**. This also makes the provisioning job, which does nothing until it is started.
+4. In **Properties**, turn on accidental-deletion prevention with a limit of 2, and keep the scope at assigned users and groups.
+5. Clear the secret: `Set-Clipboard " "; Remove-Variable secret, bytes`.
+
+**Check:** `<address>/scim` shows `"connected": true`, and `<address>/scim/Users` answers `401` in a browser.
 
 ## 5. Problems found, and how they were fixed
 
@@ -105,3 +141,4 @@ The endpoint stays closed until all three settings are present: `IDAC_SCIM_CLIEN
 | --- | --- | --- |
 | The plan did not say where provisioned accounts are kept | The sample app holds everything in memory, and scales to zero | Azure Table Storage, reached with the app's managed identity: see [section 3](#3-where-accounts-are-kept) |
 | A new user name moves an account to a new record, and the app could stop half way | The record's key is made from the name, and the table cannot move a record in one step | The new record is written before the old one is removed. If both are ever found, the older is removed |
+| Entra does not offer workload identity federation for a custom application, although Microsoft's guide says it does | The template for these applications supports two methods only: see [section 1](#1-what-phase-5-found-out-first) | OAuth2 client credentials, with a secret that only Entra holds. The check of Entra's signed token, built in pull request 46, was replaced before any tenant used it |

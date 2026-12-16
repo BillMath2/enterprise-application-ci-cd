@@ -10,8 +10,8 @@ requires-python = ">=3.11"
 dependencies = ["jsonschema>=4.23"]
 
 [project.optional-dependencies]
-# signxml and pyjwt: the tests check the sample app's SAML page and provisioning with them.
-dev = ["pytest>=8", "pyyaml>=6", "ruff>=0.8", "signxml>=5.4", "pyjwt[crypto]>=2.10"]
+# signxml: the tests check the sample app's SAML page with it.
+dev = ["pytest>=8", "pyyaml>=6", "ruff>=0.8", "signxml>=5.4"]
 
 [project.scripts]
 entra-iac = "entra_iac.cli:main"
