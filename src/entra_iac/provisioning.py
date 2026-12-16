@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 import time
 import urllib.parse
@@ -33,8 +34,13 @@ HIDDEN = "Oauth2ClientSecret"  # The setting Entra keeps the secret in, and neve
 SCOPE = {"SyncAll": "false"}
 DELETIONS = {"Enabled": False, "DeleteThresholdEnabled": True, "DeleteThresholdValue": 2}
 NOTIFY = "SyncNotificationSettings"  # Where Entra keeps the limit on deletions, as JSON.
+CODE = re.compile(rb'"code"\s*:\s*"([A-Za-z]{1,80})"')  # Entra's name for an error
 TRIES, PAUSE = 30, 10  # How often, and how many seconds apart, the app is asked if it is ready.
 sleep = time.sleep  # Replaced in tests.
+
+
+class NotWorking(BootstrapError):
+    """Entra tried the connection, and it does not work."""
 
 
 class Connection:
@@ -67,15 +73,18 @@ class Connection:
             )
         except OSError:
             raise BootstrapError("Microsoft Graph did not answer. Run this again") from None
-        told = json.loads(answer or b"{}")
         if status >= 400:
-            error = told.get("error") or {}
-            reason = (error.get("innerError") or {}).get("message") or error.get("message")
-            raise BootstrapError(f"Entra answered HTTP {status}: {' '.join(str(reason).split())}")
-        return told
+            # Only the code is shown. The rest could repeat what was sent, which may be the secret.
+            found = CODE.search(answer or b"")
+            code = f" {found.group(1).decode()}" if found else ""
+            kind = NotWorking if status == 400 else BootstrapError
+            raise kind(f"Entra answered HTTP {status}{code}")
+        return json.loads(answer or b"{}")
 
-    def problem(self) -> str | None:
-        """What is missing or wrong, or None if the connection works as it should."""
+    def problem(self, live: bool) -> str | None:
+        """What is missing or wrong, or None. Only a live check tries the connection, because the
+        app then issues a token. If the app or Entra is down or busy, that stops the run: it says
+        nothing about the secret, so it is no reason to replace it."""
         held = {e.get("name"): e.get("value") for e in self.host.container().get("env") or []}
         if held.get("IDAC_SCIM_CLIENT") != KEY or not held.get("IDAC_SCIM_SECRET_HASH"):
             return "the app has no secret to expect"
@@ -87,11 +96,18 @@ class Connection:
         wrong += [name for name, value in DELETIONS.items() if limit.get(name) != value]
         if wrong:
             return f"Entra has other settings for {', '.join(wrong)}"
+        if not live:
+            return None
         try:
             # The app scales to zero. Wake it first, or a slow start looks like a failed test.
-            signin.call("GET", self.wanted["BaseAddress"])
+            awake = signin.call("GET", self.wanted["BaseAddress"])[0] == 200
+        except OSError:
+            awake = False
+        if not awake:
+            raise BootstrapError("the sample app does not answer. Run this again when it does")
+        try:
             self.test({"useSavedCredentials": True})
-        except (BootstrapError, OSError) as error:
+        except NotWorking as error:
             return f"the connection test failed. {error}"
         return None
 
@@ -124,7 +140,7 @@ class Connection:
         print("  passed  Entra's connection test")
         values[NOTIFY] = json.dumps(DELETIONS)
         self.ask("PUT", "secrets", {"value": [{"key": k, "value": v} for k, v in values.items()]})
-        if problem := self.problem():
+        if problem := self.problem(live=True):
             raise BootstrapError(f"saved, but not confirmed: {problem}")
         print("  set     Entra's settings, read back and tested again")
 
@@ -136,10 +152,13 @@ class Connection:
             if attempt:
                 sleep(PAUSE)
             try:
-                if signin.call("POST", self.wanted["Oauth2TokenExchangeUri"], data=data)[0] == 200:
-                    return
+                status = signin.call("POST", self.wanted["Oauth2TokenExchangeUri"], data=data)[0]
             except OSError:
-                pass  # It is starting.
+                continue  # It is starting.
+            if status == 200:
+                return
+            if status == 429:  # It asked for a longer wait than signin.call allows.
+                break
         raise BootstrapError(
             "the app does not take its new secret, so nothing was saved in Entra. "
             "Check that it runs, then run this again"
@@ -153,9 +172,9 @@ def run(manifest: dict, environment: str, apply: bool, new_secret: bool) -> int:
         target = find_target(shell, environment, manifest)
         print(f"{environment}: {manifest['customDomain']} ({target.tenant_id})")
         connection = Connection(Host(shell, target))
-        problem = connection.problem()
+        problem = connection.problem(live=apply)
         if problem is None and not new_secret:
-            print(f"  ready   {label}")
+            print(f"  ready   {label}" + ("" if apply else " (tested only with --apply)"))
         elif apply:
             connection.make()
             print(f"  ready   {label}")

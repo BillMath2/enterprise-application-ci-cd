@@ -93,7 +93,7 @@ az containerapp update --name service-desk --resource-group $group --set-env-var
 - **Cutting it off at once:** each token is tied to the connection it was issued for. A new secret, or removing either setting, refuses every token already issued.
 - **The endpoint stays closed** until both settings are present: `IDAC_SCIM_CLIENT` and `IDAC_SCIM_SECRET_HASH`.
 
-`entra-iac bootstrap <env> provisioning` connects a tenant (`src/entra_iac/provisioning.py`). An administrator runs it, after `sample-app`. It shows what is missing, and with `--apply` it:
+`entra-iac bootstrap <env> provisioning` connects a tenant (`src/entra_iac/provisioning.py`). An administrator runs it, after `sample-app`. It shows what is missing. Only `--apply` tests a connection, because the app then issues a token. With `--apply` it:
 
 1. makes 256 random bits, and gives the app their hash;
 2. waits until the app takes the new secret;
@@ -109,7 +109,7 @@ az containerapp update --name service-desk --resource-group $group --set-env-var
 | `SyncAll` | `false`: only assigned users |
 | `SyncNotificationSettings` | Accidental-deletion protection on, with a limit of 2 |
 
-The secret is never printed, written to a file, or passed to another program. If it might be known to someone, replace it with `--apply --new-secret`. Between steps 1 and 4 Entra still has the old secret, so a provisioning cycle that starts then fails and is tried again later.
+The secret is never printed, written to a file, or passed to another program. If it might be known to someone, replace it with `--apply --new-secret`. Between steps 1 and 4 Entra still has the old secret, so a provisioning cycle that starts then fails and is tried again later. If a step fails, run the command again: it makes a new secret. If the app or Entra is only down or busy, it stops and leaves a working secret alone.
 
 **By hand,** as an administrator, in each tenant, with `$group` from section 3:
 

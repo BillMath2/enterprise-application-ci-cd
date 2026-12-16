@@ -26,7 +26,9 @@ class Tenant(Azure):
         )
         self.saved, self.presented = {}, None  # Entra's settings, and the secret it holds
         self.restarting = 0  # How many times the app does not answer yet
-        self.entra_refuses = False
+        self.entra_says = None  # An error Entra gives instead of testing the connection
+        self.app_says = 200  # What the app answers when it is not asked for a token
+        self.issued = 0  # How many tokens the app has given
         self.seen = []  # Every command and request, to look for the secret in
 
     def answer(self, args):
@@ -46,8 +48,13 @@ class Tenant(Azure):
         return found[0] if found else None
 
     def takes(self, client, secret):
-        right = hashlib.sha256(secret.encode()).hexdigest() == self.setting("IDAC_SCIM_SECRET_HASH")
-        return right and client == self.setting("IDAC_SCIM_CLIENT")
+        """The app gives a token for the right secret, whoever asks."""
+        hashed = hashlib.sha256(secret.encode()).hexdigest()
+        right = (client, hashed) == tuple(
+            self.setting(name) for name in ("IDAC_SCIM_CLIENT", "IDAC_SCIM_SECRET_HASH")
+        )
+        self.issued += right
+        return right
 
     def call(self, method, url, token="", data=None, **headers):
         if url.startswith(SCIM):
@@ -55,8 +62,8 @@ class Tenant(Azure):
             if self.restarting:
                 self.restarting -= 1
                 raise TimeoutError
-            if method == "GET":
-                return 200, b"{}"
+            if method == "GET" or self.app_says != 200:
+                return self.app_says, b"{}"
             form = dict(urllib.parse.parse_qsl(data.decode()))
             return (200 if self.takes(form["client_id"], form["client_secret"]) else 401), b"{}"
         assert token == ADMIN and url.startswith(GRAPH)
@@ -75,10 +82,11 @@ class Tenant(Azure):
         works = given.get("BaseAddress") == SCIM and self.takes(
             given.get("Oauth2ClientId"), given.get("Oauth2ClientSecret", "")
         )
-        if works and not self.entra_refuses:
+        if works and not self.entra_says:
             return 204, b""
-        error = {"message": "Not reachable.", "innerError": {"message": "HTTP/401\r\n was sent"}}
-        return 400, json.dumps({"error": error}).encode()
+        # The worst case: an error that repeats everything it was sent.
+        error = {"code": "CredentialValidationUnavailable", "message": f"{token} {data}"}
+        return self.entra_says or 400, json.dumps({"error": error}).encode()
 
 
 @pytest.fixture
@@ -105,6 +113,16 @@ def test_a_preview_changes_nothing(tenant, capsys):
     out = capsys.readouterr().out
     assert "missing Entra provisions into the sample app" in out
     assert "the app has no secret to expect" in out and "This was a preview" in out
+
+
+def test_a_preview_of_a_connected_tenant_changes_nothing_either(tenant, capsys):
+    """Testing the connection makes the app issue a token, so a preview does not test it."""
+    connect()
+    tenant.changes.clear()
+    issued, tenant.restarting = tenant.issued, 1000  # Nor does it need the app to answer.
+    assert connect(apply=False) == 0
+    assert tenant.changes == [] and tenant.issued == issued
+    assert "(tested only with --apply)" in capsys.readouterr().out
 
 
 def test_both_sides_get_the_secret_and_nobody_else_sees_it(tenant, capsys):
@@ -153,7 +171,6 @@ def test_a_new_secret_replaces_one_that_works(tenant):
             {"SyncNotificationSettings": '{"DeleteThresholdEnabled": false}'},
             "other settings for Enabled, DeleteThresholdEnabled, DeleteThresholdValue",
         ),
-        ({"Oauth2ClientSecret": "another"}, "the connection test failed"),
         ({"Oauth2ClientSecret": None}, "Entra has no secret to present"),
     ],
 )
@@ -167,6 +184,35 @@ def test_a_changed_setting_is_found_and_put_right(tenant, capsys, change, reason
     assert tenant.saved["SyncAll"] == "false" and tenant.saved["BaseAddress"] == SCIM
 
 
+def test_a_secret_that_stopped_working_is_replaced(tenant):
+    connect()
+    tenant.saved["Oauth2ClientSecret"] = "another"
+    assert connect() == 0
+    assert tenant.takes("service-desk-scim", tenant.saved["Oauth2ClientSecret"])
+
+
+@pytest.mark.parametrize(
+    ("down", "reason"),
+    [
+        ({"entra_says": 429}, "Entra answered HTTP 429"),
+        ({"entra_says": 503}, "Entra answered HTTP 503"),
+        ({"app_says": 503}, "the sample app does not answer"),
+        ({"restarting": 1000}, "the sample app does not answer"),
+    ],
+)
+def test_a_service_that_is_busy_or_down_is_no_reason_to_replace_the_secret(
+    tenant, capsys, down, reason
+):
+    connect()
+    saved = dict(tenant.saved)
+    tenant.changes.clear()
+    for name, value in down.items():
+        setattr(tenant, name, value)
+    assert connect() == 1
+    assert reason in capsys.readouterr().out
+    assert tenant.changes == [] and tenant.saved == saved
+
+
 def test_an_app_that_lost_its_settings_is_connected_again(tenant):
     connect()
     tenant.container()["env"] = [
@@ -176,18 +222,37 @@ def test_an_app_that_lost_its_settings_is_connected_again(tenant):
     assert tenant.takes("service-desk-scim", tenant.saved["Oauth2ClientSecret"])
 
 
-def test_nothing_is_saved_in_entra_unless_its_test_passes(tenant, capsys):
-    tenant.entra_refuses = True
+def test_nothing_is_saved_in_entra_unless_its_test_passes(tenant, monkeypatch, capsys):
+    monkeypatch.setattr(provisioning.secrets, "token_urlsafe", lambda size: "made-up-secret")
+    tenant.entra_says = 400
     assert connect() == 1
     out = capsys.readouterr().out
     assert "the connection test failed, so nothing was saved in Entra" in out
-    assert "Entra answered HTTP 400: HTTP/401 was sent" in out
+    assert "Entra answered HTTP 400 CredentialValidationUnavailable" in out
+    # Entra's error repeated the request, and none of that is shown.
+    assert "made-up-secret" not in out and ADMIN not in out
     assert tenant.saved == {}
 
 
-def test_nothing_is_saved_in_entra_if_the_app_never_takes_the_secret(tenant, capsys):
-    tenant.restarting = 1000
+def test_an_unexpected_error_code_is_not_shown(tenant, monkeypatch, capsys):
+    answer = b'{"error": {"code": "made_up_secret_1", "message": "x"}}'
+    connect()
+    monkeypatch.setattr(provisioning.signin, "call", lambda *a, **k: (403, answer))
     assert connect() == 1
+    assert "STOPPED  Entra answered HTTP 403\n" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("trouble", [{"restarting": 1000}, {"app_says": 429}])
+def test_nothing_is_saved_in_entra_if_the_app_never_takes_the_secret(
+    tenant, monkeypatch, capsys, trouble
+):
+    waits = []
+    monkeypatch.setattr(provisioning, "sleep", waits.append)
+    for name, value in trouble.items():
+        setattr(tenant, name, value)
+    assert connect() == 1
+    # Asked to slow down for longer than the script waits, it stops at once.
+    assert len(waits) == (0 if "app_says" in trouble else provisioning.TRIES - 1)
     assert "does not take its new secret, so nothing was saved" in capsys.readouterr().out
     assert tenant.saved == {}
 
