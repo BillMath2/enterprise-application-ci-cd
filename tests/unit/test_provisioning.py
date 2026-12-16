@@ -184,25 +184,28 @@ def test_a_changed_setting_is_found_and_put_right(tenant, capsys, change, reason
     assert tenant.saved["SyncAll"] == "false" and tenant.saved["BaseAddress"] == SCIM
 
 
-def test_a_secret_that_stopped_working_is_replaced(tenant):
+def test_a_secret_that_stopped_working_is_replaced_only_when_asked(tenant, capsys):
     connect()
     tenant.saved["Oauth2ClientSecret"] = "another"
-    assert connect() == 0
+    tenant.changes.clear()
+    assert connect() == 1
+    assert "replace the secret with --new-secret" in capsys.readouterr().out
+    assert tenant.changes == [] and tenant.saved["Oauth2ClientSecret"] == "another"
+    assert connect(new_secret=True) == 0
     assert tenant.takes("service-desk-scim", tenant.saved["Oauth2ClientSecret"])
 
 
 @pytest.mark.parametrize(
     ("down", "reason"),
     [
+        # The app is up and the secret is right, but Entra cannot say what went wrong.
+        ({"entra_says": 400}, "Entra answered HTTP 400 CredentialValidationUnavailable"),
         ({"entra_says": 429}, "Entra answered HTTP 429"),
         ({"entra_says": 503}, "Entra answered HTTP 503"),
-        ({"app_says": 503}, "the sample app does not answer"),
-        ({"restarting": 1000}, "the sample app does not answer"),
+        ({"restarting": 1000}, "the connection test failed"),
     ],
 )
-def test_a_service_that_is_busy_or_down_is_no_reason_to_replace_the_secret(
-    tenant, capsys, down, reason
-):
+def test_a_failed_test_never_replaces_the_secret(tenant, capsys, down, reason):
     connect()
     saved = dict(tenant.saved)
     tenant.changes.clear()

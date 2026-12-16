@@ -31,7 +31,7 @@ def main(argv: list[str] | None = None) -> int:
     setup.add_argument("step", choices=steps)
     setup.add_argument("--apply", action="store_true", help="make the changes")
     setup.add_argument(
-        "--new-secret", action="store_true", help="provisioning only: replace a secret that works"
+        "--new-secret", action="store_true", help="provisioning only: replace the secret"
     )
     test = commands.add_parser("signin-test", help="used by GitHub to test its own sign-in")
     test.add_argument("environment", choices=repository.ENVIRONMENTS)

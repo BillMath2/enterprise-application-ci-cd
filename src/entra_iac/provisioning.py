@@ -39,10 +39,6 @@ TRIES, PAUSE = 30, 10  # How often, and how many seconds apart, the app is asked
 sleep = time.sleep  # Replaced in tests.
 
 
-class NotWorking(BootstrapError):
-    """Entra tried the connection, and it does not work."""
-
-
 class Connection:
     """What the app and Entra hold now, read again each time it is asked."""
 
@@ -77,14 +73,11 @@ class Connection:
             # Only the code is shown. The rest could repeat what was sent, which may be the secret.
             found = CODE.search(answer or b"")
             code = f" {found.group(1).decode()}" if found else ""
-            kind = NotWorking if status == 400 else BootstrapError
-            raise kind(f"Entra answered HTTP {status}{code}")
+            raise BootstrapError(f"Entra answered HTTP {status}{code}")
         return json.loads(answer or b"{}")
 
-    def problem(self, live: bool) -> str | None:
-        """What is missing or wrong, or None. Only a live check tries the connection, because the
-        app then issues a token. If the app or Entra is down or busy, that stops the run: it says
-        nothing about the secret, so it is no reason to replace it."""
+    def problem(self) -> str | None:
+        """What is missing or wrong in the settings, or None. This only reads."""
         held = {e.get("name"): e.get("value") for e in self.host.container().get("env") or []}
         if held.get("IDAC_SCIM_CLIENT") != KEY or not held.get("IDAC_SCIM_SECRET_HASH"):
             return "the app has no secret to expect"
@@ -96,20 +89,20 @@ class Connection:
         wrong += [name for name, value in DELETIONS.items() if limit.get(name) != value]
         if wrong:
             return f"Entra has other settings for {', '.join(wrong)}"
-        if not live:
-            return None
+        return None
+
+    def check(self) -> None:
+        """Entra tries the secret it holds, and the app issues a token. A failure never replaces
+        the secret: it can also mean that something is down or busy, and Entra does not say."""
         try:
             # The app scales to zero. Wake it first, or a slow start looks like a failed test.
-            awake = signin.call("GET", self.wanted["BaseAddress"])[0] == 200
-        except OSError:
-            awake = False
-        if not awake:
-            raise BootstrapError("the sample app does not answer. Run this again when it does")
-        try:
+            signin.call("GET", self.wanted["BaseAddress"])
             self.test({"useSavedCredentials": True})
-        except NotWorking as error:
-            return f"the connection test failed. {error}"
-        return None
+        except (BootstrapError, OSError) as error:
+            raise BootstrapError(
+                f"the settings are right, but the connection test failed: {error}. "
+                "Try again later. If it still fails, replace the secret with --new-secret"
+            ) from None
 
     def test(self, credentials: dict) -> None:
         """Entra's own test: it gets a token from the app, and looks for someone not there."""
@@ -140,8 +133,9 @@ class Connection:
         print("  passed  Entra's connection test")
         values[NOTIFY] = json.dumps(DELETIONS)
         self.ask("PUT", "secrets", {"value": [{"key": k, "value": v} for k, v in values.items()]})
-        if problem := self.problem(live=True):
+        if problem := self.problem():
             raise BootstrapError(f"saved, but not confirmed: {problem}")
+        self.check()
         print("  set     Entra's settings, read back and tested again")
 
     def wait_for_app(self, secret: str) -> None:
@@ -172,14 +166,15 @@ def run(manifest: dict, environment: str, apply: bool, new_secret: bool) -> int:
         target = find_target(shell, environment, manifest)
         print(f"{environment}: {manifest['customDomain']} ({target.tenant_id})")
         connection = Connection(Host(shell, target))
-        problem = connection.problem(live=apply)
-        if problem is None and not new_secret:
-            print(f"  ready   {label}" + ("" if apply else " (tested only with --apply)"))
+        problem = "a new secret was asked for" if new_secret else connection.problem()
+        if problem is None and apply:
+            connection.check()
+        elif problem is None:
+            label += " (tested only with --apply)"
         elif apply:
             connection.make()
-            print(f"  ready   {label}")
-        else:
-            print(f"  missing {label}: {problem or 'a new secret was asked for'}")
+            problem = None
+        print(f"  ready   {label}" if problem is None else f"  missing {label}: {problem}")
     except BootstrapError as error:
         print(f"STOPPED  {error}")
         return 1

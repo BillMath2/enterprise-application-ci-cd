@@ -109,7 +109,9 @@ az containerapp update --name service-desk --resource-group $group --set-env-var
 | `SyncAll` | `false`: only assigned users |
 | `SyncNotificationSettings` | Accidental-deletion protection on, with a limit of 2 |
 
-The secret is never printed, written to a file, or passed to another program. If it might be known to someone, replace it with `--apply --new-secret`. Between steps 1 and 4 Entra still has the old secret, so a provisioning cycle that starts then fails and is tried again later. If a step fails, run the command again: it makes a new secret. If the app or Entra is only down or busy, it stops and leaves a working secret alone.
+The secret is never printed, written to a file, or passed to another program. If it might be known to someone, replace it with `--apply --new-secret`. Between steps 1 and 4 Entra still has the old secret, so a provisioning cycle that starts then fails and is tried again later. If a step fails, run the same command again.
+
+Once a tenant is connected, `--apply` only tests the connection. If that test fails, nothing is changed, because Entra does not say whether the secret is wrong or something is down. Try again later, and replace the secret if it still fails.
 
 **By hand,** as an administrator, in each tenant, with `$group` from section 3:
 
