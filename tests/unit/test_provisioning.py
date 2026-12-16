@@ -1,6 +1,6 @@
 """Connecting Entra's provisioning to the sample app, against imitations of Azure, Entra, and the
-app. Entra's follows what the real one did in Dev: a save replaces every setting, and a secret is
-shown only as "*"."""
+app. Entra's follows what the real one did in Dev: a save replaces every setting, a secret is shown
+only as "*", the method must be named, and a replaced secret is still used for a moment."""
 
 import hashlib
 import json
@@ -24,11 +24,13 @@ class Tenant(Azure):
                 {"c": "scim-client", "n": "idac:service-desk-scim"},
             ]
         )
-        self.saved, self.presented = {}, None  # Entra's settings, and the secret it holds
+        self.saved = {}  # Entra's settings, with the secret it holds
         self.restarting = 0  # How many times the app does not answer yet
         self.entra_says = None  # An error Entra gives instead of testing the connection
         self.app_says = 200  # What the app answers when it is not asked for a token
         self.issued = 0  # How many tokens the app has given
+        self.before, self.lag = {}, 0  # The settings saved before, and tests still to use them
+        self.slow = 2  # How many tests use the old settings after a save
         self.seen = []  # Every command and request, to look for the secret in
 
     def answer(self, args):
@@ -73,13 +75,18 @@ class Tenant(Azure):
             return 200, json.dumps({"value": [{"key": k, "value": shown[k]} for k in shown]})
         if (method, path) == ("PUT", "secrets"):
             self.changes.append(("PUT", "secrets"))
+            self.before, self.lag = self.saved, self.slow if self.saved else 0
             self.saved = {s["key"]: s["value"] for s in sent["value"]}
             return 204, b""
         assert (method, path, sent["templateId"]) == ("POST", "jobs/validateCredentials", "scim")
-        given = self.saved
         if not sent.get("useSavedCredentials"):
             given = {c["key"]: c["value"] for c in sent["credentials"]}
-        works = given.get("BaseAddress") == SCIM and self.takes(
+        elif self.lag:
+            given, self.lag = self.before, self.lag - 1
+        else:
+            given = self.saved
+        named = given.get("AuthenticationType") == "OAuth2ClientCredentialsGrant"
+        works = (named and given.get("BaseAddress") == SCIM) and self.takes(
             given.get("Oauth2ClientId"), given.get("Oauth2ClientSecret", "")
         )
         if works and not self.entra_says:
@@ -133,6 +140,7 @@ def test_both_sides_get_the_secret_and_nobody_else_sees_it(tenant, capsys):
     limit = json.loads(tenant.saved["SyncNotificationSettings"])
     assert limit["DeleteThresholdEnabled"] is True and limit["DeleteThresholdValue"] == 2
     assert tenant.saved == {
+        "AuthenticationType": "OAuth2ClientCredentialsGrant",
         "BaseAddress": SCIM,
         "Oauth2TokenExchangeUri": f"{SCIM}/token",
         "Oauth2ClientId": "service-desk-scim",
@@ -157,8 +165,8 @@ def test_a_new_secret_replaces_one_that_works(tenant):
     old = tenant.saved["Oauth2ClientSecret"]
     assert connect(apply=False, new_secret=True) == 0
     assert tenant.saved["Oauth2ClientSecret"] == old
-    assert connect(new_secret=True) == 0
-    assert tenant.saved["Oauth2ClientSecret"] != old
+    assert connect(new_secret=True) == 0  # Entra's first tests still use the old secret.
+    assert tenant.lag == 0 and tenant.saved["Oauth2ClientSecret"] != old
     assert not tenant.takes("service-desk-scim", old)
 
 
@@ -235,6 +243,21 @@ def test_nothing_is_saved_in_entra_unless_its_test_passes(tenant, monkeypatch, c
     # Entra's error repeated the request, and none of that is shown.
     assert "made-up-secret" not in out and ADMIN not in out
     assert tenant.saved == {}
+
+
+@pytest.mark.parametrize(("then", "tries"), [(None, 12), (429, 2)])
+def test_entra_never_using_the_new_secret_stops_the_run(tenant, monkeypatch, capsys, then, tries):
+    connect()
+    tenant.slow, waits = 1000, []
+
+    def wait(seconds):
+        waits.append(seconds)
+        tenant.entra_says = then  # Asked to slow down for longer, it does not try again.
+
+    monkeypatch.setattr(provisioning, "sleep", wait)
+    assert connect(new_secret=True) == 1
+    assert len(waits) == tries - 1
+    assert "the settings are right, but the connection test failed" in capsys.readouterr().out
 
 
 def test_an_unexpected_error_code_is_not_shown(tenant, monkeypatch, capsys):
