@@ -1,9 +1,11 @@
 """Provisioning into the sample app: the real app on a local port, with Entra's requests.
 
-The table is a stand-in that follows Azure Table Storage's rules, and the tokens are signed here,
-by a key the app is told is Entra's. Most requests are copied from Microsoft's SCIM documentation.
+The table is a stand-in that follows Azure Table Storage's rules. Most requests are copied from
+Microsoft's SCIM documentation.
 """
 
+import base64
+import hashlib
 import http.client
 import importlib.util
 import json
@@ -16,19 +18,14 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import jwt
 import pytest
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
 
 SAMPLE = Path(__file__).parents[2] / "samples" / "service-desk"
 TENANT = "bae113fe-c5a7-4575-8bc6-83b53fc19e4d"
-OTHER = "221d9498-364a-45f5-9eca-8bb5c5f517c1"
-CLIENT, AUDIENCE, CALLER = "service-desk-scim", "api://workload", "provisioning-service"
+CLIENT, MADE_UP, OTHER = "service-desk-scim", "s" * 43, "o" * 43  # The right secret, and not it.
 USER = "urn:ietf:params:scim:schemas:core:2.0:User"
 ENTERPRISE = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
 PATCH = ["urn:ietf:params:scim:api:messages:2.0:PatchOp"]
-ENTRA, STRANGER = (rsa.generate_private_key(public_exponent=65537, key_size=2048) for _ in "ab")
 
 
 class Storage(BaseHTTPRequestHandler):
@@ -133,15 +130,8 @@ def table():
     httpd.shutdown()
 
 
-def jwks(*keys):
-    """What Microsoft publishes: each public key under its ID."""
-    algorithm = jwt.algorithms.RSAAlgorithm
-    return {
-        "keys": [
-            {**json.loads(algorithm.to_jwk(key.public_key())), "kid": kid, "use": "sig"}
-            for kid, key in keys
-        ]
-    }
+def hashed(secret):
+    return hashlib.sha256(secret.encode()).hexdigest()
 
 
 @pytest.fixture
@@ -157,8 +147,7 @@ def start(table, monkeypatch):
         "IDENTITY_HEADER": "header",
         "IDAC_SCIM_TABLE": f"{table.address}/scim",
         "IDAC_SCIM_CLIENT": CLIENT,
-        "IDAC_SCIM_AUDIENCE": AUDIENCE,
-        "IDAC_SCIM_CALLER": CALLER,
+        "IDAC_SCIM_SECRET_HASH": hashed(MADE_UP),
     }
 
     def run(**changed):
@@ -167,9 +156,6 @@ def start(table, monkeypatch):
         spec = importlib.util.spec_from_file_location("sample_scim_app", SAMPLE / "app.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        if module.ACCOUNTS.gate:
-            keys = module.scim_token.Keys(lambda: jwks(("k1", ENTRA)))
-            module.ACCOUNTS.gate.keys = keys
         running.append(serve(module.Handler))
         return Client(module, running[-1].server_address[1])
 
@@ -196,26 +182,18 @@ class Client:
         self.kind = response.getheader("Content-Type")
         return response.status, json.loads(found) if found else None
 
-    def ask(self, assertion, **changed):
-        form = {
-            "grant_type": "client_credentials",
-            "client_id": CLIENT,
-            "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
-            "client_assertion": assertion,
-            **changed,
-        }
+    def ask(self, authorization=None, **form):
+        """Entra sends its secret in the header, unless the test says otherwise."""
+        form = urllib.parse.urlencode({"grant_type": "client_credentials", **form})
+        headers = {"Content-Type": "application/x-www-form-urlencoded"}
+        headers["Authorization"] = basic() if authorization is None else authorization
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
-        connection.request(
-            "POST",
-            "/scim/token",
-            urllib.parse.urlencode(form),
-            {"Content-Type": "application/x-www-form-urlencoded"},
-        )
+        connection.request("POST", "/scim/token", form, headers)
         response = connection.getresponse()
         return response.status, json.loads(response.read())
 
     def sign_in(self):
-        status, told = self.ask(assertion())
+        status, told = self.ask()
         assert status == 200, told
         self.token = told["access_token"]
         return self
@@ -230,19 +208,8 @@ class Client:
         return self.send("PATCH", f"/scim/Users/{user['id']}", body)
 
 
-def assertion(key=ENTRA, kid="k1", algorithm="RS256", without=(), **changed):
-    now = int(time.time())
-    claims = {
-        "iss": f"https://login.microsoftonline.com/{TENANT}/v2.0",
-        "aud": AUDIENCE,
-        "azp": CALLER,
-        "iat": now,
-        "nbf": now,
-        "exp": now + 3600,
-        **changed,
-    }
-    claims = {k: v for k, v in claims.items() if k not in without}
-    return jwt.encode(claims, key, algorithm=algorithm, headers={"kid": kid})
+def basic(client=CLIENT, secret=MADE_UP):
+    return "Basic " + base64.b64encode(f"{client}:{secret}".encode()).decode()
 
 
 @pytest.fixture
@@ -274,84 +241,50 @@ def make(entra, name="test1@example.test", **more):
 # Who may call it.
 
 
-def test_entras_token_gets_one_that_opens_the_accounts_and_nothing_else(entra, table):
+def test_the_secret_gets_a_token_that_opens_the_accounts_and_nothing_else(entra, table):
     assert entra.send("GET", "/scim/Users")[0] == 200
     assert entra.kind == "application/scim+json"
-    # The table holds its hash, so reading the table gives nobody a token that works.
-    assert entra.token not in json.dumps([str(row) for row in table.rows.items()])
+    # The table holds its hash, so reading the table gives nobody a credential that works.
+    held = json.dumps([str(row) for row in table.rows.items()])
+    assert entra.token not in held and MADE_UP not in held and hashed(MADE_UP) not in held
     for page in ("/me", "/admin", "/saml/me"):
         assert entra.send("GET", page)[0] == 302  # Still asks for sign-in.
 
 
-public = ENTRA.public_key().public_bytes(
-    serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
-)
-
-
-def shared_key_token():
-    """Signed with Entra's public key as if it were a shared secret, an old trick."""
-    import base64
-    import hashlib
-    import hmac
-
-    def part(data):
-        return base64.urlsafe_b64encode(data).rstrip(b"=")
-
-    claims = jwt.decode(assertion(), options={"verify_signature": False})
-    head = part(json.dumps({"alg": "HS256", "typ": "JWT", "kid": "k1"}).encode())
-    signed = head + b"." + part(json.dumps(claims).encode())
-    return (signed + b"." + part(hmac.new(public, signed, hashlib.sha256).digest())).decode()
-
-
-NOW = int(time.time())
-
-
 @pytest.mark.parametrize(
-    ("made", "reason"),
+    "authorization",
     [
-        pytest.param(lambda: assertion(key=None, algorithm="none"), "not valid", id="unsigned"),
-        pytest.param(shared_key_token, "not valid", id="signed with the public key"),
-        pytest.param(lambda: assertion(key=STRANGER), "InvalidSignature", id="not Entra's key"),
-        pytest.param(lambda: assertion(kid="k9"), "signing key is not Entra's", id="unknown key"),
-        pytest.param(
-            lambda: assertion(iat=NOW - 7200, nbf=NOW - 7200, exp=NOW - 600), "expired", id="old"
-        ),
-        pytest.param(lambda: assertion(nbf=NOW + 900), "not valid", id="not valid yet"),
-        pytest.param(
-            lambda: assertion(iss=f"https://login.microsoftonline.com/{OTHER}/v2.0"),
-            "another tenant",
-            id="another tenant",
-        ),
-        pytest.param(lambda: assertion(aud="api://x"), "another audience: api://x", id="audience"),
-        pytest.param(lambda: assertion(aud=[AUDIENCE, "x"]), "another audience", id="a list"),
-        pytest.param(lambda: assertion(azp="x"), "another application", id="another caller"),
-        pytest.param(lambda: assertion(without=["azp"]), "MissingRequired", id="no caller"),
-        pytest.param(lambda: assertion(without=["exp"]), "MissingRequired", id="no end"),
-        pytest.param(lambda: "nonsense", "not valid", id="not a token"),
+        pytest.param(basic(secret=OTHER), id="another secret"),
+        pytest.param(basic(secret=""), id="no secret"),
+        pytest.param(basic(secret=hashed(MADE_UP)), id="the hash the app holds"),
+        pytest.param(basic(client="someone"), id="another client"),
+        pytest.param(basic(client=""), id="no client"),
+        pytest.param("Basic " + MADE_UP + "!", id="not base64"),
+        pytest.param("Basic " + base64.b64encode(b"\xff\xfe").decode(), id="not text"),
+        pytest.param("Basic", id="nothing after Basic"),
+        pytest.param(f"Bearer {MADE_UP}", id="the secret as a token"),
+        pytest.param("", id="nothing"),
     ],
 )
-def test_any_other_assertion_is_refused(start, table, made, reason):
-    status, told = start().ask(made())
+def test_any_other_credential_gets_no_token(start, table, authorization):
+    status, told = start().ask(authorization)
     assert (status, told["error"]) == (401, "invalid_client")
-    assert reason in told["error_description"]
     assert table.held("token") == []
 
 
-@pytest.mark.parametrize(
-    ("changed", "expected"),
-    [
-        ({"client_id": "someone"}, (401, "invalid_client")),
-        ({"grant_type": "password"}, (400, "unsupported_grant_type")),
-        ({"client_assertion_type": "other"}, (400, "invalid_request")),
-        ({"client_assertion": ""}, (400, "invalid_request")),
-    ],
-)
-def test_any_other_kind_of_token_request_is_refused(start, changed, expected):
-    status, told = start().ask(assertion(), **changed)
-    assert (status, told["error"]) == expected
+def test_the_header_is_used_before_the_form(start):
+    """A request that carries both is judged by one of them, never by whichever is right."""
+    status, _ = start().ask(basic(secret=OTHER), client_id=CLIENT, client_secret=MADE_UP)
+    assert status == 401
 
 
-@pytest.mark.parametrize("token", ["", "x", "A" * 43, "é"])
+@pytest.mark.parametrize("grant", ["password", "refresh_token", ""])
+def test_any_other_kind_of_token_request_is_refused(start, grant):
+    status, told = start().ask(grant_type=grant)
+    assert (status, told["error"]) == (400, "unsupported_grant_type")
+
+
+@pytest.mark.parametrize("token", ["", "x", "A" * 43, "é", MADE_UP])
 def test_nothing_opens_without_a_token_the_app_issued(entra, token):
     user = make(entra)
     for method, path in (
@@ -366,45 +299,43 @@ def test_nothing_opens_without_a_token_the_app_issued(entra, token):
     assert len(entra.find('userName eq "test1@example.test"')) == 1
 
 
+def test_the_secret_may_also_come_in_the_form(start):
+    status, told = start().ask("", client_id=CLIENT, client_secret=MADE_UP)
+    assert (status, told["token_type"], told["expires_in"]) == (200, "Bearer", 3600)
+
+
 def test_a_token_lasts_an_hour_and_is_then_forgotten(entra, table):
     gate = entra.module.ACCOUNTS.gate
     gate.now = lambda: time.time() + 3599
     assert entra.send("GET", "/scim/Users")[0] == 200
     gate.now = lambda: time.time() + 3601
     assert entra.send("GET", "/scim/Users")[0] == 401
-    entra.ask(assertion())
+    entra.ask()
     assert len(table.held("token")) == 1
 
 
-def test_changing_or_removing_the_connection_cuts_every_token_off_at_once(entra, start):
-    changed = start(IDAC_SCIM_AUDIENCE="api://other")
+def test_a_new_secret_cuts_off_the_old_one_and_its_tokens_at_once(entra, start):
+    changed = start(IDAC_SCIM_SECRET_HASH=hashed(OTHER))
     assert changed.send("GET", "/scim/Users", token=entra.token)[0] == 401
-    off = start(IDAC_SCIM_CLIENT="")
+    assert changed.ask()[0] == 401
+    assert changed.ask(basic(secret=OTHER))[0] == 200
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"IDAC_SCIM_CLIENT": ""},
+        {"IDAC_SCIM_SECRET_HASH": ""},
+        {"IDAC_SCIM_SECRET_HASH": MADE_UP},  # The secret itself, where its hash belongs.
+    ],
+)
+def test_the_endpoint_is_closed_without_a_whole_connection(entra, start, changed):
+    off = start(**changed)
+    assert off.send("GET", "/scim")[1]["connected"] is False
     assert off.send("GET", "/scim/Users", token=entra.token)[0] == 404
-    assert off.ask(assertion())[0] == 404
+    assert off.ask()[0] == 404
     # Put back as it was, a token with time left works again.
     assert start().send("GET", "/scim/Users", token=entra.token)[0] == 200
-
-
-def test_entras_keys_are_fetched_again_when_they_change_but_not_for_every_request(entra):
-    keys, asked, clock = entra.module.scim_token.Keys, [], [1000.0]
-    published = [jwks(("k1", ENTRA))]
-
-    def fetch():
-        asked.append(1)
-        if published[0] is None:
-            raise OSError
-        return published[0]
-
-    found = keys(fetch, now=lambda: clock[0])
-    assert found.find("k1") and not found.find("k2") and not found.find("k3")
-    assert len(asked) == 1
-    published[0] = jwks(("k2", STRANGER))
-    clock[0] += 61
-    assert found.find("k2") and not found.find("k1")
-    # Microsoft cannot be reached: the keys already held still work.
-    published[0], clock[0] = None, clock[0] + 61
-    assert not found.find("k4") and found.find("k2")
 
 
 # What Entra does with it.
@@ -654,7 +585,7 @@ def test_a_store_that_does_not_answer_is_never_taken_for_an_empty_one(entra, tab
         ("GET", "/scim"),
     ):
         assert entra.send(method, path, person())[0] == 503
-    assert entra.ask(assertion())[0] == 503
+    assert entra.ask()[0] == 503
 
 
 def test_anyone_may_see_how_many_accounts_there_are_but_not_whose(entra):

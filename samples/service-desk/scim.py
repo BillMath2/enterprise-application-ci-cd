@@ -1,6 +1,6 @@
 """The service desk's accounts, which Entra keeps in step with its users over SCIM 2.0.
 
-  POST   /scim/token       Entra's signed token for one of this app's own (scim_token.py)
+  POST   /scim/token       Entra's secret for a token that lasts an hour (scim_token.py)
   GET    /scim/Users       find accounts: ?filter=userName eq "..."
   POST   /scim/Users       create one           GET, PATCH, DELETE /scim/Users/<id>
   GET    /scim             whether a connection is set, and how many accounts there are. No names
@@ -78,7 +78,7 @@ class Endpoint:
             if self.gate is None or self.table is None:
                 return _error(404, "", "provisioning is not connected in this tenant")
             if path == "/scim/token" and method == "POST":
-                return self.token(body)
+                return self.token(authorization, body)
             if not self.gate.opens(authorization):
                 return _error(401, "", "a token from /scim/token is needed")
             return self.resource(method, path, query, f"{base}/scim", body)
@@ -96,10 +96,10 @@ class Endpoint:
             told["accounts"] = {"active": active.count(True), "disabled": active.count(False)}
         return told
 
-    def token(self, body: bytes) -> Answer:
+    def token(self, authorization: str, body: bytes) -> Answer:
         form = dict(urllib.parse.parse_qsl(body.decode("utf-8", "replace")))
         try:
-            return 200, self.gate.exchange(form), JSON
+            return 200, self.gate.exchange(authorization, form), JSON
         except Refused as reason:
             told = {"error": reason.code, "error_description": str(reason)}
             return reason.status, told, JSON
