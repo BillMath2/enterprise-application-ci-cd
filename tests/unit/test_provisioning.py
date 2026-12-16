@@ -29,6 +29,7 @@ class Tenant(Azure):
         self.entra_says = None  # An error Entra gives instead of testing the connection
         self.app_says = 200  # What the app answers when it is not asked for a token
         self.issued = 0  # How many tokens the app has given
+        self.tested = 0  # How many times Entra was asked to test a connection
         self.before, self.lag = {}, 0  # The settings saved before, and tests still to use them
         self.slow = 2  # How many tests use the old settings after a save
         self.seen = []  # Every command and request, to look for the secret in
@@ -79,6 +80,7 @@ class Tenant(Azure):
             self.saved = {s["key"]: s["value"] for s in sent["value"]}
             return 204, b""
         assert (method, path, sent["templateId"]) == ("POST", "jobs/validateCredentials", "scim")
+        self.tested += 1
         if not sent.get("useSavedCredentials"):
             given = {c["key"]: c["value"] for c in sent["credentials"]}
         elif self.lag:
@@ -210,6 +212,7 @@ def test_a_secret_that_stopped_working_is_replaced_only_when_asked(tenant, capsy
         ({"entra_says": 400}, "Entra answered HTTP 400 CredentialValidationUnavailable"),
         ({"entra_says": 429}, "Entra answered HTTP 429"),
         ({"entra_says": 503}, "Entra answered HTTP 503"),
+        ({"app_says": 503}, "the app answered HTTP 503"),
         ({"restarting": 1000}, "the connection test failed"),
     ],
 )
@@ -258,6 +261,20 @@ def test_entra_never_using_the_new_secret_stops_the_run(tenant, monkeypatch, cap
     assert connect(new_secret=True) == 1
     assert len(waits) == tries - 1
     assert "the settings are right, but the connection test failed" in capsys.readouterr().out
+
+
+def test_an_app_that_asks_to_wait_after_the_save_is_left_alone(tenant, monkeypatch, capsys):
+    check, waits = provisioning.Connection.check, []
+
+    def busy(self, tries):
+        tenant.app_says = 429
+        check(self, tries)
+
+    monkeypatch.setattr(provisioning.Connection, "check", busy)
+    monkeypatch.setattr(provisioning, "sleep", waits.append)
+    assert connect() == 1
+    assert "the app answered HTTP 429" in capsys.readouterr().out
+    assert tenant.tested == 1 and waits == []  # Only the test before the save.
 
 
 def test_an_unexpected_error_code_is_not_shown(tenant, monkeypatch, capsys):

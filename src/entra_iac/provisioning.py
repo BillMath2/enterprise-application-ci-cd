@@ -101,23 +101,24 @@ class Connection:
     def check(self, tries: int = 1) -> None:
         """Entra tries the secret it holds, and the app issues a token. A failure never replaces
         the secret: it can also mean that something is down or busy, and Entra does not say."""
-        for attempt in range(tries):
-            if attempt:
-                sleep(PAUSE)
-            try:
-                # The app scales to zero. Wake it first, or a slow start looks like a failed test.
-                signin.call("GET", self.wanted["BaseAddress"])
-                self.test({"useSavedCredentials": True})
-                return
-            except NotWorking as error:
-                reason = error
-            except (BootstrapError, OSError) as error:
-                reason = error
-                break  # Trying again at once would not help, or Entra asked for a longer wait.
-        raise BootstrapError(
-            f"the settings are right, but the connection test failed: {reason}. "
-            "Try again later. If it still fails, replace the secret with --new-secret"
-        )
+        try:
+            # The app scales to zero. Wake it first, or a slow start looks like a failed test.
+            status = signin.call("GET", self.wanted["BaseAddress"])[0]
+            if status != 200:
+                raise BootstrapError(f"the app answered HTTP {status}")
+            while True:
+                try:
+                    return self.test({"useSavedCredentials": True})
+                except NotWorking:  # Anything else, such as being asked to wait, stops at once.
+                    tries -= 1
+                    if not tries:
+                        raise
+                    sleep(PAUSE)
+        except (BootstrapError, OSError) as error:
+            raise BootstrapError(
+                f"the settings are right, but the connection test failed: {error}. "
+                "Try again later. If it still fails, replace the secret with --new-secret"
+            ) from None
 
     def test(self, credentials: dict) -> None:
         """Entra's own test: it gets a token from the app, and looks for someone not there."""
