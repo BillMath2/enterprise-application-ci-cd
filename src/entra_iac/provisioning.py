@@ -39,6 +39,10 @@ TRIES, PAUSE = 30, 10  # How often, and how many seconds apart, the app is asked
 sleep = time.sleep  # Replaced in tests.
 
 
+class NotWorking(BootstrapError):
+    """Entra tried the connection, and it does not work."""
+
+
 class Connection:
     """What the app and Entra hold now, read again each time it is asked."""
 
@@ -49,6 +53,8 @@ class Connection:
                 f"there is no sample app yet. Run: bootstrap {host.target.environment} sample-app"
             )
         self.wanted = {
+            # Without this, Entra's test takes the settings for a bearer token's, and sends none.
+            "AuthenticationType": "OAuth2ClientCredentialsGrant",
             "BaseAddress": f"{address}/scim",
             "Oauth2TokenExchangeUri": f"{address}/scim/token",
             "Oauth2ClientId": KEY,
@@ -73,7 +79,8 @@ class Connection:
             # Only the code is shown. The rest could repeat what was sent, which may be the secret.
             found = CODE.search(answer or b"")
             code = f" {found.group(1).decode()}" if found else ""
-            raise BootstrapError(f"Entra answered HTTP {status}{code}")
+            kind = NotWorking if status == 400 else BootstrapError
+            raise kind(f"Entra answered HTTP {status}{code}")
         return json.loads(answer or b"{}")
 
     def problem(self) -> str | None:
@@ -91,13 +98,22 @@ class Connection:
             return f"Entra has other settings for {', '.join(wrong)}"
         return None
 
-    def check(self) -> None:
+    def check(self, tries: int = 1) -> None:
         """Entra tries the secret it holds, and the app issues a token. A failure never replaces
         the secret: it can also mean that something is down or busy, and Entra does not say."""
         try:
             # The app scales to zero. Wake it first, or a slow start looks like a failed test.
-            signin.call("GET", self.wanted["BaseAddress"])
-            self.test({"useSavedCredentials": True})
+            status = signin.call("GET", self.wanted["BaseAddress"])[0]
+            if status != 200:
+                raise BootstrapError(f"the app answered HTTP {status}")
+            while True:
+                try:
+                    return self.test({"useSavedCredentials": True})
+                except NotWorking:  # Anything else, such as being asked to wait, stops at once.
+                    tries -= 1
+                    if not tries:
+                        raise
+                    sleep(PAUSE)
         except (BootstrapError, OSError) as error:
             raise BootstrapError(
                 f"the settings are right, but the connection test failed: {error}. "
@@ -135,7 +151,7 @@ class Connection:
         self.ask("PUT", "secrets", {"value": [{"key": k, "value": v} for k, v in values.items()]})
         if problem := self.problem():
             raise BootstrapError(f"saved, but not confirmed: {problem}")
-        self.check()
+        self.check(tries=12)  # Entra can go on using the old secret for some seconds.
         print("  set     Entra's settings, read back and tested again")
 
     def wait_for_app(self, secret: str) -> None:

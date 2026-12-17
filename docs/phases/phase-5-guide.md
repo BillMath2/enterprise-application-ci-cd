@@ -10,10 +10,10 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`. `<address>`
 
 | # | Section | Status |
 | --- | --- | --- |
-| 1 | [What Phase 5 found out first](#1-what-phase-5-found-out-first) | ✅ Answered for setup; users flowing is proven later |
+| 1 | [What Phase 5 found out first](#1-what-phase-5-found-out-first) | ✅ Answered in Dev |
 | 2 | [The endpoint](#2-the-endpoint) | ✅ Deployed in all three tenants; closed until a tenant is connected |
 | 3 | [Where accounts are kept](#3-where-accounts-are-kept) | ✅ Set up in all three tenants |
-| 4 | [How Entra signs in to it](#4-how-entra-signs-in-to-it) | ⏳ Built and tested; not connected |
+| 4 | [How Entra signs in to it](#4-how-entra-signs-in-to-it) | ⏳ Proven in Dev's trial; no tenant is connected yet |
 | 5 | [Problems found, and how they were fixed](#5-problems-found-and-how-they-were-fixed) | Ongoing |
 
 **Decisions made with the engineer:**
@@ -22,17 +22,38 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`. `<address>`
 
 ## 1. What Phase 5 found out first
 
-✅ **Checked on December 15 and 16, 2026,** as an administrator in Dev, with temporary non-gallery applications. No user data went anywhere: the first had nobody assigned and an endpoint whose name could not resolve, and the second had no provisioning job.
+✅ **Checked on December 15 and 16, 2026,** as an administrator in Dev, with two temporary non-gallery applications that were then deleted. The first had nobody assigned, and an endpoint whose name could not resolve. The second was connected to Dev's sample app, with only test1 assigned and its job's schedule never started: see [the trial](#the-trial-in-dev).
 
 | Question | Answer |
 | --- | --- |
-| Does Free allow a provisioning job for a custom application? | **Yes.** Entra created, configured, started, and paused one without a license refusal. Whether users flow is proven once the endpoint is connected |
+| Does Free allow a provisioning job for a custom application? | **Yes.** Entra created, configured, started, and paused one without a license refusal |
+| Do users flow on Free? | **Yes, on demand.** test1 was created, disabled, and enabled again in the sample app. A scheduled cycle is proven when the pipeline starts the job |
 | Which template does a non-gallery application use? | `scim`, the default of the four offered |
 | Does Entra refuse to start a job whose connection test failed? | **No.** It started one whose test had just failed, so the pipeline has to enforce that order |
 | What does the template provision? | Users and groups. Groups have to be turned off |
 | Can the saved settings be read back? | **Yes,** with the secret's value hidden, so verify can compare the rest |
 | Can Entra connect with no stored secret? | **No.** Microsoft's guide says workload identity federation is supported for non-gallery applications, but the form in the admin center offers only **Bearer authentication** and **OAuth2 client credentials grant**. Graph agrees: the template's `SupportedAuthenticationTypes` lists those two |
 | Does saving one setting keep the others? | **No.** Each save replaces them all. Saving only the scope removed the address, the client identifier, and the secret |
+
+### The trial in Dev
+
+**December 16, 2026,** through Graph, against Dev's real sample app:
+
+| Step | What Entra did | What the sample app held |
+| --- | --- | --- |
+| test1 assigned, and provisioned on demand | Accepted the request. Its full answer was not kept, so the app's record is the evidence | One active account, with test1's sign-in name, nickname, and display name |
+| Provisioned twice more, with nothing changed | `Skipped`, `RedundantExport` | The same account, unchanged |
+| Assignment removed, and provisioned on demand | `Disable` | The same account, disabled, and still found by name |
+| Assignment given back, and provisioned on demand | `Update` of `active` | The same account, active |
+| The secret replaced, four times | Recovered by itself each time: twice at once, and twice within 25 seconds | The old secret refused at once |
+
+- **New jobs start paused,** every 40 minutes once started, with groups turned on. Groups were turned off before anything was provisioned.
+- **Deleting a job keeps the connection settings.**
+- **Entra saves the token it gets,** and uses it again.
+- **`auditLogs/provisioning` answers on Free,** but showed only one of the trial's events a few minutes later. The sample app's own record is what counts.
+- **The default mapping sends 22 attributes.** The app keeps the ones [section 2](#2-the-endpoint) lists, and leaves the others out.
+
+Afterwards the account, the job, and the temporary application were deleted, and the app's two connection settings were removed, which closed the endpoint again.
 
 ## 2. The endpoint
 
@@ -83,7 +104,7 @@ az containerapp update --name service-desk --resource-group $group --set-env-var
 
 ## 4. How Entra signs in to it
 
-⏳ **Built and tested, not connected to any tenant.** Entra uses the OAuth2 client credentials grant (`samples/service-desk/scim_token.py`):
+⏳ **Proven with a temporary application in Dev; no tenant is connected yet.** Entra uses the OAuth2 client credentials grant (`samples/service-desk/scim_token.py`):
 
 1. Entra's provisioning service asks `POST /scim/token` for a token, with a client identifier and a secret.
 2. The app compares them with its settings. It holds only the secret's hash, so nothing in its settings or its table gives anyone a credential that works.
@@ -98,10 +119,11 @@ az containerapp update --name service-desk --resource-group $group --set-env-var
 1. makes 256 random bits, and gives the app their hash;
 2. waits until the app takes the new secret;
 3. asks Entra to test the connection, and stops if the test fails, with nothing saved in Entra;
-4. saves every setting in `service-desk-scim` at once, then reads them back and tests again.
+4. saves every setting in `service-desk-scim` at once, reads them back, and tests again. Entra can go on using a replaced secret for some seconds, so this test is tried for up to two minutes.
 
 | Setting in Entra | Value |
 | --- | --- |
+| `AuthenticationType` | `OAuth2ClientCredentialsGrant`. Without it, Entra's test sends no token at all |
 | `BaseAddress` | `<address>/scim` |
 | `Oauth2TokenExchangeUri` | `<address>/scim/token` |
 | `Oauth2ClientId` | `service-desk-scim` |
@@ -128,7 +150,7 @@ Set-Clipboard $secret
 Then, in the admin center:
 
 1. Go to **Enterprise apps > service-desk-scim > Provisioning**, and select **+ New configuration**.
-2. For **Select authentication method**, choose **OAuth2 client credentials grant**. Enter the first three values in the table above, and paste the secret.
+2. For **Select authentication method**, choose **OAuth2 client credentials grant**. Enter the two addresses and the client identifier from the table above, and paste the secret.
 3. Select **Test connection**. If it passes, select **Create**. This also makes the provisioning job, which does nothing until it is started.
 4. In **Properties**, turn on accidental-deletion prevention with a limit of 2, and keep the scope at assigned users and groups.
 5. Clear the secret: `Set-Clipboard " "; Remove-Variable secret, bytes`.
@@ -142,3 +164,5 @@ Then, in the admin center:
 | The plan did not say where provisioned accounts are kept | The sample app holds everything in memory, and scales to zero | Azure Table Storage, reached with the app's managed identity: see [section 3](#3-where-accounts-are-kept) |
 | A new user name moves an account to a new record, and the app could stop half way | The record's key is made from the name, and the table cannot move a record in one step | The new record is written before the old one is removed. If both are ever found, the older is removed |
 | Entra does not offer workload identity federation for a custom application, although Microsoft's guide says it does | The template for these applications supports two methods only: see [section 1](#1-what-phase-5-found-out-first) | OAuth2 client credentials, with a secret that only Entra holds. The check of Entra's signed token, built in pull request 46, was replaced before any tenant used it |
+| Entra's connection test failed in Dev with `401`, although the secret was right | The settings did not name the method, so Entra called the endpoint with no token | `AuthenticationType` is saved with the other settings, and compared with them |
+| Entra's test failed just after a secret was replaced | Entra went on using the old secret for some seconds. It worked again within 25 | The script tries that test again for up to two minutes |
