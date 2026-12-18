@@ -13,8 +13,9 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`. `<address>`
 | 1 | [What Phase 5 found out first](#1-what-phase-5-found-out-first) | ✅ Answered in Dev |
 | 2 | [The endpoint](#2-the-endpoint) | ✅ Deployed in all three tenants; closed until a tenant is connected |
 | 3 | [Where accounts are kept](#3-where-accounts-are-kept) | ✅ Set up in all three tenants |
-| 4 | [How Entra signs in to it](#4-how-entra-signs-in-to-it) | ⏳ Proven in Dev's trial; no tenant is connected yet |
-| 5 | [Problems found, and how they were fixed](#5-problems-found-and-how-they-were-fixed) | Ongoing |
+| 4 | [How Entra signs in to it](#4-how-entra-signs-in-to-it) | ✅ Dev connected on December 17, 2026. Test and Prod are not yet |
+| 5 | [What the pipeline does](#5-what-the-pipeline-does) | ⏳ Built; not released yet |
+| 6 | [Problems found, and how they were fixed](#6-problems-found-and-how-they-were-fixed) | Ongoing |
 
 **Decisions made with the engineer:**
 - **No new licenses** (December 15, 2026). Dev and Test stay on Entra ID Free. The phase is accepted only when provisioning works there end to end.
@@ -104,7 +105,7 @@ az containerapp update --name service-desk --resource-group $group --set-env-var
 
 ## 4. How Entra signs in to it
 
-⏳ **Proven with a temporary application in Dev; no tenant is connected yet.** Entra uses the OAuth2 client credentials grant (`samples/service-desk/scim_token.py`):
+✅ **Dev was connected on December 17, 2026,** with the command below, on its first run. Test and Prod are not connected yet, and their endpoints stay closed. Entra uses the OAuth2 client credentials grant (`samples/service-desk/scim_token.py`):
 
 1. Entra's provisioning service asks `POST /scim/token` for a token, with a client identifier and a secret.
 2. The app compares them with its settings. It holds only the secret's hash, so nothing in its settings or its table gives anyone a credential that works.
@@ -157,7 +158,62 @@ Then, in the admin center:
 
 **Check:** `<address>/scim` shows `"connected": true`, and `<address>/scim/Users` answers `401` in a browser.
 
-## 5. Problems found, and how they were fixed
+**Dev, December 17, 2026.** The preview showed the one missing piece, and `--apply` passed Entra's test with the new secret and again with the saved settings. Read back afterwards: the seven settings in the table, plus the token Entra keeps for itself (`Oauth2AccessToken`, shown only as `*`, and the time it was made). Nobody was assigned and there was no job, so no account was made. `/scim/Users` answered `401` with no token and with a made-up one.
+
+## 5. What the pipeline does
+
+⏳ **Built; not released yet.** The pipeline makes the provisioning job, chooses what it sends, tests the connection, and only then starts it (`src/entra_iac/synchronization.py`). It never saves the connection settings, because Entra replaces all of them on each save: it checks them instead.
+
+**What is sent.** `applications/service-desk-scim.json` lists the user attributes to send, each with its source as Entra's `scim` template writes it. The template maps 22. The pipeline keeps the 8 the app keeps, and removes the rest, because the app refuses an update to an attribute it does not know:
+
+| Attribute in the app | From, in Entra |
+| --- | --- |
+| `userName` | `[userPrincipalName]`. Accounts are matched on it, so it must be kept |
+| `active` | `Switch([IsSoftDeleted], , "False", "True", "True", "False")`. Entra disables an account with it when its user loses access, so it must be kept |
+| `displayName` | `[displayName]` |
+| `emails[type eq "work"].value` | `[mail]` |
+| `name.givenName` | `[givenName]` |
+| `name.familyName` | `[surname]` |
+| `name.formatted` | `Join(" ", [givenName], [surname])` |
+| `externalId` | `[mailNickname]` |
+
+The file can only keep the template's own mappings: a source different from the template's is refused, and so is an attribute the template does not map. The refusal names only the attribute, because a source can hold a constant such as a name. Groups are never sent. Who is provisioned, and the limit on deletions, cannot be set in the file at all. The schema has no place for them, so a file cannot widen the scope or turn the protection off.
+
+**Where.** Each environment turns provisioning on by naming its endpoint, `"provisioning": "<address>/scim"`. No two environments may name the same one, so a Dev run cannot reach Prod's accounts. Dev is on. Test and Prod are off until they are connected (section 4). Off, the pipeline makes no job, and pauses any that runs. That includes any active application made from the non-gallery template whose file has no provisioning at all, so a job made by hand is still found.
+
+**The settings the pipeline checks but never saves:** a secret is saved; the method, `BaseAddress`, token address, and client identifier are those of the endpoint the file names; only users given access are provisioned; accounts are disabled when their users lose access (`SkipOutOfScopeDeletions` is not on); and deletion protection is on with a limit of 2. A refusal names the setting, never its value, and points to `entra-iac bootstrap <env> provisioning --apply`. That command notices each of these too, and puts them right with a new secret: its save replaces every setting, so `SkipOutOfScopeDeletions`, which it never saves, is turned off.
+
+| Step | Identity | What it does |
+| --- | --- | --- |
+| Plan | `idac-read` | Reads the job, its mappings, the template's mappings, and the saved settings. Lists what to change, with the job each change acts on and everything a new mapping will send, so the approval covers exactly that. Stops if a setting is not what the setup script saves, if the file asks for a mapping the template does not have, or if there are two jobs |
+| Deploy | `idac-deploy`, which owns `service-desk-scim` | Reads it all again, checks the settings at the moment of change, and stops if anything differs from the approved plan. Then, as needed: makes the job; sets the mappings; asks Entra to test the saved connection, up to six times ten seconds apart because the app may be starting; and only after a pass, starts the job. Reads it back |
+| Verify | `idac-read` | Nothing is left to change, and the job is not in quarantine |
+
+**Rehearsed in Dev on December 18, 2026,** as an administrator, with this module's own requests and nobody assigned. The first attempt made the job and set its mappings, then stopped at the connection test, with the job not started: see [section 6](#6-problems-found-and-how-they-were-fixed). After the fix, and with the app scaled to zero again, the job was made, mapped, tested, and started. Entra's test took 28.6 seconds, because it waited for the app to start. Read back, nothing was left to change: groups off, 8 user attributes, `userName` matched, the job scheduled `Active` every `PT40M`, not in quarantine. The job was then paused and deleted, so that the release makes it. The connection settings stayed, and still passed the pipeline's checks.
+
+**Permission.** `idac-read` gains `Synchronization.Read.All` in each tenant, through `entra-iac bootstrap <env> identities`; granted in all three tenants on December 18, 2026. Microsoft documents it for reading jobs, schemas, and templates. Microsoft documents no permission for reading the saved settings, only for saving them, so the first plan in Dev is what proves it. If Graph refuses, the plan stops before anything changes, and says `HTTP 403`. `idac-deploy` needs nothing new: Microsoft documents `Application.ReadWrite.OwnedBy` for every request it makes here.
+
+**By hand,** as an administrator, in each tenant that is on:
+
+1. Go to **Enterprise apps > service-desk-scim > Provisioning**. If there is no job yet, the **+ New configuration** in section 4 makes one.
+2. In **Attribute mapping**, open **Provision Microsoft Entra ID Groups**, set **Enabled** to **No**, and save.
+3. Open **Provision Microsoft Entra ID Users**. Delete every mapping that is not in the table above, and save. Leave the 8 as they are, including **Matching precedence** 1 on `userName`.
+4. In **Properties**, check that the scope is assigned users and groups, and that accidental-deletion prevention is on with a limit of 2. If not, run section 4 again with `--new-secret` rather than changing them here.
+5. Select **Test connection**. Only if it passes, select **Start provisioning**.
+
+**Check,** read only, in PowerShell:
+
+```powershell
+$sp = az ad sp list --display-name service-desk-scim --query "[0].id" --output tsv
+$base = "https://graph.microsoft.com/v1.0/servicePrincipals/$sp/synchronization"
+az rest --url "$base/jobs" --query "value[].{job:id, schedule:schedule.state, every:schedule.interval, status:status.code}" --output table
+$job = az rest --url "$base/jobs" --query "value[0].id" --output tsv
+az rest --url "$base/jobs/$job/schema" --query "synchronizationRules[0].objectMappings[].{object:sourceObjectName, on:enabled, sent:length(attributeMappings)}" --output table
+```
+
+One job, scheduled `Active`, every `PT40M`; `Group` off; `User` on with 8 attributes.
+
+## 6. Problems found, and how they were fixed
 
 | Problem | Cause | Fix |
 | --- | --- | --- |
@@ -166,3 +222,4 @@ Then, in the admin center:
 | Entra does not offer workload identity federation for a custom application, although Microsoft's guide says it does | The template for these applications supports two methods only: see [section 1](#1-what-phase-5-found-out-first) | OAuth2 client credentials, with a secret that only Entra holds. The check of Entra's signed token, built in pull request 46, was replaced before any tenant used it |
 | Entra's connection test failed in Dev with `401`, although the secret was right | The settings did not name the method, so Entra called the endpoint with no token | `AuthenticationType` is saved with the other settings, and compared with them |
 | Entra's test failed just after a secret was replaced | Entra went on using the old secret for some seconds. It worked again within 25 | The script tries that test again for up to two minutes |
+| The rehearsal in Dev stopped at the connection test, with the job made and mapped but not started | The app had scaled to zero. Entra's test waited for it to start, longer than the pipeline's 30 seconds | A test that does not answer in time is tried again, like one that fails. It changes nothing, so trying again is safe |

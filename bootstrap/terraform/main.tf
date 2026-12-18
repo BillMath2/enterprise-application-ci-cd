@@ -9,7 +9,8 @@ locals {
       purpose            = "Plans, verification, and drift. Cannot change anything."
       github_environment = "${var.environment}-read"
       # Directory.Read.All, from Phase 3, is the least that can list delegated grants.
-      graph_permissions = ["Application.Read.All", "Directory.Read.All"]
+      # Synchronization.Read.All, from Phase 5, reads provisioning jobs and their mappings.
+      graph_permissions = ["Application.Read.All", "Directory.Read.All", "Synchronization.Read.All"]
       containers = {
         state-deploy = "Storage Blob Data Reader"
         evidence     = "Storage Blob Data Contributor"

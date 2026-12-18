@@ -5,8 +5,22 @@
   "technicalOwner": "identity-team",
   "lifecycle": "active",
   "createdFrom": "nonGallery",
+  "provisioning": {
+    "users": {
+      "userName": "[userPrincipalName]",
+      "active": "Switch([IsSoftDeleted], , \"False\", \"True\", \"True\", \"False\")",
+      "displayName": "[displayName]",
+      "emails[type eq \"work\"].value": "[mail]",
+      "name.givenName": "[givenName]",
+      "name.familyName": "[surname]",
+      "name.formatted": "Join(\" \", [givenName], [surname])",
+      "externalId": "[mailNickname]"
+    }
+  },
   "environments": {
-    "dev": {},
+    "dev": {
+      "provisioning": "https://service-desk.greendune-3693a1aa.eastus.azurecontainerapps.io/scim"
+    },
     "test": {},
     "prod": {}
   }

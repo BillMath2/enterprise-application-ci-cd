@@ -135,6 +135,26 @@
         }
       }
     },
+    "provisioning": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "users"
+      ],
+      "description": "What Entra sends when it provisions users into the application, for an application made from the non-gallery template. Each environment turns it on by naming its endpoint. See docs/phases/phase-5-guide.md.",
+      "properties": {
+        "users": {
+          "type": "object",
+          "description": "Each attribute the application keeps, with its source as Entra's provisioning template writes it. The pipeline keeps these of the template's mappings and removes the rest; it never writes one of its own. Who is provisioned, and the limit on deletions, are not set here: the setup script saves them, and the pipeline checks them.",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        }
+      }
+    },
     "checks": {
       "type": "array",
       "description": "Scripts in checks/<key>/ that must pass in each tenant before a release moves on. See docs/phases/phase-3-guide.md.",
@@ -185,6 +205,11 @@
               "type": "string",
               "pattern": "^https://[^\\s]+$",
               "description": "Where a SAML sign-in starts, at the service it signs in to."
+            },
+            "provisioning": {
+              "type": "string",
+              "pattern": "^https://[^\\s]+[^/\\s]$",
+              "description": "The application's SCIM endpoint in this tenant. Entra provisions users to it, as the file's provisioning says. An administrator connects it first: entra-iac bootstrap <env> provisioning --apply. Without it, provisioning is off here: the pipeline makes no job and pauses any that runs."
             }
           }
         },
@@ -220,6 +245,11 @@
               "type": "string",
               "pattern": "^https://[^\\s]+$",
               "description": "Where a SAML sign-in starts, at the service it signs in to."
+            },
+            "provisioning": {
+              "type": "string",
+              "pattern": "^https://[^\\s]+[^/\\s]$",
+              "description": "The application's SCIM endpoint in this tenant. Entra provisions users to it, as the file's provisioning says. An administrator connects it first: entra-iac bootstrap <env> provisioning --apply. Without it, provisioning is off here: the pipeline makes no job and pauses any that runs."
             }
           }
         },
@@ -255,6 +285,11 @@
               "type": "string",
               "pattern": "^https://[^\\s]+$",
               "description": "Where a SAML sign-in starts, at the service it signs in to."
+            },
+            "provisioning": {
+              "type": "string",
+              "pattern": "^https://[^\\s]+[^/\\s]$",
+              "description": "The application's SCIM endpoint in this tenant. Entra provisions users to it, as the file's provisioning says. An administrator connects it first: entra-iac bootstrap <env> provisioning --apply. Without it, provisioning is off here: the pipeline makes no job and pauses any that runs."
             }
           }
         }

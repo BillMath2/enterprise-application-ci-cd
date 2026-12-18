@@ -11,6 +11,7 @@ mock_provider "azuread" {
         "Directory.Read.All"                     = "00000000-0000-0000-0000-000000000004"
         "AppRoleAssignment.ReadWrite.All"        = "00000000-0000-0000-0000-000000000005"
         "DelegatedPermissionGrant.ReadWrite.All" = "00000000-0000-0000-0000-000000000006"
+        "Synchronization.Read.All"               = "00000000-0000-0000-0000-000000000007"
       }
     }
   }
@@ -39,13 +40,14 @@ run "each_identity_trusts_only_its_own_github_environment" {
   }
 }
 
-run "permissions_are_exactly_what_phase_3_needs" {
+run "permissions_are_exactly_what_phase_5_needs" {
   command = plan
 
   assert {
     condition = { for k, v in azuread_app_role_assignment.graph : k => v.app_role_id } == {
       "read/Application.Read.All"                      = "00000000-0000-0000-0000-000000000001"
       "read/Directory.Read.All"                        = "00000000-0000-0000-0000-000000000004"
+      "read/Synchronization.Read.All"                  = "00000000-0000-0000-0000-000000000007"
       "deploy/Application.ReadWrite.OwnedBy"           = "00000000-0000-0000-0000-000000000002"
       "consent/AppRoleAssignment.ReadWrite.All"        = "00000000-0000-0000-0000-000000000005"
       "consent/DelegatedPermissionGrant.ReadWrite.All" = "00000000-0000-0000-0000-000000000006"

@@ -603,3 +603,57 @@ def test_stray_file_is_refused(sandbox):
 
 
 DEV_TENANT = "bae113fe-c5a7-4575-8bc6-83b53fc19e4d"
+
+
+# Provisioning
+
+SCIM = "applications/service-desk-scim.json"
+
+
+def test_provisioning_needs_an_application_from_the_non_gallery_template(sandbox):
+    sandbox.edit(APP, lambda a: a.update(provisioning={"users": {"userName": "[x]"}}))
+    expect(sandbox, "provisioning needs an application from the non-gallery template")
+
+
+def test_provisioning_cannot_be_on_without_mappings(sandbox):
+    sandbox.edit(SCIM, lambda a: a.pop("provisioning"))
+    expect(sandbox, "dev turns provisioning on, but the file maps nothing")
+
+
+@pytest.mark.parametrize(
+    "field", ["SyncAll", "scope", "deleteThreshold", "groups", "secret", "Oauth2ClientSecret"]
+)
+def test_a_file_has_nowhere_to_widen_provisioning(sandbox, field):
+    # Who is provisioned, the limit on deletions, and the secret are not the file's to set.
+    sandbox.edit(SCIM, lambda a: a["provisioning"].update({field: True}))
+    expect(sandbox, f"{SCIM}: provisioning: Additional properties are not allowed")
+
+
+@pytest.mark.parametrize(
+    ("users", "reason"),
+    [
+        ({}, "should be non-empty"),
+        ({"userName": ""}, "userName: '' should be"),
+        ({"x": 1}, "is not of type"),
+    ],
+)
+def test_mappings_must_be_attributes_and_their_sources(sandbox, users, reason):
+    sandbox.edit(SCIM, lambda a: a["provisioning"].update(users=users))
+    expect(sandbox, reason)
+
+
+@pytest.mark.parametrize(
+    "endpoint", [True, "http://app.example.com/scim", "https://app.example.com/scim/", "https://"]
+)
+def test_provisioning_is_turned_on_by_naming_an_https_endpoint(sandbox, endpoint):
+    sandbox.edit(SCIM, lambda a: a["environments"]["test"].update(provisioning=endpoint))
+    expect(sandbox, f"{SCIM}: environments/test/provisioning:")
+
+
+def test_two_tenants_cannot_provision_to_one_endpoint(sandbox):
+    def change(app):
+        dev = app["environments"]["dev"]["provisioning"]
+        app["environments"]["prod"]["provisioning"] = dev.upper().replace("HTTPS", "https")
+
+    sandbox.edit(SCIM, change)
+    expect(sandbox, "prod provisions to the same endpoint as service-desk-scim in dev")

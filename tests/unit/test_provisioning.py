@@ -182,6 +182,8 @@ def test_a_new_secret_replaces_one_that_works(tenant):
             "other settings for Enabled, DeleteThresholdEnabled, DeleteThresholdValue",
         ),
         ({"Oauth2ClientSecret": None}, "Entra has no secret to present"),
+        # The pipeline refuses it and points here, so this must put it right too.
+        ({"SkipOutOfScopeDeletions": "True"}, "other settings for SkipOutOfScopeDeletions"),
     ],
 )
 def test_a_changed_setting_is_found_and_put_right(tenant, capsys, change, reason):
@@ -192,6 +194,7 @@ def test_a_changed_setting_is_found_and_put_right(tenant, capsys, change, reason
     assert reason in capsys.readouterr().out
     assert connect() == 0
     assert tenant.saved["SyncAll"] == "false" and tenant.saved["BaseAddress"] == SCIM
+    assert "SkipOutOfScopeDeletions" not in tenant.saved
 
 
 def test_a_secret_that_stopped_working_is_replaced_only_when_asked(tenant, capsys):

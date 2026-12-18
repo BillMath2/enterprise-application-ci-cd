@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import secrets
 import time
 import urllib.parse
@@ -27,14 +26,20 @@ from entra_iac.bootstrap import BootstrapError, Shell, find_target
 from entra_iac.pipeline import GRAPH
 from entra_iac.sample_app import Host, client_id
 
+# The same settings the pipeline checks.
+from entra_iac.synchronization import (
+    CODE,
+    DELETIONS,
+    HIDDEN,
+    NOTIFY,
+    SCOPE,
+    SKIP,
+    TEMPLATE,
+    connection,
+    skips,
+)
+
 KEY = "service-desk-scim"  # Also the client identifier the app expects.
-TEMPLATE = "scim"  # Entra's provisioning template for an application it has no connector for.
-HIDDEN = "Oauth2ClientSecret"  # The setting Entra keeps the secret in, and never shows.
-# Only assigned users, and a limit on how many accounts Entra may delete before it stops.
-SCOPE = {"SyncAll": "false"}
-DELETIONS = {"Enabled": False, "DeleteThresholdEnabled": True, "DeleteThresholdValue": 2}
-NOTIFY = "SyncNotificationSettings"  # Where Entra keeps the limit on deletions, as JSON.
-CODE = re.compile(rb'"code"\s*:\s*"([A-Za-z]{1,80})"')  # Entra's name for an error
 TRIES, PAUSE = 30, 10  # How often, and how many seconds apart, the app is asked if it is ready.
 sleep = time.sleep  # Replaced in tests.
 
@@ -52,14 +57,9 @@ class Connection:
             raise BootstrapError(
                 f"there is no sample app yet. Run: bootstrap {host.target.environment} sample-app"
             )
-        self.wanted = {
-            # Without this, Entra's test takes the settings for a bearer token's, and sends none.
-            "AuthenticationType": "OAuth2ClientCredentialsGrant",
-            "BaseAddress": f"{address}/scim",
-            "Oauth2TokenExchangeUri": f"{address}/scim/token",
-            "Oauth2ClientId": KEY,
-            **SCOPE,
-        }
+        # AuthenticationType is among them: without it, Entra's test takes the settings for a
+        # bearer token's, and sends none.
+        self.wanted = {**connection(KEY, f"{address}/scim"), **SCOPE}
         found = shell.az("ad", "sp", "show", "--id", client_id(shell, KEY), "--query", "id")
         self.graph = f"{GRAPH}/v1.0/servicePrincipals/{found}/synchronization"
         self.token = shell.az(
@@ -94,6 +94,8 @@ class Connection:
         limit = json.loads(saved.get(NOTIFY) or "{}")
         wrong = [name for name, value in self.wanted.items() if saved.get(name) != value]
         wrong += [name for name, value in DELETIONS.items() if limit.get(name) != value]
+        # Never saved here, so the next save, which replaces every setting, turns it off.
+        wrong += [SKIP] if skips(saved) else []
         if wrong:
             return f"Entra has other settings for {', '.join(wrong)}"
         return None

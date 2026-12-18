@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from entra_iac import grants, guardrails, plan_rules, saml, signin
+from entra_iac import grants, guardrails, plan_rules, saml, signin, synchronization
 from entra_iac.bootstrap import RULES_FROM, Shell, moment
 from entra_iac.repository import Repository
 
@@ -161,6 +161,46 @@ class Job:
             )
             if status != 204:
                 raise PipelineError(f"Entra refused to {saml.summary(change)} (HTTP {status})")
+
+    def graph(self) -> synchronization.Ask:
+        """Requests to Microsoft Graph as this job's identity. A refusal stops the job. It signs
+        in at the first request, so a tenant with nothing to read never signs in."""
+        token = ""
+
+        def ask(method: str, path: str, body: dict | None = None) -> dict:
+            nonlocal token
+            token = token or self.token(GRAPH)
+            data = None if body is None else json.dumps(body).encode()
+            headers = {} if data is None else {"Content_Type": "application/json"}
+            status, answer = signin.call(method, f"{GRAPH}/v1.0/{path}", token, data, **headers)
+            if status >= 400:
+                raise synchronization.GraphError(status, answer)
+            return json.loads(answer or b"{}")
+
+        return ask
+
+    def provisioning(self) -> tuple[list[dict], list[str], dict[str, synchronization.Found]]:
+        """What to change in provisioning, why it cannot be changed, and what was read."""
+        wanted = synchronization.wanted(self.repo, self.environment)
+        if not wanted:
+            return [], [], {}
+        outputs, ask = self.outputs(), self.graph()
+        todo, problems, found = [], [], {}
+        for key, settings in wanted.items():
+            enterprise = (outputs.get(key) or {}).get("service_principal_object_id")
+            found[key] = synchronization.read(ask, enterprise, settings["on"])
+            more, wrong = synchronization.changes(key, settings, found[key], self.environment)
+            todo += more
+            problems += [f"{key}: {reason}" for reason in wrong]
+        return todo, problems, found
+
+    def provision(self, todo: list[dict], found: dict[str, synchronization.Found]) -> None:
+        """Make the planned provisioning changes, one application at a time."""
+        ask = self.graph()
+        wanted = synchronization.wanted(self.repo, self.environment)
+        for key in sorted({c["key"] for c in todo}):
+            mine = [c for c in todo if c["key"] == key]
+            synchronization.apply(ask, found[key], mine, wanted[key]["users"])
 
     def terraform(self, *args: str, missing_ok: bool = False) -> str:
         env = {
@@ -321,17 +361,36 @@ def grant_line(repo: Repository, item: dict) -> str:
     return f"{line}, {described(repo, item)['tier']}" if item["action"] == "grant" else line
 
 
-def deploy_digest(found: list[dict], activations: list[dict]) -> str:
-    """What a Prod approval of deploy covers: Terraform's changes, and certificates to activate."""
-    if not activations:
+def deploy_digest(found: list[dict], activations: list[dict], provisioning: list[dict]) -> str:
+    """What a Prod approval of deploy covers: Terraform's changes, certificates to activate, and
+    provisioning to set up. Without the last two, it is the digest of Terraform's changes alone."""
+    if not activations and not provisioning:
         return plan_rules.digest(found)
-    return plan_rules.digest([{"terraform": found}, {"activations": activations}])
+    parts = [{"terraform": found}, {"activations": activations}]
+    if provisioning:
+        parts.append({"provisioning": provisioning})
+    return plan_rules.digest(parts)
+
+
+def refuse_provisioning(problems: list[str]) -> None:
+    if problems:
+        raise PipelineError("refused: " + "; ".join(problems))
+
+
+def deploy_lines(found: list[dict], activations: list[dict], provisioning: list[dict]) -> list:
+    return (
+        [plan_rules.summary(c) for c in found]
+        + [saml.summary(a) for a in activations]
+        + [synchronization.summary(p) for p in provisioning]
+    )
 
 
 def plan(job: Job) -> None:
     found = job.make_plan()
     job.refuse_unsafe(found)
     activations = job.sign_on_changes()
+    provisioning, problems, _ = job.provisioning()
+    refuse_provisioning(problems)
     # Read after Terraform's plan, so that a grant can be planned for an application this
     # release makes: it is named by its key, and its grants are all new.
     state = job.grant_state()
@@ -339,9 +398,10 @@ def plan(job: Job) -> None:
         "commit": job.commit,
         "environment": job.environment,
         "plannedAt": job.now.isoformat(),
-        "digest": deploy_digest(found, activations),
+        "digest": deploy_digest(found, activations, provisioning),
         "changes": found,
         "activations": activations,
+        "provisioning": provisioning,
     }
     job.evidence.add(f"plans/{job.run}/deploy.json", result)
     job.evidence.add(
@@ -353,15 +413,14 @@ def plan(job: Job) -> None:
             "changes": [described(job.repo, c) for c in state.changes],
         },
     )
-    lines = [plan_rules.summary(c) for c in found] + [saml.summary(a) for a in activations]
-    lines = lines or ["no changes"]
+    lines = deploy_lines(found, activations, provisioning) or ["no changes"]
     report(job.env, f"Plan for {job.environment}", lines)
     grant_lines = [grant_line(job.repo, c) for c in state.changes] or ["no changes"]
     report(job.env, f"Grants planned for {job.environment}", grant_lines)
     write_output(
         job.env,
         {
-            "deploy_changes": "true" if found or activations else "false",
+            "deploy_changes": "true" if found or activations or provisioning else "false",
             "deploy_digest": result["digest"],
             "consent_changes": "true" if state.changes else "false",
             "consent_digest": state.digest,
@@ -390,16 +449,30 @@ def unconfirmed_activations(job: Job) -> list[dict]:
     return left
 
 
+def unconfirmed_provisioning(job: Job) -> list[dict]:
+    """Provisioning changes still to make, looking again for a while as Entra catches up."""
+    for look in range(1, LOOKS + 1):
+        left, problems, _ = job.provisioning()
+        refuse_provisioning(problems)
+        if not left or look == LOOKS:
+            return left
+        sleep(LOOK_EVERY)
+    return left
+
+
 def deploy(job: Job) -> None:
     refuse_old_plan(job)
     job.refuse_stale(job.evidence)
     found = job.make_plan()
     activations = job.sign_on_changes()
-    if deploy_digest(found, activations) != job.env["DEPLOY_DIGEST"]:
+    # Read again as this job's identity: the saved settings are checked at the moment of change.
+    provisioning, problems, read = job.provisioning()
+    if deploy_digest(found, activations, provisioning) != job.env["DEPLOY_DIGEST"]:
         raise PipelineError("the tenant or the plan changed after it was made. Run the plan again")
     job.refuse_unsafe(found)
+    refuse_provisioning(problems)
     record = f"deployments/{job.commit}/{job.run}"
-    changes = len(found) + len(activations)
+    changes = len(found) + len(activations) + len(provisioning)
     job.evidence.add(f"{record}/started.json", {"at": job.now.isoformat(), "changes": changes})
     job.terraform("apply", "-no-color", "current.tfplan")
     if activations:
@@ -407,8 +480,15 @@ def deploy(job: Job) -> None:
         job.activate(activations)
         if left := unconfirmed_activations(job):
             raise PipelineError("not confirmed: " + "; ".join(saml.summary(c) for c in left))
+    if provisioning:
+        # After Terraform, so that the application is as its file says before Entra uses it.
+        job.provision(provisioning, read)
+        if left := unconfirmed_provisioning(job):
+            raise PipelineError(
+                "not confirmed: " + "; ".join(synchronization.summary(c) for c in left)
+            )
     job.evidence.add(f"{record}/finished.json", {"digest": job.env["DEPLOY_DIGEST"]})
-    lines = [plan_rules.summary(c) for c in found] + [saml.summary(a) for a in activations]
+    lines = deploy_lines(found, activations, provisioning)
     report(job.env, f"Deployed to {job.environment}", lines)
 
 
@@ -590,6 +670,12 @@ def verify(job: Job) -> None:
         raise PipelineError("changes remain: " + "; ".join(plan_rules.summary(c) for c in left))
     if pending := job.sign_on_changes():
         raise PipelineError("changes remain: " + "; ".join(saml.summary(c) for c in pending))
+    provisioning, wrong, provisioned = job.provisioning()
+    refuse_provisioning(wrong)
+    if provisioning:
+        raise PipelineError(
+            "changes remain: " + "; ".join(synchronization.summary(c) for c in provisioning)
+        )
     signing = saml.wanted(job.repo)
     outputs = job.outputs() if signing else {}
     expected = {key for key, app in job.repo.applications.items() if app["lifecycle"] == "active"}
@@ -662,6 +748,9 @@ def verify(job: Job) -> None:
     for key in sorted(expected):
         granted = sorted(f"{p} ({k})" for k, p in state.found.get(key, grants.NOTHING).present())
         lines.append(f"{key}: granted {', '.join(granted) or 'no Graph permissions'}")
+    for key, settings in synchronization.wanted(job.repo, job.environment).items():
+        problems += synchronization.health(key, provisioned[key])
+        lines.append(synchronization.describe(key, settings, provisioned[key]))
     if problems:
         raise PipelineError("; ".join(problems))
     report(job.env, f"Verified {job.environment}", ["no changes remain", *lines])
