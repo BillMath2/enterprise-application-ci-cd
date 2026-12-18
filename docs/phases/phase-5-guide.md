@@ -14,7 +14,7 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`. `<address>`
 | 2 | [The endpoint](#2-the-endpoint) | ✅ Deployed in all three tenants; closed until a tenant is connected |
 | 3 | [Where accounts are kept](#3-where-accounts-are-kept) | ✅ Set up in all three tenants |
 | 4 | [How Entra signs in to it](#4-how-entra-signs-in-to-it) | ✅ Dev connected on December 17, 2026. Test and Prod are not yet |
-| 5 | [What the pipeline does](#5-what-the-pipeline-does) | ⏳ Built; not released yet |
+| 5 | [What the pipeline does](#5-what-the-pipeline-does) | ✅ Released on December 18, 2026: running in Dev; off in Test and Prod |
 | 6 | [Problems found, and how they were fixed](#6-problems-found-and-how-they-were-fixed) | Ongoing |
 
 **Decisions made with the engineer:**
@@ -28,7 +28,7 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`. `<address>`
 | Question | Answer |
 | --- | --- |
 | Does Free allow a provisioning job for a custom application? | **Yes.** Entra created, configured, started, and paused one without a license refusal |
-| Do users flow on Free? | **Yes, on demand.** test1 was created, disabled, and enabled again in the sample app. A scheduled cycle is proven when the pipeline starts the job |
+| Do users flow on Free? | **Yes.** On demand in the trial: test1 was created, disabled, and enabled again in the sample app. On schedule on December 18, 2026: the pipeline's job created test1's account in its next cycle. See [section 5](#5-what-the-pipeline-does) |
 | Which template does a non-gallery application use? | `scim`, the default of the four offered |
 | Does Entra refuse to start a job whose connection test failed? | **No.** It started one whose test had just failed, so the pipeline has to enforce that order |
 | What does the template provision? | Users and groups. Groups have to be turned off |
@@ -162,7 +162,7 @@ Then, in the admin center:
 
 ## 5. What the pipeline does
 
-⏳ **Built; not released yet.** The pipeline makes the provisioning job, chooses what it sends, tests the connection, and only then starts it (`src/entra_iac/synchronization.py`). It never saves the connection settings, because Entra replaces all of them on each save: it checks them instead.
+✅ **Released on December 18, 2026** (pull request 49). Running in Dev; off in Test and Prod. The pipeline makes the provisioning job, chooses what it sends, tests the connection, and only then starts it (`src/entra_iac/synchronization.py`). It never saves the connection settings, because Entra replaces all of them on each save: it checks them instead.
 
 **What is sent.** `applications/service-desk-scim.json` lists the user attributes to send, each with its source as Entra's `scim` template writes it. The template maps 22. The pipeline keeps the 8 the app keeps, and removes the rest, because the app refuses an update to an attribute it does not know:
 
@@ -191,7 +191,11 @@ The file can only keep the template's own mappings: a source different from the 
 
 **Rehearsed in Dev on December 18, 2026,** as an administrator, with this module's own requests and nobody assigned. The first attempt made the job and set its mappings, then stopped at the connection test, with the job not started: see [section 6](#6-problems-found-and-how-they-were-fixed). After the fix, and with the app scaled to zero again, the job was made, mapped, tested, and started. Entra's test took 28.6 seconds, because it waited for the app to start. Read back, nothing was left to change: groups off, 8 user attributes, `userName` matched, the job scheduled `Active` every `PT40M`, not in quarantine. The job was then paused and deleted, so that the release makes it. The connection settings stayed, and still passed the pipeline's checks.
 
-**Permission.** `idac-read` gains `Synchronization.Read.All` in each tenant, through `entra-iac bootstrap <env> identities`; granted in all three tenants on December 18, 2026. Microsoft documents it for reading jobs, schemas, and templates. Microsoft documents no permission for reading the saved settings, only for saving them, so the first plan in Dev is what proves it. If Graph refuses, the plan stops before anything changes, and says `HTTP 403`. `idac-deploy` needs nothing new: Microsoft documents `Application.ReadWrite.OwnedBy` for every request it makes here.
+**The release, December 18, 2026.** Dev's plan listed three changes: make the job, send the 8 attributes and no groups, then test the connection and start the job. Deploy made them, and verify read back: `provisions only users given access, sending 8 attributes and no groups, matched on userName; its job runs (PT40M) and stops above 2 deletions`. Test and Prod verified `provisioning is off here; it has no job`. Nothing changed there, so the release asked for no Prod approval.
+
+**The first scheduled cycle, December 18, 2026.** An administrator gave test1 the `User` role on `service-desk-scim` in Dev at 18:21 UTC; nobody else is assigned. The job's next cycle began at 18:29:32 UTC and succeeded in three seconds. Entra's own record of it: one user in scope, one exported. The app's status page, which shows counts and never who: one active account, where there had been none. The job stayed `Active`, with no error and no quarantine. No license beyond Free was needed.
+
+**Permission.** `idac-read` gains `Synchronization.Read.All` in each tenant, through `entra-iac bootstrap <env> identities`; granted in all three tenants on December 18, 2026. Microsoft documents it for reading jobs, schemas, and templates. Microsoft documents no permission for reading the saved settings, only for saving them. Dev's first plan, signed in as `idac-read`, read and checked them, so `Synchronization.Read.All` is enough. If Graph ever refuses, the plan stops before anything changes, and says `HTTP 403`. `idac-deploy` needs nothing new: Microsoft documents `Application.ReadWrite.OwnedBy` for every request it makes here.
 
 **By hand,** as an administrator, in each tenant that is on:
 
