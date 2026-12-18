@@ -331,6 +331,25 @@ def check_app_checks(repo: Repository) -> list[Problem]:
     return problems
 
 
+def check_provisioning(repo: Repository) -> list[Problem]:
+    """Entra provisions only an application made from the non-gallery template, and only with
+    the mappings its file gives. Who is provisioned, and the limit on deletions, cannot be set in
+    a file at all: the setup script saves them, and the pipeline refuses any other values."""
+    problems = []
+    for name, app in repo.applications.items():
+        path = f"applications/{name}.json"
+        if "provisioning" in app and app["createdFrom"] != "nonGallery":
+            problems.append(
+                Problem(path, "provisioning needs an application from the non-gallery template")
+            )
+        for environment, settings in app["environments"].items():
+            if settings.get("provisioning") and "provisioning" not in app:
+                problems.append(
+                    Problem(path, f"{environment} turns provisioning on, but the file maps nothing")
+                )
+    return problems
+
+
 def check_removals(repo: Repository) -> list[Problem]:
     """Expiry is not checked here. It is checked when the removal is applied."""
     removals = repo.policies.get("approved-removals")
@@ -392,6 +411,7 @@ ALL = (
     check_permissions,
     check_trusts,
     check_app_checks,
+    check_provisioning,
     check_removals,
     check_adopted,
     check_protected,

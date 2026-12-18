@@ -39,7 +39,7 @@ Finally, run the **Sign-in test** workflow on GitHub. It signs in as `idac-read`
 
 | Identity | Microsoft Graph | Storage |
 | --- | --- | --- |
-| `idac-read` | `Application.Read.All` and `Directory.Read.All` | Reads deployment state; adds evidence |
+| `idac-read` | `Application.Read.All`, `Directory.Read.All`, and `Synchronization.Read.All` | Reads deployment state; adds evidence |
 | `idac-deploy` | `Application.ReadWrite.OwnedBy` | Changes deployment state; adds evidence |
 | `idac-consent` | `AppRoleAssignment.ReadWrite.All`, `DelegatedPermissionGrant.ReadWrite.All`, and `Application.Read.All` | Adds evidence |
 

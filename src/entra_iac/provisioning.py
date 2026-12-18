@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import secrets
 import time
 import urllib.parse
@@ -27,14 +26,10 @@ from entra_iac.bootstrap import BootstrapError, Shell, find_target
 from entra_iac.pipeline import GRAPH
 from entra_iac.sample_app import Host, client_id
 
+# The same settings the pipeline checks.
+from entra_iac.synchronization import CODE, DELETIONS, HIDDEN, NOTIFY, SCOPE, TEMPLATE
+
 KEY = "service-desk-scim"  # Also the client identifier the app expects.
-TEMPLATE = "scim"  # Entra's provisioning template for an application it has no connector for.
-HIDDEN = "Oauth2ClientSecret"  # The setting Entra keeps the secret in, and never shows.
-# Only assigned users, and a limit on how many accounts Entra may delete before it stops.
-SCOPE = {"SyncAll": "false"}
-DELETIONS = {"Enabled": False, "DeleteThresholdEnabled": True, "DeleteThresholdValue": 2}
-NOTIFY = "SyncNotificationSettings"  # Where Entra keeps the limit on deletions, as JSON.
-CODE = re.compile(rb'"code"\s*:\s*"([A-Za-z]{1,80})"')  # Entra's name for an error
 TRIES, PAUSE = 30, 10  # How often, and how many seconds apart, the app is asked if it is ready.
 sleep = time.sleep  # Replaced in tests.
 

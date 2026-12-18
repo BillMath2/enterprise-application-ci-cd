@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from entra_iac import grants, pipeline, plan_rules, repository
+from entra_iac import grants, pipeline, plan_rules, repository, synchronization
 from entra_iac.bootstrap import Result, Shell
 from entra_iac.pipeline import Job, PipelineError
 
@@ -85,6 +85,11 @@ def make(root, tmp_path, monkeypatch):
         signOn={"mode": "saml"},
         signingCertificates=[{"name": "2026-12", "expires": "2027-12-01", "active": True}],
     )
+    # Provisioning is tested on its own, so the files ask for none unless a test gives answers.
+    scim = repo.applications["service-desk-scim"]
+    mapped = scim.pop("provisioning")
+    for settings in scim["environments"].values():
+        settings.pop("provisioning", None)
 
     def build(
         identity="deploy",
@@ -95,9 +100,20 @@ def make(root, tmp_path, monkeypatch):
         state=GRANTED,
         activations=(),
         outputs=None,
+        provisioning=None,
         **shell,
     ):
         saved = evidence or FakeEvidence()
+        made: list = []
+        if provisioning is not None:
+            # Each answer is what Job.provisioning returns, in turn; the last one repeats.
+            scim["provisioning"] = mapped
+            scim["environments"]["dev"]["provisioning"] = True
+            answers = list(provisioning)
+            monkeypatch.setattr(
+                Job, "provisioning", lambda self: answers.pop(0) if len(answers) > 1 else answers[0]
+            )
+            monkeypatch.setattr(Job, "provision", lambda self, todo, found: made.append(todo))
         monkeypatch.setattr(Job, "evidence", property(lambda self: saved))
         monkeypatch.setattr(Job, "applications", lambda self: list(existing))
         states = state if isinstance(state, list) else [state]
@@ -130,6 +146,7 @@ def make(root, tmp_path, monkeypatch):
             **(env or {}),
         }
         job = Job(root, repo, "dev", identity, values, FakeShell(list(changes), **shell), NOW)
+        job.made = made  # What Job.provision was asked to change, when a test gives answers.
         return job, saved
 
     return build
@@ -789,13 +806,13 @@ def test_a_certificate_to_activate_is_a_deploy_change(make, tmp_path, capsys):
     pipeline.plan(job)
     result = output(tmp_path)
     assert result["deploy_changes"] == "true"
-    assert result["deploy_digest"] == pipeline.deploy_digest([], [ACTIVATE])
+    assert result["deploy_digest"] == pipeline.deploy_digest([], [ACTIVATE], [])
     assert saved.saved["plans/1-1/deploy.json"]["activations"] == [ACTIVATE]
     assert "activate saml-demo: signing certificate 2026-12" in capsys.readouterr().out
 
 
 def test_deploy_activates_after_terraform_and_reads_it_back(make, monkeypatch):
-    digest = pipeline.deploy_digest([], [ACTIVATE])
+    digest = pipeline.deploy_digest([], [ACTIVATE], [])
     job, saved = make(changes=(), env={"DEPLOY_DIGEST": digest})
     answers = [[ACTIVATE], []]  # Waiting before Terraform runs, and done after.
     monkeypatch.setattr(Job, "sign_on_changes", lambda self: answers.pop(0))
@@ -816,7 +833,7 @@ def test_deploy_activates_after_terraform_and_reads_it_back(make, monkeypatch):
 
 def test_deploy_waits_for_entra_to_show_the_new_active_certificate(make, monkeypatch, waits):
     # Run 49156841666: Entra still showed no active certificate straight after the change.
-    digest = pipeline.deploy_digest([], [ACTIVATE])
+    digest = pipeline.deploy_digest([], [ACTIVATE], [])
     job, saved = make(changes=(), env={"DEPLOY_DIGEST": digest})
     answers = [[ACTIVATE], [ACTIVATE], [ACTIVATE], []]
     monkeypatch.setattr(Job, "sign_on_changes", lambda self: answers.pop(0))
@@ -827,7 +844,7 @@ def test_deploy_waits_for_entra_to_show_the_new_active_certificate(make, monkeyp
 
 
 def test_an_activation_that_does_not_take_is_an_error(make, monkeypatch, waits):
-    job, saved = make(changes=(), env={"DEPLOY_DIGEST": pipeline.deploy_digest([], [ACTIVATE])})
+    job, saved = make(changes=(), env={"DEPLOY_DIGEST": pipeline.deploy_digest([], [ACTIVATE], [])})
     monkeypatch.setattr(Job, "sign_on_changes", lambda self: [ACTIVATE])
     monkeypatch.setattr(Job, "activate", lambda self, changes: None)
     with pytest.raises(PipelineError, match="not confirmed: activate saml-demo"):
@@ -932,3 +949,202 @@ def test_verify_warns_before_the_certificate_expires(make, monkeypatch, tmp_path
     out = capsys.readouterr().out
     name = certificate["name"]
     assert f"saml-demo: warning: signing certificate {name} expires in 35 days, within 60" in out
+
+
+# Provisioning. What it reads and changes is tested in test_synchronization.py; these tests check
+# how the pipeline's steps use it.
+
+SCIM = "service-desk-scim"
+TODO = [
+    {"key": SCIM, "provision": "make"},
+    {"key": SCIM, "provision": "map", "attributes": {"userName": "[userPrincipalName]"}},
+    {"key": SCIM, "provision": "start"},
+]
+RUNNING = synchronization.Found(
+    "e3",
+    [{"id": "j1", "schedule": {"state": "Active", "interval": "PT40M"}, "status": {"code": "x"}}],
+    schema={
+        "synchronizationRules": [
+            {
+                "objectMappings": [
+                    {
+                        "sourceObjectName": "User",
+                        "enabled": True,
+                        "attributeMappings": [
+                            {"targetAttributeName": "userName", "matchingPriority": 1},
+                            {"targetAttributeName": "displayName", "matchingPriority": 0},
+                        ],
+                    }
+                ]
+            }
+        ]
+    },
+)
+MAKING = (TODO, [], {SCIM: synchronization.Found("e3")})
+DONE = ([], [], {SCIM: RUNNING})
+
+
+def digest_with(todo, changes=(CREATE,)):
+    return pipeline.deploy_digest(plan_rules.changes({"resource_changes": list(changes)}), [], todo)
+
+
+def test_plan_covers_provisioning_in_the_approval(make, tmp_path, capsys):
+    job, saved = make("read", changes=(), provisioning=[MAKING])
+    pipeline.plan(job)
+    result, record = output(tmp_path), saved.saved["plans/1-1/deploy.json"]
+    assert result["deploy_changes"] == "true"
+    assert result["deploy_digest"] == record["digest"] == digest_with(TODO, changes=())
+    assert record["provisioning"] == TODO
+    out = capsys.readouterr().out
+    assert "provision service-desk-scim: test the connection, then start the job" in out
+
+
+def test_without_provisioning_the_digest_is_terraforms_alone():
+    found = plan_rules.changes({"resource_changes": [CREATE]})
+    assert pipeline.deploy_digest(found, [], []) == plan_rules.digest(found)
+    assert digest_with(TODO) != plan_rules.digest(found)
+
+
+def test_plan_refuses_what_provisioning_cannot_change(make, tmp_path):
+    problem = f"{SCIM}: it would provision every user, not only those given access"
+    job, saved = make("read", provisioning=[([], [problem], {})])
+    with pytest.raises(PipelineError, match="refused: .*every user"):
+        pipeline.plan(job)
+    assert output(tmp_path) == {}
+    assert saved.saved == {}
+
+
+def test_deploy_provisions_after_terraform_and_confirms_it(make, monkeypatch, capsys):
+    job, saved = make(provisioning=[MAKING, DONE], env={"DEPLOY_DIGEST": digest_with(TODO)})
+    applied = []
+    monkeypatch.setattr(
+        Job, "provision", lambda self, todo, found: applied.append((todo, self.shell.ran("apply")))
+    )
+    pipeline.deploy(job)
+    assert applied == [(TODO, True)]  # Terraform had already applied.
+    assert saved.saved[f"deployments/{NEW}/1-1/started.json"]["changes"] == 4
+    assert f"deployments/{NEW}/1-1/finished.json" in saved.saved
+    assert "provision service-desk-scim: make its job, not started" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        # The tenant changed after the plan: a job appeared, and only its start remains.
+        ((TODO[2:], [], {}), "changed after it was made"),
+        # The settings changed after the plan, so this job's own check refuses them.
+        ((TODO, [f"{SCIM}: Entra has no secret to connect with"], {}), "refused: .*no secret"),
+    ],
+)
+def test_deploy_refuses_provisioning_before_changing_anything(make, answer, reason):
+    job, saved = make(provisioning=[answer], env={"DEPLOY_DIGEST": digest_with(TODO)})
+    with pytest.raises(PipelineError, match=reason):
+        pipeline.deploy(job)
+    assert not job.shell.ran("apply")
+    assert job.made == []
+    assert saved.saved == {}
+
+
+def test_provisioning_that_cannot_be_read_back_fails(make, waits):
+    job, saved = make(provisioning=[MAKING, MAKING], env={"DEPLOY_DIGEST": digest_with(TODO)})
+    with pytest.raises(PipelineError, match="not confirmed: provision service-desk-scim"):
+        pipeline.deploy(job)
+    assert len(waits) == pipeline.LOOKS - 1
+    assert f"deployments/{NEW}/1-1/finished.json" not in saved.saved
+
+
+def verifying(make, monkeypatch, answer):
+    graph(monkeypatch)
+    return make("read", changes=(), existing=ALL, provisioning=[answer])[0]
+
+
+def test_verify_describes_provisioning(make, monkeypatch, tmp_path, capsys):
+    pipeline.verify(verifying(make, monkeypatch, DONE))
+    assert output(tmp_path)["verified"] == "true"
+    assert (
+        f"{SCIM}: provisions only users given access, sending 8 attributes and no groups, "
+        "matched on userName; its job runs (PT40M) and stops above 2 deletions"
+    ) in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        (MAKING, "changes remain: provision service-desk-scim: make its job"),
+        (([], [f"{SCIM}: has 2 provisioning jobs, and must have one"], {}), "2 provisioning jobs"),
+        (
+            (
+                [],
+                [],
+                {
+                    SCIM: synchronization.Found(
+                        "e3",
+                        [{**RUNNING.jobs[0], "status": {"code": "Quarantine"}}],
+                        schema=RUNNING.schema,
+                    )
+                },
+            ),
+            "in quarantine",
+        ),
+    ],
+)
+def test_verify_fails_unless_provisioning_matches_and_runs(
+    make, monkeypatch, tmp_path, answer, reason
+):
+    with pytest.raises(PipelineError, match=reason):
+        pipeline.verify(verifying(make, monkeypatch, answer))
+    assert output(tmp_path) == {}
+
+
+def test_provisioning_is_read_from_the_enterprise_application_terraform_made(
+    make, root, monkeypatch
+):
+    job, _ = make("read", outputs={SCIM: {"service_principal_object_id": "e9"}})
+    job.repo, _ = repository.load(root)
+    job.repo.applications[SCIM]["environments"]["dev"]["provisioning"] = False
+    asked = []
+
+    def ask(method, path, body=None):
+        asked.append((method, path))
+        job = {"id": "j1", "schedule": {"state": "Active"}}
+        return {"value": [job]}
+
+    monkeypatch.setattr(Job, "graph", lambda self: ask)
+    todo, problems, found = job.provisioning()
+    assert asked == [("GET", "servicePrincipals/e9/synchronization/jobs")]
+    assert (todo, problems) == ([{"key": SCIM, "provision": "pause"}], [])
+    assert found[SCIM].enterprise == "e9"
+
+
+def test_provisioning_with_no_enterprise_application_is_refused(make, root, monkeypatch):
+    job, _ = make("read")
+    job.repo, _ = repository.load(root)
+    monkeypatch.setattr(Job, "graph", lambda self: None)
+    todo, problems, _ = job.provisioning()
+    assert todo == []
+    assert problems == [f"{SCIM}: has no enterprise application to provision with yet in dev"]
+
+
+def test_graph_requests_show_only_the_status_and_code(make, monkeypatch):
+    sent = []
+
+    def call(method, url, token, data=None, **headers):
+        sent.append((method, url, data, headers))
+        if method == "PUT":
+            return 204, b""
+        return 403, b'{"error": {"code": "Authorization_RequestDenied", "message": "x s3cret"}}'
+
+    monkeypatch.setattr(pipeline.signin, "call", call)
+    monkeypatch.setattr(Job, "token", lambda self, resource: "token")
+    ask = make("read")[0].graph()
+    assert ask("PUT", "servicePrincipals/e/synchronization/jobs/j/schema", {"a": 1}) == {}
+    assert sent[0] == (
+        "PUT",
+        "https://graph.microsoft.com/v1.0/servicePrincipals/e/synchronization/jobs/j/schema",
+        b'{"a": 1}',
+        {"Content_Type": "application/json"},
+    )
+    with pytest.raises(synchronization.GraphError) as error:
+        ask("GET", "servicePrincipals/e/synchronization/secrets")
+    assert str(error.value) == "Microsoft Graph answered HTTP 403 Authorization_RequestDenied"
+    assert sent[1][3] == {}
