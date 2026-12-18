@@ -27,7 +27,17 @@ from entra_iac.pipeline import GRAPH
 from entra_iac.sample_app import Host, client_id
 
 # The same settings the pipeline checks.
-from entra_iac.synchronization import CODE, DELETIONS, HIDDEN, NOTIFY, SCOPE, TEMPLATE, connection
+from entra_iac.synchronization import (
+    CODE,
+    DELETIONS,
+    HIDDEN,
+    NOTIFY,
+    SCOPE,
+    SKIP,
+    TEMPLATE,
+    connection,
+    skips,
+)
 
 KEY = "service-desk-scim"  # Also the client identifier the app expects.
 TRIES, PAUSE = 30, 10  # How often, and how many seconds apart, the app is asked if it is ready.
@@ -84,6 +94,8 @@ class Connection:
         limit = json.loads(saved.get(NOTIFY) or "{}")
         wrong = [name for name, value in self.wanted.items() if saved.get(name) != value]
         wrong += [name for name, value in DELETIONS.items() if limit.get(name) != value]
+        # Never saved here, so the next save, which replaces every setting, turns it off.
+        wrong += [SKIP] if skips(saved) else []
         if wrong:
             return f"Entra has other settings for {', '.join(wrong)}"
         return None

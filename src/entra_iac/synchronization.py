@@ -124,6 +124,11 @@ def read(ask: Ask, enterprise: str | None, on: bool) -> Found:
     return found
 
 
+def skips(settings: dict) -> bool:
+    """Whether Entra would leave an account enabled after its user loses access."""
+    return str(settings.get(SKIP) or "false").lower() != "false"
+
+
 def settings_problems(settings: dict[str, str], environment: str, key: str, endpoint: str) -> list:
     """What the setup script saves, and the pipeline only checks. Values are never shown."""
     fix = f"An administrator saves them: entra-iac bootstrap {environment} provisioning --apply"
@@ -132,7 +137,7 @@ def settings_problems(settings: dict[str, str], environment: str, key: str, endp
     problems = []
     if settings.get("SyncAll") != SCOPE["SyncAll"]:
         problems.append("it would provision every user, not only those given access")
-    if str(settings.get(SKIP) or "false").lower() != "false":
+    if skips(settings):
         problems.append("it would leave accounts enabled after their users lose access")
     try:
         limit = json.loads(settings.get(NOTIFY) or "{}")

@@ -181,7 +181,7 @@ The file can only keep the template's own mappings: a source different from the 
 
 **Where.** Each environment turns provisioning on by naming its endpoint, `"provisioning": "<address>/scim"`. No two environments may name the same one, so a Dev run cannot reach Prod's accounts. Dev is on. Test and Prod are off until they are connected (section 4). Off, the pipeline makes no job, and pauses any that runs. That includes any active application made from the non-gallery template whose file has no provisioning at all, so a job made by hand is still found.
 
-**The settings the pipeline checks but never saves:** a secret is saved; the method, `BaseAddress`, token address, and client identifier are those of the endpoint the file names; only users given access are provisioned; accounts are disabled when their users lose access (`SkipOutOfScopeDeletions` is not on); and deletion protection is on with a limit of 2. A refusal names the setting, never its value, and points to `entra-iac bootstrap <env> provisioning --apply`.
+**The settings the pipeline checks but never saves:** a secret is saved; the method, `BaseAddress`, token address, and client identifier are those of the endpoint the file names; only users given access are provisioned; accounts are disabled when their users lose access (`SkipOutOfScopeDeletions` is not on); and deletion protection is on with a limit of 2. A refusal names the setting, never its value, and points to `entra-iac bootstrap <env> provisioning --apply`. That command notices each of these too, and puts them right with a new secret: its save replaces every setting, so `SkipOutOfScopeDeletions`, which it never saves, is turned off.
 
 | Step | Identity | What it does |
 | --- | --- | --- |
