@@ -195,6 +195,18 @@ The file can only keep the template's own mappings: a source different from the 
 
 **The first scheduled cycle, December 18, 2026.** An administrator gave test1 the `User` role on `service-desk-scim` in Dev at 18:21 UTC; nobody else is assigned. The job's next cycle began at 18:29:32 UTC and succeeded in three seconds. Entra's own record of it: one user in scope, one exported. The app's status page, which shows counts and never who: one active account, where there had been none. The job stayed `Active`, with no error and no quarantine. No license beyond Free was needed.
 
+**The lifecycle in Dev, December 18, 2026.** Each change reached the app on the job's next scheduled cycle. Cycles ran every 20 minutes that day, although the schedule says up to 40. Entra's counts come from the job's status. The app's counts come from its status page, which shows numbers and never who.
+
+| Change in Entra (time UTC) | Cycle | Entra | The app |
+| --- | --- | --- | --- |
+| test1 given the `User` role (18:21) | 18:29 | 1 in scope, 1 exported | 1 active, 0 disabled: created |
+| test1's role taken away (18:34) | 18:49 | 0 in scope, 1 exported | 0 active, 1 disabled: disabled, not deleted |
+| test1's role given back (18:50) | 19:09 | 1 in scope, 1 exported | 1 active, 0 disabled: the same account enabled, with no second one |
+| A fixed suffix added to test1's display name (19:24) | 19:29 | 1 in scope, 1 exported | The same account, now with the suffix |
+| The suffix removed (19:31) | 19:49 | 1 in scope, 1 exported | The same account, as before |
+
+test2 was never given access and never appeared: the app has only ever held one account. For the update, an administrator was given **Storage Table Data Reader** on the app's `scim` table alone, for the length of the test, and then had it removed. A script compared each attribute of the app's record with test1 in Entra and printed only whether it matched, never a value. Every attribute matched before the change. After the change, `displayName` carried the suffix on the same account, and after the undo it matched again. test1 has no given name, surname, or email in Entra, so Entra sent none, and the app kept none. Everything changed for the test was put back.
+
 **Permission.** `idac-read` gains `Synchronization.Read.All` in each tenant, through `entra-iac bootstrap <env> identities`; granted in all three tenants on December 18, 2026. Microsoft documents it for reading jobs, schemas, and templates. Microsoft documents no permission for reading the saved settings, only for saving them. Dev's first plan, signed in as `idac-read`, read and checked them, so `Synchronization.Read.All` is enough. If Graph ever refuses, the plan stops before anything changes, and says `HTTP 403`. `idac-deploy` needs nothing new: Microsoft documents `Application.ReadWrite.OwnedBy` for every request it makes here.
 
 **By hand,** as an administrator, in each tenant that is on:
