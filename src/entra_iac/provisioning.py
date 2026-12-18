@@ -27,7 +27,7 @@ from entra_iac.pipeline import GRAPH
 from entra_iac.sample_app import Host, client_id
 
 # The same settings the pipeline checks.
-from entra_iac.synchronization import CODE, DELETIONS, HIDDEN, NOTIFY, SCOPE, TEMPLATE
+from entra_iac.synchronization import CODE, DELETIONS, HIDDEN, NOTIFY, SCOPE, TEMPLATE, connection
 
 KEY = "service-desk-scim"  # Also the client identifier the app expects.
 TRIES, PAUSE = 30, 10  # How often, and how many seconds apart, the app is asked if it is ready.
@@ -47,14 +47,9 @@ class Connection:
             raise BootstrapError(
                 f"there is no sample app yet. Run: bootstrap {host.target.environment} sample-app"
             )
-        self.wanted = {
-            # Without this, Entra's test takes the settings for a bearer token's, and sends none.
-            "AuthenticationType": "OAuth2ClientCredentialsGrant",
-            "BaseAddress": f"{address}/scim",
-            "Oauth2TokenExchangeUri": f"{address}/scim/token",
-            "Oauth2ClientId": KEY,
-            **SCOPE,
-        }
+        # AuthenticationType is among them: without it, Entra's test takes the settings for a
+        # bearer token's, and sends none.
+        self.wanted = {**connection(KEY, f"{address}/scim"), **SCOPE}
         found = shell.az("ad", "sp", "show", "--id", client_id(shell, KEY), "--query", "id")
         self.graph = f"{GRAPH}/v1.0/servicePrincipals/{found}/synchronization"
         self.token = shell.az(

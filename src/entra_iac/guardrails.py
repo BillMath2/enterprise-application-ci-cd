@@ -336,6 +336,7 @@ def check_provisioning(repo: Repository) -> list[Problem]:
     the mappings its file gives. Who is provisioned, and the limit on deletions, cannot be set in
     a file at all: the setup script saves them, and the pipeline refuses any other values."""
     problems = []
+    seen: dict[str, str] = {}
     for name, app in repo.applications.items():
         path = f"applications/{name}.json"
         if "provisioning" in app and app["createdFrom"] != "nonGallery":
@@ -343,10 +344,19 @@ def check_provisioning(repo: Repository) -> list[Problem]:
                 Problem(path, "provisioning needs an application from the non-gallery template")
             )
         for environment, settings in app["environments"].items():
-            if settings.get("provisioning") and "provisioning" not in app:
+            if not (endpoint := settings.get("provisioning")):
+                continue
+            if "provisioning" not in app:
                 problems.append(
                     Problem(path, f"{environment} turns provisioning on, but the file maps nothing")
                 )
+            # Each tenant has its own endpoint, so that a Dev run cannot change Prod's accounts.
+            where = endpoint.lower()
+            if where in seen:
+                problems.append(
+                    Problem(path, f"{environment} provisions to the same endpoint as {seen[where]}")
+                )
+            seen.setdefault(where, f"{name} in {environment}")
     return problems
 
 

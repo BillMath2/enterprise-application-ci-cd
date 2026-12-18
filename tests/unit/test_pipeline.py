@@ -88,6 +88,7 @@ def make(root, tmp_path, monkeypatch):
     # Provisioning is tested on its own, so the files ask for none unless a test gives answers.
     scim = repo.applications["service-desk-scim"]
     mapped = scim.pop("provisioning")
+    endpoint = scim["environments"]["dev"]["provisioning"]
     for settings in scim["environments"].values():
         settings.pop("provisioning", None)
 
@@ -108,7 +109,7 @@ def make(root, tmp_path, monkeypatch):
         if provisioning is not None:
             # Each answer is what Job.provisioning returns, in turn; the last one repeats.
             scim["provisioning"] = mapped
-            scim["environments"]["dev"]["provisioning"] = True
+            scim["environments"]["dev"]["provisioning"] = endpoint
             answers = list(provisioning)
             monkeypatch.setattr(
                 Job, "provisioning", lambda self: answers.pop(0) if len(answers) > 1 else answers[0]
@@ -955,10 +956,11 @@ def test_verify_warns_before_the_certificate_expires(make, monkeypatch, tmp_path
 # how the pipeline's steps use it.
 
 SCIM = "service-desk-scim"
+SENDS = {"Group": {"enabled": False}, "User": {"enabled": True, "attributes": {"userName": []}}}
 TODO = [
-    {"key": SCIM, "provision": "make"},
-    {"key": SCIM, "provision": "map", "attributes": {"userName": "[userPrincipalName]"}},
-    {"key": SCIM, "provision": "start"},
+    {"key": SCIM, "enterprise": "e3", "provision": "make"},
+    {"key": SCIM, "enterprise": "e3", "provision": "map", "job": None, "sends": SENDS},
+    {"key": SCIM, "enterprise": "e3", "provision": "start", "job": None},
 ]
 RUNNING = synchronization.Found(
     "e3",
@@ -1101,7 +1103,7 @@ def test_provisioning_is_read_from_the_enterprise_application_terraform_made(
 ):
     job, _ = make("read", outputs={SCIM: {"service_principal_object_id": "e9"}})
     job.repo, _ = repository.load(root)
-    job.repo.applications[SCIM]["environments"]["dev"]["provisioning"] = False
+    job.repo.applications[SCIM]["environments"]["dev"].pop("provisioning")  # Off in Dev.
     asked = []
 
     def ask(method, path, body=None):
@@ -1112,7 +1114,8 @@ def test_provisioning_is_read_from_the_enterprise_application_terraform_made(
     monkeypatch.setattr(Job, "graph", lambda self: ask)
     todo, problems, found = job.provisioning()
     assert asked == [("GET", "servicePrincipals/e9/synchronization/jobs")]
-    assert (todo, problems) == ([{"key": SCIM, "provision": "pause"}], [])
+    assert problems == []
+    assert todo == [{"key": SCIM, "enterprise": "e9", "provision": "pause", "jobs": ["j1"]}]
     assert found[SCIM].enterprise == "e9"
 
 
@@ -1148,3 +1151,14 @@ def test_graph_requests_show_only_the_status_and_code(make, monkeypatch):
         ask("GET", "servicePrincipals/e/synchronization/secrets")
     assert str(error.value) == "Microsoft Graph answered HTTP 403 Authorization_RequestDenied"
     assert sent[1][3] == {}
+
+
+def test_a_tenant_with_nothing_to_read_never_signs_in(make, monkeypatch, capsys, tmp_path):
+    graph(monkeypatch)
+    signed_in = []
+    monkeypatch.setattr(Job, "token", lambda self, resource: signed_in.append(resource) or "t")
+    job, _ = make("read", changes=(), existing=ALL)
+    assert job.provisioning() == ([], [], {SCIM: synchronization.Found(None)})
+    assert signed_in == []
+    pipeline.verify(job)
+    assert f"{SCIM}: provisioning is off here; it has no job" in capsys.readouterr().out

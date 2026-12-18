@@ -169,7 +169,7 @@ Then, in the admin center:
 | Attribute in the app | From, in Entra |
 | --- | --- |
 | `userName` | `[userPrincipalName]`. Accounts are matched on it, so it must be kept |
-| `active` | `Switch([IsSoftDeleted], , "False", "True", "True", "False")` |
+| `active` | `Switch([IsSoftDeleted], , "False", "True", "True", "False")`. Entra disables an account with it when its user loses access, so it must be kept |
 | `displayName` | `[displayName]` |
 | `emails[type eq "work"].value` | `[mail]` |
 | `name.givenName` | `[givenName]` |
@@ -177,14 +177,16 @@ Then, in the admin center:
 | `name.formatted` | `Join(" ", [givenName], [surname])` |
 | `externalId` | `[mailNickname]` |
 
-The file can only keep the template's own mappings: a source different from the template's is refused, and so is an attribute the template does not map. Groups are never sent. Who is provisioned, and the limit on deletions, cannot be set in the file at all. The schema has no place for them, so a file cannot widen the scope or turn the protection off.
+The file can only keep the template's own mappings: a source different from the template's is refused, and so is an attribute the template does not map. The refusal names only the attribute, because a source can hold a constant such as a name. Groups are never sent. Who is provisioned, and the limit on deletions, cannot be set in the file at all. The schema has no place for them, so a file cannot widen the scope or turn the protection off.
 
-**Where.** Each environment turns provisioning on with `"provisioning": true`. Dev is on. Test and Prod are off until they are connected (section 4). Off, the pipeline makes no job, and pauses any that runs.
+**Where.** Each environment turns provisioning on by naming its endpoint, `"provisioning": "<address>/scim"`. No two environments may name the same one, so a Dev run cannot reach Prod's accounts. Dev is on. Test and Prod are off until they are connected (section 4). Off, the pipeline makes no job, and pauses any that runs. That includes any active application made from the non-gallery template whose file has no provisioning at all, so a job made by hand is still found.
+
+**The settings the pipeline checks but never saves:** a secret is saved; the method, `BaseAddress`, token address, and client identifier are those of the endpoint the file names; only users given access are provisioned; accounts are disabled when their users lose access (`SkipOutOfScopeDeletions` is not on); and deletion protection is on with a limit of 2. A refusal names the setting, never its value, and points to `entra-iac bootstrap <env> provisioning --apply`.
 
 | Step | Identity | What it does |
 | --- | --- | --- |
-| Plan | `idac-read` | Reads the job, its mappings, the template's mappings, and the saved settings. Lists what to change, and is covered by the same approval as everything else deploy does. Stops if a setting is not what the setup script saves, if the file asks for a mapping the template does not have, or if there are two jobs |
-| Deploy | `idac-deploy`, which owns `service-desk-scim` | Reads it all again, and checks the settings at the moment of change. Then, as needed: makes the job; sets the mappings; asks Entra to test the saved connection, up to six times ten seconds apart because the app may be starting; and only after a pass, starts the job. Reads it back |
+| Plan | `idac-read` | Reads the job, its mappings, the template's mappings, and the saved settings. Lists what to change, with the job each change acts on and everything a new mapping will send, so the approval covers exactly that. Stops if a setting is not what the setup script saves, if the file asks for a mapping the template does not have, or if there are two jobs |
+| Deploy | `idac-deploy`, which owns `service-desk-scim` | Reads it all again, checks the settings at the moment of change, and stops if anything differs from the approved plan. Then, as needed: makes the job; sets the mappings; asks Entra to test the saved connection, up to six times ten seconds apart because the app may be starting; and only after a pass, starts the job. Reads it back |
 | Verify | `idac-read` | Nothing is left to change, and the job is not in quarantine |
 
 **Permission.** `idac-read` gains `Synchronization.Read.All` in each tenant, through `entra-iac bootstrap <env> identities`. Microsoft documents it for reading jobs, schemas, and templates. Microsoft documents no permission for reading the saved settings, only for saving them, so the first plan in Dev is what proves it. If Graph refuses, the plan stops before anything changes, and says `HTTP 403`. `idac-deploy` needs nothing new: Microsoft documents `Application.ReadWrite.OwnedBy` for every request it makes here.

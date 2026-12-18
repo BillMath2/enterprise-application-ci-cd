@@ -163,10 +163,13 @@ class Job:
                 raise PipelineError(f"Entra refused to {saml.summary(change)} (HTTP {status})")
 
     def graph(self) -> synchronization.Ask:
-        """Requests to Microsoft Graph as this job's identity. A refusal stops the job."""
-        token = self.token(GRAPH)
+        """Requests to Microsoft Graph as this job's identity. A refusal stops the job. It signs
+        in at the first request, so a tenant with nothing to read never signs in."""
+        token = ""
 
         def ask(method: str, path: str, body: dict | None = None) -> dict:
+            nonlocal token
+            token = token or self.token(GRAPH)
             data = None if body is None else json.dumps(body).encode()
             headers = {} if data is None else {"Content_Type": "application/json"}
             status, answer = signin.call(method, f"{GRAPH}/v1.0/{path}", token, data, **headers)

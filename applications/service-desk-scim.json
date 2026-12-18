@@ -18,7 +18,9 @@
     }
   },
   "environments": {
-    "dev": { "provisioning": true },
+    "dev": {
+      "provisioning": "https://service-desk.greendune-3693a1aa.eastus.azurecontainerapps.io/scim"
+    },
     "test": {},
     "prod": {}
   }

@@ -642,6 +642,18 @@ def test_mappings_must_be_attributes_and_their_sources(sandbox, users, reason):
     expect(sandbox, reason)
 
 
-def test_provisioning_is_turned_on_with_true_or_false(sandbox):
-    sandbox.edit(SCIM, lambda a: a["environments"]["test"].update(provisioning="yes"))
-    expect(sandbox, "environments/test/provisioning: 'yes' is not of type 'boolean'")
+@pytest.mark.parametrize(
+    "endpoint", [True, "http://app.example.com/scim", "https://app.example.com/scim/", "https://"]
+)
+def test_provisioning_is_turned_on_by_naming_an_https_endpoint(sandbox, endpoint):
+    sandbox.edit(SCIM, lambda a: a["environments"]["test"].update(provisioning=endpoint))
+    expect(sandbox, f"{SCIM}: environments/test/provisioning:")
+
+
+def test_two_tenants_cannot_provision_to_one_endpoint(sandbox):
+    def change(app):
+        dev = app["environments"]["dev"]["provisioning"]
+        app["environments"]["prod"]["provisioning"] = dev.upper().replace("HTTPS", "https")
+
+    sandbox.edit(SCIM, change)
+    expect(sandbox, "prod provisions to the same endpoint as service-desk-scim in dev")

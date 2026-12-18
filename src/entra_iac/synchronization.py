@@ -7,9 +7,11 @@ attributes the job sends, tests the connection, and only then starts the job. En
 a job whose connection test had just failed, so this order is kept here.
 
 An application's file lists the user attributes to send, each with its source as Entra's
-template writes it. The pipeline keeps those of the template's mappings and removes the rest: it
-never writes a mapping of its own. Groups are never provisioned. Where a tenant has provisioning
-off, the pipeline makes no job, and pauses any that runs.
+template writes it, and names each tenant's endpoint where provisioning is on. The pipeline keeps
+those of the template's mappings and removes the rest: it never writes a mapping of its own.
+Groups are never provisioned. Where provisioning is off, including for any application made from
+the non-gallery template whose file has no provisioning at all, the pipeline makes no job, and
+pauses any that runs.
 
 Logs are public, so messages name keys and attributes, never a person, a token, or a secret.
 """
@@ -27,10 +29,16 @@ from entra_iac.repository import Repository
 
 TEMPLATE = "scim"  # Entra's provisioning template for an application it has no connector for.
 HIDDEN = "Oauth2ClientSecret"  # The setting Entra keeps the secret in, and never shows.
+METHOD = "OAuth2ClientCredentialsGrant"  # How Entra signs in to the endpoint.
 # Only assigned users, and a limit on how many accounts Entra may delete before it stops.
 SCOPE = {"SyncAll": "false"}
 DELETIONS = {"Enabled": False, "DeleteThresholdEnabled": True, "DeleteThresholdValue": 2}
 NOTIFY = "SyncNotificationSettings"  # Where Entra keeps the limit on deletions, as JSON.
+# True would leave an account enabled after its user loses access. Never saved, so false.
+SKIP = "SkipOutOfScopeDeletions"
+# Kept whatever the file says: accounts are matched on the template's matching attribute, and
+# Entra disables an account through "active" when its user loses access.
+DISABLES = "active"
 CODE = re.compile(rb'"code"\s*:\s*"([A-Za-z_]{1,80})"')  # Entra's name for an error
 USERS = "User"  # The object the template provisions users from.
 RUNNING = "Active"  # A started job's schedule.
@@ -59,14 +67,30 @@ Ask = Callable[[str, str, dict | None], dict]
 
 
 def wanted(repo: Repository, environment: str) -> dict[str, dict]:
-    """Each active application with provisioning: whether it is on here, and what it sends."""
-    return {
-        key: {
-            "on": app["environments"][environment].get("provisioning", False),
-            "users": app["provisioning"]["users"],
+    """Each active application made from the non-gallery template, which Entra can provision
+    with: whether it is on here, its endpoint, and what it sends. One whose file has no
+    provisioning is off, so that a job made by hand is still found."""
+    found = {}
+    for key, app in sorted(repo.applications.items()):
+        if app["lifecycle"] != "active" or app["createdFrom"] != "nonGallery":
+            continue
+        endpoint = app["environments"][environment].get("provisioning")
+        found[key] = {
+            "on": endpoint is not None,
+            "endpoint": endpoint,
+            "users": (app.get("provisioning") or {}).get("users", {}),
         }
-        for key, app in sorted(repo.applications.items())
-        if app["lifecycle"] == "active" and "provisioning" in app
+    return found
+
+
+def connection(key: str, endpoint: str) -> dict[str, str]:
+    """The connection the setup script saves: Entra gets a token from the endpoint, with the
+    application's key as its client identifier."""
+    return {
+        "AuthenticationType": METHOD,
+        "BaseAddress": endpoint,
+        "Oauth2TokenExchangeUri": f"{endpoint}/token",
+        "Oauth2ClientId": key,
     }
 
 
@@ -100,26 +124,28 @@ def read(ask: Ask, enterprise: str | None, on: bool) -> Found:
     return found
 
 
-def settings_problems(settings: dict[str, str], environment: str) -> list[str]:
-    """What the setup script saves, and the pipeline only checks."""
+def settings_problems(settings: dict[str, str], environment: str, key: str, endpoint: str) -> list:
+    """What the setup script saves, and the pipeline only checks. Values are never shown."""
+    fix = f"An administrator saves them: entra-iac bootstrap {environment} provisioning --apply"
     if not settings.get(HIDDEN):  # Entra shows only that there is one.
-        return [
-            "Entra has no secret to connect with. An administrator connects it first: "
-            f"entra-iac bootstrap {environment} provisioning"
-        ]
+        return [f"Entra has no secret to connect with. {fix}"]
     problems = []
     if settings.get("SyncAll") != SCOPE["SyncAll"]:
         problems.append("it would provision every user, not only those given access")
+    if str(settings.get(SKIP) or "false").lower() != "false":
+        problems.append("it would leave accounts enabled after their users lose access")
     try:
         limit = json.loads(settings.get(NOTIFY) or "{}")
     except ValueError:
         limit = {}
-    if any(limit.get(name) != value for name, value in DELETIONS.items() if name != "Enabled"):
-        problems.append(
-            f"its limit on deletions is not {DELETIONS['DeleteThresholdValue']}. An administrator "
-            f"saves it again: entra-iac bootstrap {environment} provisioning --new-secret"
-        )
-    return problems
+    if not isinstance(limit, dict) or any(
+        limit.get(name) != value for name, value in DELETIONS.items() if name != "Enabled"
+    ):
+        problems.append(f"its limit on deletions is not {DELETIONS['DeleteThresholdValue']}")
+    wrong = sorted(n for n, v in connection(key, endpoint).items() if settings.get(n) != v)
+    if wrong:
+        problems.append(f"its saved {', '.join(wrong)} differ from what its file names")
+    return [f"{problem}. {fix}" for problem in problems]
 
 
 def rule(schema: dict) -> dict:
@@ -144,11 +170,17 @@ def mapping_problems(template: dict, users: dict[str, str]) -> list[str]:
     for target, expression in users.items():
         if target not in defaults:
             problems.append(f"the provisioning template has no mapping to {target}")
-        elif (source := source_of(defaults[target])) != expression:
-            problems.append(f"the provisioning template maps {target} from {source}, not that")
-    matching = sorted(t for t, a in defaults.items() if a.get("matchingPriority"))
-    if not set(matching) <= set(users):
-        problems.append(f"accounts are matched on {', '.join(matching)}, so the file must keep it")
+        # The template's own source is not shown: a constant in it could name a person.
+        elif source_of(defaults[target]) != expression:
+            problems.append(f"the provisioning template uses a different source for {target}")
+    matching = [t for t, a in defaults.items() if a.get("matchingPriority")]
+    for target in sorted({*matching, DISABLES} - set(users)):
+        why = (
+            "accounts are matched on it"
+            if target in matching
+            else "Entra disables accounts with it"
+        )
+        problems.append(f"the file must keep {target}: {why}")
     return problems
 
 
@@ -207,12 +239,17 @@ def running(found: Found) -> list[dict]:
 
 
 def changes(key: str, settings: dict, found: Found, environment: str) -> tuple[list, list]:
-    """What to change, and why it cannot be: both empty when the tenant matches the file."""
+    """What to change, and why it cannot be: both empty when the tenant matches the file.
+
+    Each change names the objects it acts on and, for mappings, everything the job will send,
+    so that the approval of a plan covers exactly what deploy does."""
+    target = {"key": key, "enterprise": found.enterprise}
     if not settings["on"]:
-        return ([{"key": key, "provision": "pause"}] if running(found) else []), []
+        jobs = [j["id"] for j in running(found)]
+        return ([{**target, "provision": "pause", "jobs": jobs}] if jobs else []), []
     if found.enterprise is None:
         return [], [f"has no enterprise application to provision with yet in {environment}"]
-    problems = settings_problems(found.settings, environment)
+    problems = settings_problems(found.settings, environment, key, settings["endpoint"])
     problems += mapping_problems(found.template or {}, settings["users"])
     if len(found.jobs) > 1:
         problems.append(f"has {len(found.jobs)} provisioning jobs, and must have one")
@@ -220,27 +257,35 @@ def changes(key: str, settings: dict, found: Found, environment: str) -> tuple[l
         problems.append(f"has a provisioning job not made from the {TEMPLATE} template")
     if problems:
         return [], problems
-    users = dict(sorted(settings["users"].items()))
-    mapping = {"key": key, "provision": "map", "attributes": users}
+    template = found.template or {}
     if not found.jobs:
-        return [{"key": key, "provision": "make"}, mapping, {"key": key, "provision": "start"}], []
-    todo = []
-    schema = found.schema or {}
-    if shape(schema) != shape(edit(schema, found.template or {}, settings["users"])):
-        todo.append(mapping)
+        # Entra makes a job's schema from the template.
+        sends = shape(edit(template, template, settings["users"]))
+        return [
+            {**target, "provision": "make"},
+            {**target, "provision": "map", "job": None, "sends": sends},
+            {**target, "provision": "start", "job": None},
+        ], []
+    job, schema, todo = found.jobs[0]["id"], found.schema or {}, []
+    sends = shape(edit(schema, template, settings["users"]))
+    if shape(schema) != sends:
+        todo.append({**target, "provision": "map", "job": job, "sends": sends})
     if not running(found):
-        todo.append({"key": key, "provision": "start"})
+        todo.append({**target, "provision": "start", "job": job})
     return todo, []
 
 
 def summary(change: dict) -> str:
-    what = {
-        "make": "make its job, not started",
-        "map": f"send only the {len(change.get('attributes', {}))} user attributes its file "
-        "lists, and no groups",
-        "start": "test the connection, then start the job",
-        "pause": "pause its job, because provisioning is off here",
-    }[change["provision"]]
+    action = change["provision"]
+    if action == "map":
+        count = len(change["sends"][USERS]["attributes"])
+        what = f"send only the {count} user attributes its file lists, and no groups"
+    else:
+        what = {
+            "make": "make its job, not started",
+            "start": "test the connection, then start the job",
+            "pause": "pause its job, because provisioning is off here",
+        }[action]
     return f"provision {change['key']}: {what}"
 
 
@@ -274,31 +319,37 @@ def describe(key: str, settings: dict, found: Found) -> str:
 
 
 def apply(ask: Ask, found: Found, todo: list[dict], users: dict[str, str]) -> None:
-    """Make the changes, in the order changes() gives them."""
-    job = found.jobs[0]["id"] if len(found.jobs) == 1 else None
+    """Make the changes, in the order changes() gives them, to the objects they name. A job this
+    release makes has no ID in the plan, so the changes after "make" act on the one made."""
+    made = None
     for change in todo:
-        action = change["provision"]
+        base = f"servicePrincipals/{change['enterprise']}/synchronization"
+        job, action = change.get("job") or made, change["provision"]
         if action == "make":
-            job = ask("POST", f"{found.base}/jobs", {"templateId": TEMPLATE})["id"]
+            made = ask("POST", f"{base}/jobs", {"templateId": TEMPLATE})["id"]
         elif action == "map":
-            schema = ask("GET", f"{found.base}/jobs/{job}/schema", None)
-            ask("PUT", f"{found.base}/jobs/{job}/schema", edit(schema, found.template, users))
+            schema = edit(ask("GET", f"{base}/jobs/{job}/schema", None), found.template, users)
+            if shape(schema) != change["sends"]:
+                raise ProvisioningError(
+                    f"{change['key']}: the job would send something other than the plan said"
+                )
+            ask("PUT", f"{base}/jobs/{job}/schema", schema)
         elif action == "start":
-            test(ask, found)
-            ask("POST", f"{found.base}/jobs/{job}/start", None)
+            test(ask, base)
+            ask("POST", f"{base}/jobs/{job}/start", None)
         elif action == "pause":
-            for item in running(found):
-                ask("POST", f"{found.base}/jobs/{item['id']}/pause", None)
+            for item in change["jobs"]:
+                ask("POST", f"{base}/jobs/{item}/pause", None)
 
 
-def test(ask: Ask, found: Found) -> None:
+def test(ask: Ask, base: str) -> None:
     """Entra's own test of the saved connection. The app scales to zero, so a first failure can
     be a slow start: the test is tried again, but only when Entra says it failed (HTTP 400)."""
     for attempt in range(1, TRIES + 1):
         try:
             ask(
                 "POST",
-                f"{found.base}/jobs/validateCredentials",
+                f"{base}/jobs/validateCredentials",
                 {"templateId": TEMPLATE, "useSavedCredentials": True},
             )
             return

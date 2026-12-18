@@ -70,10 +70,11 @@ USERS = {
     "displayName": "[displayName]",
     "externalId": "[mailNickname]",
 }
-ON = {"on": True, "users": USERS}
-OFF = {"on": False, "users": USERS}
+ENDPOINT = "https://app.example.com/scim"
+ON = {"on": True, "endpoint": ENDPOINT, "users": USERS}
+OFF = {"on": False, "endpoint": None, "users": USERS}
 CONNECTED = {
-    "AuthenticationType": "OAuth2ClientCredentialsGrant",
+    **synchronization.connection(KEY, ENDPOINT),
     "Oauth2ClientSecret": "*",
     "SyncAll": "false",
     "SyncNotificationSettings": json.dumps(synchronization.DELETIONS),
@@ -155,12 +156,22 @@ def waits(monkeypatch):
 # Which applications, and where
 
 
-def test_only_active_applications_with_provisioning_are_managed(root):
+def test_every_active_non_gallery_application_is_watched(root):
     repo, _ = repository.load(root)
+    users = repo.applications[KEY]["provisioning"]["users"]
+    endpoint = repo.applications[KEY]["environments"]["dev"]["provisioning"]
     assert synchronization.wanted(repo, "dev") == {
-        KEY: {"on": True, "users": repo.applications[KEY]["provisioning"]["users"]}
+        KEY: {"on": True, "endpoint": endpoint, "users": users}
     }
-    assert synchronization.wanted(repo, "prod")[KEY]["on"] is False
+    assert synchronization.wanted(repo, "prod") == {
+        KEY: {"on": False, "endpoint": None, "users": users}
+    }
+    # A file with no provisioning is off everywhere, so a job made by hand is still found.
+    repo.applications[KEY].pop("provisioning")
+    repo.applications[KEY]["environments"]["dev"].pop("provisioning")
+    assert synchronization.wanted(repo, "dev") == {
+        KEY: {"on": False, "endpoint": None, "users": {}}
+    }
     repo.applications[KEY]["lifecycle"] = "retiring"
     assert synchronization.wanted(repo, "dev") == {}
 
@@ -190,7 +201,7 @@ def test_a_connected_tenant_with_no_job_gets_one_mapped_and_started():
     _, (todo, problems) = plan(Graph())
     assert problems == []
     assert actions(todo) == ["make", "map", "start"]
-    assert todo[1]["attributes"] == dict(sorted(USERS.items()))
+    assert sorted(todo[1]["sends"]["User"]["attributes"]) == sorted(USERS)
 
 
 def test_off_reads_only_the_jobs():
@@ -200,13 +211,19 @@ def test_off_reads_only_the_jobs():
     assert graph.calls == [("GET", "jobs")]
 
 
-def test_off_pauses_a_job_that_runs():
-    graph = Graph(jobs=[new_job("j1", state="Active", code="Active")])
+def test_off_pauses_the_jobs_that_run():
+    jobs = [new_job("j1", state="Active", code="Active"), new_job("j2")]
+    graph = Graph(jobs=jobs)
     found, (todo, _) = plan(graph, OFF)
-    assert actions(todo) == ["pause"]
+    assert todo == [{"key": KEY, "enterprise": SP, "provision": "pause", "jobs": ["j1"]}]
+    # A job that starts running after the plan is not in it, so the approval does not cover it.
+    graph.jobs["j2"]["schedule"]["state"] = "Active"
+    found, (now, _) = plan(graph, OFF)
+    assert now != todo
+    # And even when what deploy read differs, only what the plan names is changed.
     synchronization.apply(graph, found, todo, USERS)
-    assert graph.jobs["j1"]["schedule"]["state"] == "Paused"
-    assert plan(graph, OFF)[1] == ([], [])
+    assert graph.did("POST", "jobs/j1/pause")
+    assert not graph.did("POST", "jobs/j2/pause")
 
 
 def test_off_leaves_a_paused_job_alone():
@@ -220,12 +237,19 @@ def test_off_with_no_application_needs_nothing():
 @pytest.mark.parametrize(
     ("settings", "reason"),
     [
-        ({}, "entra-iac bootstrap dev provisioning"),
+        ({}, "entra-iac bootstrap dev provisioning --apply"),
         ({**CONNECTED, "Oauth2ClientSecret": ""}, "Entra has no secret"),
         ({**CONNECTED, "SyncAll": "true"}, "every user, not only those given access"),
         ({k: v for k, v in CONNECTED.items() if k != "SyncAll"}, "every user"),
         ({**CONNECTED, "SyncNotificationSettings": "{}"}, "limit on deletions is not 2"),
         ({**CONNECTED, "SyncNotificationSettings": "not json"}, "limit on deletions"),
+        ({**CONNECTED, "SyncNotificationSettings": "[]"}, "limit on deletions"),
+        ({**CONNECTED, "SkipOutOfScopeDeletions": "True"}, "enabled after their users lose"),
+        ({**CONNECTED, "SkipOutOfScopeDeletions": True}, "enabled after their users lose"),
+        ({**CONNECTED, "BaseAddress": "https://elsewhere.example/scim"}, "saved BaseAddress"),
+        ({**CONNECTED, "Oauth2TokenExchangeUri": "https://x/token"}, "Oauth2TokenExchangeUri"),
+        ({**CONNECTED, "Oauth2ClientId": "other"}, "saved Oauth2ClientId differ"),
+        ({k: v for k, v in CONNECTED.items() if k != "AuthenticationType"}, "AuthenticationType"),
         (
             {
                 **CONNECTED,
@@ -233,7 +257,7 @@ def test_off_with_no_application_needs_nothing():
                     {**synchronization.DELETIONS, "DeleteThresholdValue": 500}
                 ),
             },
-            "--new-secret",
+            "provisioning --apply",
         ),
         (
             {
@@ -252,15 +276,29 @@ def test_settings_the_pipeline_cannot_save_are_refused(settings, reason):
     assert any(reason in p for p in problems), problems
 
 
+@pytest.mark.parametrize("skip", ["False", "false", False, None])
+def test_out_of_scope_users_are_disabled_unless_told_otherwise(skip):
+    assert plan(Graph(settings={**CONNECTED, "SkipOutOfScopeDeletions": skip}))[1][1] == []
+
+
 def test_the_notification_email_setting_is_not_checked():
     quiet = {**synchronization.DELETIONS, "Enabled": True}
     settings = {**CONNECTED, "SyncNotificationSettings": json.dumps(quiet)}
     assert plan(Graph(settings=settings))[1][1] == []
 
 
-def test_a_secret_is_never_shown_in_a_problem():
-    graph = Graph(settings={**CONNECTED, "Oauth2ClientSecret": "s3cret", "SyncAll": "true"})
-    assert not any("s3cret" in p for p in plan(graph)[1][1])
+def test_no_saved_value_is_shown_in_a_problem():
+    graph = Graph(
+        settings={
+            **CONNECTED,
+            "Oauth2ClientSecret": "s3cret",
+            "SyncAll": "true",
+            "BaseAddress": "https://hidden.example/scim",
+        }
+    )
+    problems = plan(graph)[1][1]
+    assert len(problems) == 2
+    assert not any("s3cret" in p or "hidden.example" in p for p in problems)
 
 
 def test_no_application_yet_is_refused_where_provisioning_is_on():
@@ -273,14 +311,33 @@ def test_no_application_yet_is_refused_where_provisioning_is_on():
     ("users", "reason"),
     [
         ({**USERS, "nickName": "[mailNickname]"}, "no mapping to nickName"),
-        ({**USERS, "displayName": "[givenName]"}, "maps displayName from [displayName], not that"),
-        ({k: v for k, v in USERS.items() if k != "userName"}, "matched on userName"),
+        ({**USERS, "displayName": "[givenName]"}, "uses a different source for displayName"),
+        (
+            {k: v for k, v in USERS.items() if k != "userName"},
+            "must keep userName: accounts are matched on it",
+        ),
+        (
+            {k: v for k, v in USERS.items() if k != "active"},
+            "must keep active: Entra disables accounts with it",
+        ),
     ],
 )
 def test_a_file_cannot_write_its_own_mappings(users, reason):
-    _, (todo, problems) = plan(Graph(), {"on": True, "users": users})
+    _, (todo, problems) = plan(Graph(), {**ON, "users": users})
     assert todo == []
     assert any(reason in p for p in problems), problems
+
+
+def test_a_template_source_is_never_shown(monkeypatch):
+    # A constant in a source could name a person.
+    template = copy.deepcopy(TEMPLATE)
+    users = template["synchronizationRules"][0]["objectMappings"][1]["attributeMappings"]
+    users[1]["source"]["expression"] = '"someone@example.com"'
+    monkeypatch.setattr(
+        synchronization, "user_mapping", lambda schema: {"attributeMappings": users}
+    )
+    problems = synchronization.mapping_problems(template, USERS)
+    assert problems == ["the provisioning template uses a different source for displayName"]
 
 
 def test_two_jobs_are_refused():
@@ -295,6 +352,41 @@ def test_a_job_from_another_template_is_refused():
 
 
 # Changing
+
+
+def test_the_plan_names_what_each_change_acts_on():
+    _, (todo, _) = plan(Graph())
+    assert [c["enterprise"] for c in todo] == [SP] * 3
+    assert [c.get("job") for c in todo] == [None, None, None]  # The job is made by this release.
+    sends = todo[1]["sends"]
+    assert sends["Group"] == {"enabled": False}
+    assert sends["User"]["attributes"]["userName"] == [
+        "[userPrincipalName]",
+        1,
+        "Always",
+        "FlowWhenChanged",
+        "",
+    ]
+    _, (todo, _) = plan(Graph(jobs=[new_job("j1")]))
+    assert [(c["provision"], c["job"]) for c in todo] == [("map", "j1"), ("start", "j1")]
+
+
+def test_a_template_change_with_the_same_source_changes_the_plan(monkeypatch):
+    before = plan(Graph())[1][0]
+    template = copy.deepcopy(TEMPLATE)
+    user = template["synchronizationRules"][0]["objectMappings"][1]
+    user["attributeMappings"][1]["flowBehavior"] = "FlowAlways"
+    monkeypatch.setitem(globals(), "TEMPLATE", template)
+    assert plan(Graph())[1][0] != before
+
+
+def test_a_job_that_would_differ_from_the_plan_is_not_changed():
+    graph = Graph(jobs=[new_job("j1")])
+    found, (todo, _) = plan(graph)
+    todo[0]["sends"]["User"]["attributes"].pop("active")
+    with pytest.raises(ProvisioningError, match="other than the plan said"):
+        synchronization.apply(graph, found, todo, USERS)
+    assert not graph.did("PUT", "jobs/j1/schema")
 
 
 def test_a_new_job_is_tested_before_it_starts_and_then_matches_the_file():
@@ -408,7 +500,7 @@ def test_summaries_name_the_key_and_what_happens():
         f"provision {KEY}: send only the 4 user attributes its file lists, and no groups",
         f"provision {KEY}: test the connection, then start the job",
     ]
-    pause = synchronization.summary({"key": KEY, "provision": "pause"})
+    pause = synchronization.summary({"key": KEY, "provision": "pause", "jobs": ["j1"]})
     assert pause == f"provision {KEY}: pause its job, because provisioning is off here"
 
 
