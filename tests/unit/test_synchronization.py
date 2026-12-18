@@ -109,7 +109,10 @@ class Graph:
         if (method, rest) == ("POST", "jobs/validateCredentials"):
             assert body == {"templateId": "scim", "useSavedCredentials": True}
             if self.failures:
-                raise GraphError(self.failures.pop(0), b'{"error": {"code": "Failed"}}')
+                failure = self.failures.pop(0)
+                if failure == "timeout":  # Entra waited on the app longer than we waited.
+                    raise TimeoutError("The read operation timed out")
+                raise GraphError(failure, b'{"error": {"code": "Failed"}}')
             return {}
         job, _, action = rest.removeprefix("jobs/").partition("/")
         if (method, action) == ("GET", "schema"):
@@ -462,6 +465,22 @@ def test_a_slow_start_is_tested_again(waits):
     synchronization.apply(graph, found, todo, USERS)
     assert graph.jobs["j1"]["schedule"]["state"] == "Active"
     assert waits == [synchronization.PAUSE] * 2
+
+
+def test_a_test_that_times_out_while_the_app_starts_is_tried_again(waits):
+    graph = Graph(failures=["timeout", 400])
+    found, (todo, _) = plan(graph)
+    synchronization.apply(graph, found, todo, USERS)
+    assert graph.jobs["j1"]["schedule"]["state"] == "Active"
+    assert waits == [synchronization.PAUSE] * 2
+
+
+def test_a_test_that_never_finishes_never_starts_the_job(waits):
+    graph = Graph(failures=["timeout"] * synchronization.TRIES)
+    found, (todo, _) = plan(graph)
+    with pytest.raises(ProvisioningError, match="did not finish, so the job was not started"):
+        synchronization.apply(graph, found, todo, USERS)
+    assert not graph.did("POST", "jobs/j1/start")
 
 
 def test_a_broken_connection_never_starts_the_job(waits):

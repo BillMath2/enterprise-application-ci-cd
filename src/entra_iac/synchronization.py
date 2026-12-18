@@ -348,8 +348,11 @@ def apply(ask: Ask, found: Found, todo: list[dict], users: dict[str, str]) -> No
 
 
 def test(ask: Ask, base: str) -> None:
-    """Entra's own test of the saved connection. The app scales to zero, so a first failure can
-    be a slow start: the test is tried again, but only when Entra says it failed (HTTP 400)."""
+    """Entra's own test of the saved connection. It changes nothing, so it can be tried again.
+
+    The app scales to zero, so a first failure can be a slow start. It is tried again when Entra
+    says the test failed (HTTP 400), or does not answer in time because it is waiting for the app
+    to start (found in Dev). Any other refusal stops at once."""
     for attempt in range(1, TRIES + 1):
         try:
             ask(
@@ -362,5 +365,11 @@ def test(ask: Ask, base: str) -> None:
             if error.status != 400 or attempt == TRIES:
                 raise ProvisioningError(
                     f"the connection test failed, so the job was not started: {error}"
+                ) from None
+        except OSError:
+            if attempt == TRIES:
+                raise ProvisioningError(
+                    "the connection test did not finish, so the job was not started: "
+                    "Microsoft Graph did not answer in time"
                 ) from None
         sleep(PAUSE)
