@@ -14,7 +14,7 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`. `<address>`
 | 2 | [The endpoint](#2-the-endpoint) | ✅ Deployed in all three tenants; closed until a tenant is connected |
 | 3 | [Where accounts are kept](#3-where-accounts-are-kept) | ✅ Set up in all three tenants |
 | 4 | [How Entra signs in to it](#4-how-entra-signs-in-to-it) | ✅ Dev connected on December 17, 2026. Test and Prod are not yet |
-| 5 | [What the pipeline does](#5-what-the-pipeline-does) | ✅ Released on December 18, 2026: running in Dev; off in Test and Prod. A broken connection and its recovery drilled in Dev on December 19 |
+| 5 | [What the pipeline does](#5-what-the-pipeline-does) | ✅ Released on December 18, 2026: running in Dev; off in Test and Prod. A broken connection and its recovery, and the app's tokens, drilled in Dev on December 19 |
 | 6 | [Problems found, and how they were fixed](#6-problems-found-and-how-they-were-fixed) | Ongoing |
 
 **Decisions made with the engineer:**
@@ -236,6 +236,63 @@ The releases are runs `50415188355`, which failed as intended, and `50416228866`
 5. Start a release again. Dev's deploy starts the job.
 
 **Check:** section 5's check shows the job `Active`, and `<address>/scim` shows the same counts as before.
+
+**Tokens, in Dev, December 19, 2026.** These checks need a token held by someone other than Entra, which keeps its own. So for the drill, the app was connected to two secrets that existed only in the drill script's memory, and were never printed or written down. The job was paused first. Afterwards the setup script made a new secret that only Entra holds. Every request about accounts named only a test account the drill made, `token-drill@example.invalid`, which matches nobody in Entra. Times are UTC.
+
+| Step | Result |
+| --- | --- |
+| The app given drill secret A's hash (02:55) | A got a token once the app had restarted |
+| A token asked for with a wrong client identifier, with a wrong secret, and with the hash the app holds given as the secret. Secret A sent as a bearer token | All four refused with `401` |
+| Token T1, from secret A | Opened the endpoint. With it, a test account was made, disabled: the app showed 1 active, 1 disabled |
+| The app restarted with its settings unchanged, with `az containerapp revision restart` (02:56) | A new replica, and none of the old ones. T1 still opened the endpoint, and found the test account, still disabled. Still 1 active, 1 disabled |
+| The test account deleted with T1 | `204`. 1 active, 0 disabled |
+| The app given drill secret B's hash (02:57) | Once B got a token, T1 was refused with `401`, three times in a row. Token T2, from B, opened the endpoint |
+| The app's connection turned off, by removing its client identifier and hash (02:58) | T2 refused with `404`, three times. `/scim` showed `"connected": false`, with the accounts still counted |
+| `entra-iac bootstrap dev provisioning --apply` (02:59 to 03:00) | Found `the app has no secret to expect`, and made a new secret that only Entra holds: tested, saved, read back, and tested again |
+| A release, started by hand: run `50434989637` (03:01) | Dev tested the connection and started the job. Test and Prod had nothing to change. The job's cycles at 03:01 and 03:21 succeeded, with no error and no quarantine: 1 active, 0 disabled |
+
+"Refused at once" means from the first request that the app's new settings answer. While a new revision starts, the old one goes on answering with the old settings: here, for up to 40 seconds.
+
+A token is tied to the exact client identifier and hash it was issued under. If the very same settings were put back by hand, a token that had not expired would work again. The setup script always makes a new secret, so this does not happen in normal use.
+
+A first run, at 02:15, stopped at the restart. The drill's own script did not allow for Azure answering with an error while the app restarted. Its cleanup deleted the test account. After the fix, the run above started again from the beginning.
+
+**By hand,** as an administrator, in Dev only, with the job paused as in the drill above:
+
+1. With `$group` from section 3, run the first five lines of section 4's block, then give the app the hash:
+
+   ```powershell
+   az containerapp update --name service-desk --resource-group $group --set-env-vars "IDAC_SCIM_SECRET_HASH=$hash" --output none
+   ```
+
+2. Get a token, and use it. A refusal shows as an error with its status, such as `(401) Unauthorized`.
+
+   ```powershell
+   $form = @{ grant_type = "client_credentials"; client_id = "service-desk-scim"; client_secret = $secret }
+   $token = (Invoke-RestMethod -Method Post -Uri "<address>/scim/token" -Body $form).access_token
+   $headers = @{ Authorization = "Bearer $token" }
+   $filter = [uri]::EscapeDataString('userName eq "token-drill@example.invalid"')
+   Invoke-RestMethod -Uri "<address>/scim/Users?filter=$filter" -Headers $headers
+   ```
+
+3. Make the test account, disabled:
+
+   ```powershell
+   $body = '{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"token-drill@example.invalid","active":false}'
+   $made = Invoke-RestMethod -Method Post -Uri "<address>/scim/Users" -Headers $headers -ContentType "application/scim+json" -Body $body
+   ```
+
+4. Restart the app, then run step 2's last line again. It still finds the account, disabled.
+
+   ```powershell
+   $revision = az containerapp show --name service-desk --resource-group $group --query properties.latestReadyRevisionName --output tsv
+   az containerapp revision restart --name service-desk --resource-group $group --revision $revision
+   ```
+
+5. Delete the test account: `Invoke-RestMethod -Method Delete -Uri "<address>/scim/Users/$($made.id)" -Headers $headers`.
+6. Keep the token with `$old = $headers`. Run step 1 again, for a new secret, and repeat step 2's first three lines until the new secret gets a token. Then `Invoke-RestMethod -Uri "<address>/scim/Users?filter=$filter" -Headers $old` is refused with `401`.
+7. Turn the connection off: `az containerapp update --name service-desk --resource-group $group --remove-env-vars IDAC_SCIM_CLIENT IDAC_SCIM_SECRET_HASH --output none`. Once `<address>/scim` shows `"connected": false`, every token is refused with `404`.
+8. Clear the secrets and tokens: `Remove-Variable secret, bytes, form, token, headers, old`. Then run `entra-iac bootstrap dev provisioning --apply`, and start a release to start the job.
 
 **Permission.** `idac-read` gains `Synchronization.Read.All` in each tenant, through `entra-iac bootstrap <env> identities`; granted in all three tenants on December 18, 2026. Microsoft documents it for reading jobs, schemas, and templates. Microsoft documents no permission for reading the saved settings, only for saving them. Dev's first plan, signed in as `idac-read`, read and checked them, so `Synchronization.Read.All` is enough. If Graph ever refuses, the plan stops before anything changes, and says `HTTP 403`. `idac-deploy` needs nothing new: Microsoft documents `Application.ReadWrite.OwnedBy` for every request it makes here.
 
