@@ -55,6 +55,6 @@ The job and the saved settings stay in Entra. To connect again, start at the top
 
 ## Never do this
 
-- **Never save the settings in the admin center.** Each save replaces every setting, and one left out is lost. Change them only with the setup script.
+- **Never save part of the settings through Graph.** Each save replaces them all, and a setting left out is lost, the secret included. Use the setup script. To rebuild without it, follow section 4 of the [Phase 5 guide](../phases/phase-5-guide.md#4-how-entra-signs-in-to-it), which enters every setting in the admin center at once.
 - **Never turn on provisioning for everyone in the tenant, or for groups.** A release stops if everyone is in scope, and turns groups off again.
 - **Never put the secret anywhere,** not even to test it. If you need a token for a test, use the drill in the [Phase 5 guide](../phases/phase-5-guide.md#5-what-the-pipeline-does), which makes its own secrets and replaces them at the end.

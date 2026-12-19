@@ -137,7 +137,16 @@ The secret is never printed, written to a file, or passed to another program. If
 
 Once a tenant is connected, `--apply` only tests the connection. If that test fails, nothing is changed, because Entra does not say whether the secret is wrong or something is down. Try again later, and replace the secret if it still fails.
 
-**By hand,** as an administrator, in each tenant, with `$group` from section 3:
+**By hand,** as an administrator, in each tenant, with `$group` from section 3.
+
+First, check which image the app runs. This sign-in needs `29d085f`, the commit that last changed the app, or a later one that `sample-image.yml` has built. An app set up before December 16, 2026 runs `1bf4a21`, which cannot be connected. Move it if it is older:
+
+```powershell
+az containerapp show --name service-desk --resource-group $group --query "properties.template.containers[0].image" --output tsv
+az containerapp update --name service-desk --resource-group $group --image ghcr.io/billmath2/service-desk-sample:29d085f00986e0fee03ab9782e140f78d226927e --output none
+```
+
+Then make the secret and give the app its hash:
 
 ```powershell
 $bytes = New-Object byte[] 32
@@ -300,6 +309,8 @@ A first run, at 02:15, stopped at the restart. The drill's own script did not al
 **Test, December 19, 2026.** Pull request 56 named Test's endpoint. In its release, run `50494229638`, Test's plan listed the same three changes as Dev's first. Deploy made them, with no approval needed in Test, and verify read back the same line as Dev's. Dev had nothing to change, and Prod verified `provisioning is off here; it has no job`. An administrator then gave test1 the `User` role in Test at 13:46 UTC; nobody else is assigned. The job's next cycle began at 14:03:24 UTC and succeeded in two seconds, with one user in scope and one exported. Test's app, which had held no accounts, then showed 1 active and 0 disabled. The job stayed `Active`, with no error and no quarantine. test2 was never given access.
 
 **Permission.** `idac-read` gains `Synchronization.Read.All` in each tenant, through `entra-iac bootstrap <env> identities`; granted in all three tenants on December 18, 2026. Microsoft documents it for reading jobs, schemas, and templates. Microsoft documents no permission for reading the saved settings, only for saving them. Dev's first plan, signed in as `idac-read`, read and checked them, so `Synchronization.Read.All` is enough. If Graph ever refuses, the plan stops before anything changes, and says `HTTP 403`. `idac-deploy` needs nothing new: Microsoft documents `Application.ReadWrite.OwnedBy` for every request it makes here.
+
+**By hand,** as an administrator, in each tenant: go to **App registrations > idac-read > API permissions > Add a permission > Microsoft Graph > Application permissions**, tick `Synchronization.Read.All`, and select **Add permissions**. Then select **Grant admin consent**. Leave its other permissions as they are. **Check:** Phase 3's check of `idac-read` ([Phase 3 guide](phase-3-guide.md)) now shows three permissions, and nothing else: `9a5d68dd-52b0-4cc2-bd40-abcf44ac3a30`, `7ab1d382-f21e-4acd-a863-ba3e13f7da61`, and `5ba43d2f-fa88-4db2-bd1c-a67c5f0fb1ce`, which is `Synchronization.Read.All`.
 
 **By hand,** as an administrator, in each tenant that is on:
 
