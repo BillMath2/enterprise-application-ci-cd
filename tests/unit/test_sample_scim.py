@@ -304,11 +304,18 @@ def test_the_secret_may_also_come_in_the_form(start):
     assert (status, told["token_type"], told["expires_in"]) == (200, "Bearer", 3600)
 
 
-def test_a_token_lasts_an_hour_and_is_then_forgotten(entra, table):
+def test_a_token_lasts_an_hour_and_is_then_forgotten(start, table):
+    entra = start()
     gate = entra.module.ACCOUNTS.gate
-    gate.now = lambda: time.time() + 3599
+    # A fixed clock, part way through a second, so that the expiry the app records is cut to
+    # a whole second below an hour later. Reading the real clock made the test depend on timing.
+    gate.now = lambda: 1_000_000.75
+    entra.sign_in()
+    [record] = table.held("token")
+    assert record["expires"] == 1_003_600
+    gate.now = lambda: record["expires"] - 1
     assert entra.send("GET", "/scim/Users")[0] == 200
-    gate.now = lambda: time.time() + 3601
+    gate.now = lambda: record["expires"]
     assert entra.send("GET", "/scim/Users")[0] == 401
     entra.ask()
     assert len(table.held("token")) == 1
