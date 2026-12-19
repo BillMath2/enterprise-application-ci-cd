@@ -1,6 +1,6 @@
 # Phase 5: what was built, and how to build it by hand
 
-**Built and tested.** Everything in Phase 5 is built, and every item on its done-when list was met: see section 7. Codex's review comes next.
+**Signed off on December 19, 2026.** Everything in Phase 5 is built and tested, and every item on its done-when list was met: see section 7. Codex reviewed it in two rounds, and all three of its findings were fixed: see section 6.
 
 Phase 5 makes Entra create, update, disable, and delete accounts in the sample app, over SCIM 2.0. `service-desk-scim` is the application that does it, because Microsoft does not support provisioning for an ordinary app registration such as `service-desk`. Use this guide to review what was done, or to rebuild it without the scripts. It builds on the [Phase 0](phase-0-guide.md) to [Phase 4](phase-4-guide.md) guides, whose values are used here too.
 
@@ -342,6 +342,9 @@ One job, scheduled `Active`, every `PT40M`; `Group` off; `User` on with 8 attrib
 | Entra's connection test failed in Dev with `401`, although the secret was right | The settings did not name the method, so Entra called the endpoint with no token | `AuthenticationType` is saved with the other settings, and compared with them |
 | Entra's test failed just after a secret was replaced | Entra went on using the old secret for some seconds. It worked again within 25 | The script tries that test again for up to two minutes |
 | The rehearsal in Dev stopped at the connection test, with the job made and mapped but not started | The app had scaled to zero. Entra's test waited for it to start, longer than the pipeline's 30 seconds | A test that does not answer in time is tried again, like one that fails. It changes nothing, so trying again is safe |
+| A test of a token's expiry could fail by chance (found by Codex) | It read the real clock after the token was issued, and the app cuts the expiry to a whole second | The test fixes the clock first, then checks one second before the recorded expiry and at it |
+| The by-hand steps did not move an older app to the image with this sign-in, or give `idac-read` its new permission (found by Codex) | Only the setup scripts did both | Sections 4 and 5 now include them, with checks |
+| The runbook said never to save the settings in the admin center, which the guide's by-hand steps do (found by Codex) | The rule was written for Graph, where a partial save loses the rest | The rule is now never to save part of the settings through Graph |
 
 ## 7. What Phase 5 proved
 

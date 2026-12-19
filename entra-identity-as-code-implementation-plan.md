@@ -509,7 +509,7 @@ If Microsoft later offers federation for these applications, only the app's chec
 - Accounts, their disabled state, and a valid token survive a restart of the app. (Passed December 19, 2026 in Dev.)
 - Results are checked in the target system. A successful Graph call is not enough. (Every result was read from the app.)
 - A replaced secret and a paused job are both recovered. Replacing the secret, or turning the connection off in the app, refuses at once every token already issued. (Passed December 19, 2026 in Dev, in two drills.)
-- The [Phase 5 guide](docs/phases/phase-5-guide.md) is complete, and Codex has reviewed everything built in this phase and signed off.
+- The [Phase 5 guide](docs/phases/phase-5-guide.md) is complete, and Codex has reviewed everything built in this phase and signed off. (Signed off December 19, 2026, after two rounds. Its three findings were fixed; none was a blocker. The largest: the guide's by-hand steps did not move an older sample app to the image with this sign-in, or give `idac-read` its new permission.)
 
 **Evidence:** attribute mapping, lifecycle results, target account state, and an operations runbook. All are in the [Phase 5 guide](docs/phases/phase-5-guide.md) and the [provisioning runbook](docs/runbooks/provisioning.md).
 
