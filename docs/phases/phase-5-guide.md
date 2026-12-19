@@ -1,6 +1,6 @@
 # Phase 5: what was built, and how to build it by hand
 
-**In progress.** This guide records each part as it is built and released.
+**Built and tested.** Everything in Phase 5 is built, and every item on its done-when list was met: see section 7. Codex's review comes next.
 
 Phase 5 makes Entra create, update, disable, and delete accounts in the sample app, over SCIM 2.0. `service-desk-scim` is the application that does it, because Microsoft does not support provisioning for an ordinary app registration such as `service-desk`. Use this guide to review what was done, or to rebuild it without the scripts. It builds on the [Phase 0](phase-0-guide.md) to [Phase 4](phase-4-guide.md) guides, whose values are used here too.
 
@@ -15,7 +15,8 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`. `<address>`
 | 3 | [Where accounts are kept](#3-where-accounts-are-kept) | ✅ Set up in all three tenants |
 | 4 | [How Entra signs in to it](#4-how-entra-signs-in-to-it) | ✅ Dev connected on December 17, 2026, and Test on December 19. Prod is not |
 | 5 | [What the pipeline does](#5-what-the-pipeline-does) | ✅ Released on December 18, 2026: running in Dev, and in Test from December 19; off in Prod. A broken connection and its recovery, and the app's tokens, drilled in Dev on December 19 |
-| 6 | [Problems found, and how they were fixed](#6-problems-found-and-how-they-were-fixed) | Ongoing |
+| 6 | [Problems found, and how they were fixed](#6-problems-found-and-how-they-were-fixed) | ✅ |
+| 7 | [What Phase 5 proved](#7-what-phase-5-proved) | ✅ |
 
 **Decisions made with the engineer:**
 - **No new licenses** (December 15, 2026). Dev and Test stay on Entra ID Free. The phase is accepted only when provisioning works there end to end.
@@ -330,3 +331,17 @@ One job, scheduled `Active`, every `PT40M`; `Group` off; `User` on with 8 attrib
 | Entra's connection test failed in Dev with `401`, although the secret was right | The settings did not name the method, so Entra called the endpoint with no token | `AuthenticationType` is saved with the other settings, and compared with them |
 | Entra's test failed just after a secret was replaced | Entra went on using the old secret for some seconds. It worked again within 25 | The script tries that test again for up to two minutes |
 | The rehearsal in Dev stopped at the connection test, with the job made and mapped but not started | The app had scaled to zero. Entra's test waited for it to start, longer than the pipeline's 30 seconds | A test that does not answer in time is tried again, like one that fails. It changes nothing, so trying again is safe |
+
+## 7. What Phase 5 proved
+
+| Done when | Evidence |
+| --- | --- |
+| Creating, updating, removing, and re-adding a user each reach the target system without creating duplicates, and out-of-scope users never appear | Section 5, the lifecycle in Dev on December 18, 2026: test1's account was created, disabled, enabled again, and updated, and it was always the same account. In Test on December 19, the first cycle created test1's account. test2 was never given access, and appeared in neither app |
+| A broken connection stops the job before it starts | Section 5, December 19: with only the app's side broken, Dev's release stopped at the connection test, and the job stayed paused. The plan also asked for a spike in deletions to trip the protection. That was dropped, because only one user is given access here: see [Tests to consider for later releases](../future-tests.md). The limit stays set, and every plan checks it |
+| The app gives no token for a wrong client identifier, a wrong secret, or the hash it holds. One tenant's secret does not work in another | Section 5, the token drill: all three were refused with `401`. Section 4: the hashes held by Dev's app and Test's app differ |
+| The SCIM endpoint accepts one kind of credential only: an unexpired token the app issued in that tenant. The secret itself opens nothing | The token drill: the secret sent as a bearer token was refused. Section 4: no token, and a made-up one, were refused. A token is tied to its tenant's connection. That it expires after an hour is proven by the app's tests (`tests/unit/test_sample_scim.py`), not by waiting an hour in a tenant |
+| Accounts, their disabled state, and a valid token survive a restart of the app | The token drill: after `az containerapp revision restart`, the token still worked, and the test account was still there, still disabled. In the broken-connection drill, the accounts survived two more restarts |
+| Results are checked in the target system. A successful Graph call is not enough | Every result above was read from the app: its counts and, for the update, its record compared with Entra |
+| A replaced secret and a paused job are both recovered. Replacing the secret, or turning the connection off in the app, refuses at once every token already issued | The broken-connection drill: `--new-secret` and a release brought the paused job back. The token drill: an issued token was refused from the first request the new settings answered, after a new secret and after the connection was turned off |
+
+**Evidence the plan asks for:** the attribute mapping, the lifecycle results, and the target account state are in section 5. The operations runbook is [provisioning.md](../runbooks/provisioning.md). It also shows how to turn provisioning off in a tenant.

@@ -502,16 +502,16 @@ If Microsoft later offers federation for these applications, only the app's chec
 
 **Done when**
 
-- Creating, updating, removing, and re-adding a user each reach the target system without creating duplicates, and out-of-scope users never appear.
-- A broken connection stops the job before it starts. (A spike in deletions tripping the protection was dropped on December 19, 2026, and listed in [Tests to consider for later releases](docs/future-tests.md). The limit stays set, and every plan checks it.)
-- The app gives no token for a wrong client identifier, a wrong secret, or the hash it holds. One tenant's secret does not work in another.
-- The SCIM endpoint accepts one kind of credential only: an unexpired token the app issued in that tenant. The secret itself opens nothing.
-- Accounts, their disabled state, and a valid token survive a restart of the app.
-- Results are checked in the target system. A successful Graph call is not enough.
-- A replaced secret and a paused job are both recovered. Replacing the secret, or turning the connection off in the app, refuses at once every token already issued.
-- The Phase 5 guide is complete, and Codex has reviewed everything built in this phase and signed off.
+- Creating, updating, removing, and re-adding a user each reach the target system without creating duplicates, and out-of-scope users never appear. (Passed December 18, 2026 in Dev, on the job's scheduled cycles, with the same account throughout; and December 19 in Test, where the first cycle created the account. The user never given access appeared in neither app.)
+- A broken connection stops the job before it starts. (Passed December 19, 2026 in Dev: with only the app's side broken, the release stopped at the connection test, and the job stayed paused. A spike in deletions tripping the protection was dropped on December 19, 2026, and listed in [Tests to consider for later releases](docs/future-tests.md). The limit stays set, and every plan checks it.)
+- The app gives no token for a wrong client identifier, a wrong secret, or the hash it holds. One tenant's secret does not work in another. (Passed December 19, 2026: all three refused in Dev, and the hashes held by Dev's and Test's apps differ.)
+- The SCIM endpoint accepts one kind of credential only: an unexpired token the app issued in that tenant. The secret itself opens nothing. (Passed in Dev: the secret as a bearer token, no token, and a made-up one were refused. A token's expiry after an hour is proven by the app's tests.)
+- Accounts, their disabled state, and a valid token survive a restart of the app. (Passed December 19, 2026 in Dev.)
+- Results are checked in the target system. A successful Graph call is not enough. (Every result was read from the app.)
+- A replaced secret and a paused job are both recovered. Replacing the secret, or turning the connection off in the app, refuses at once every token already issued. (Passed December 19, 2026 in Dev, in two drills.)
+- The [Phase 5 guide](docs/phases/phase-5-guide.md) is complete, and Codex has reviewed everything built in this phase and signed off.
 
-**Evidence:** attribute mapping, lifecycle results, target account state, and an operations runbook.
+**Evidence:** attribute mapping, lifecycle results, target account state, and an operations runbook. All are in the [Phase 5 guide](docs/phases/phase-5-guide.md) and the [provisioning runbook](docs/runbooks/provisioning.md).
 
 ### Phase 6 — Conditional Access policies
 

@@ -107,6 +107,35 @@ The sample app in each tenant serves both protocols, from one container on Azure
 
 Each application's own check runs after every release, in each tenant, without signing anyone in. Signing in as a person is tested by hand, because automating it would mean weakening MFA. The [Phase 4 guide](phases/phase-4-guide.md) shows each sign-in step by step, and the [rollover runbook](runbooks/rotate-a-saml-certificate.md) shows how `saml-demo`'s certificate is replaced without a failed sign-in.
 
+## Provisioning
+
+`service-desk-scim` keeps the sample app's accounts in step with who is given access to it, over SCIM 2.0. Provisioning is on in Dev and Test, and off in Prod.
+
+```mermaid
+flowchart LR
+  subgraph T["Entra, in one tenant"]
+    J["service-desk-scim's provisioning job<br/>made, mapped, tested and started by idac-deploy"]
+    S["Its saved settings: endpoint, scope, deletion limit,<br/>and a secret that only Entra holds"]
+  end
+  subgraph A["Sample app, in the same tenant"]
+    TK["/scim/token"]
+    US["/scim/Users"]
+    TB[("Table Storage<br/>accounts, and the hashes of tokens")]
+  end
+  S -.- J
+  J -->|"1. client identifier and secret"| TK
+  TK -->|"2. a token that lasts an hour"| J
+  J -->|"3. create, update and disable accounts, with the token"| US
+  TK --> TB
+  US --> TB
+```
+
+- **What is sent.** Only users given access, with the 8 attributes the file lists, and no groups. An account is disabled, not deleted, when its user loses access. A cycle that would remove more than 2 accounts stops instead.
+- **How Entra signs in.** With a client identifier and a secret, for a token that lasts an hour. Each tenant has its own secret. An administrator's setup makes it, Entra holds it and never shows it, and the app keeps only its hash. This is the project's one stored secret: Entra does not offer workload identity federation for a custom application's provisioning. It belongs to the provisioning settings, not to any identity or application, so the tenant's rule against client secrets does not cover it.
+- **What the pipeline does.** It never saves the connection. Every plan checks the saved settings, and deploy starts a job only after Entra's connection test passes.
+
+The [Phase 5 guide](phases/phase-5-guide.md) shows each part step by step, and the [provisioning runbook](runbooks/provisioning.md) shows how to connect a tenant, replace its secret, and recover a job.
+
 ## Trust
 
 A job asks GitHub for a token, and Entra exchanges it for one of its own only if every value below matches. There are nine trusts: three identities in each of the three tenants.
@@ -162,5 +191,5 @@ No identity holds a directory role, a client secret, or a certificate, and the t
 ## Where to read more
 
 - [Threat model](threat-model.md) and [decisions](decisions/)
-- [Phase 0](phases/phase-0-guide.md), [Phase 1](phases/phase-1-guide.md), [Phase 2](phases/phase-2-guide.md), and [Phase 3](phases/phase-3-guide.md) guides, with every step by hand
-- [Setup](../bootstrap/README.md), and the runbooks for an [interrupted release](runbooks/interrupted-release.md), [taking over an existing application](runbooks/import-an-application.md), and [revoking a permission](runbooks/revoke-a-permission.md)
+- [Phase 0](phases/phase-0-guide.md), [Phase 1](phases/phase-1-guide.md), [Phase 2](phases/phase-2-guide.md), [Phase 3](phases/phase-3-guide.md), [Phase 4](phases/phase-4-guide.md), and [Phase 5](phases/phase-5-guide.md) guides, with every step by hand
+- [Setup](../bootstrap/README.md), and the runbooks for an [interrupted release](runbooks/interrupted-release.md), [taking over an existing application](runbooks/import-an-application.md), [revoking a permission](runbooks/revoke-a-permission.md), [rotating a SAML certificate](runbooks/rotate-a-saml-certificate.md), and [provisioning](runbooks/provisioning.md)

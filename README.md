@@ -14,7 +14,7 @@ The diagram shows the finished design. The status below shows what exists today.
 
 | Built | Planned |
 | --- | --- |
-| Manifests for the three tenants and three applications | Everything in phases 5 to 10 |
+| Manifests for the three tenants and three applications | Everything in phases 6 to 10 |
 | Schemas and safety checks, with tests | |
 | Pull request checks that never sign in to a tenant | |
 | Private storage and three identities with no passwords, in each tenant | |
@@ -30,6 +30,7 @@ The diagram shows the finished design. The status below shows what exists today.
 | A sample app in each tenant that signs in with no secret and shows what its grants allow | |
 | Sign-in with OIDC and SAML in each tenant, tested by hand: a person given access gets in, and one without is refused | |
 | SAML signing certificates replaced in three steps, without a failed sign-in | |
+| Accounts provisioned into the sample app over SCIM, in Dev and Test, by a job the pipeline makes, tests and starts, with a secret only Entra holds | |
 
 Every merge to `main` starts promotion through Dev, Test and Prod. Each tenant must verify, and pass each application's own checks, before the next starts. A Prod deployment that changes resources requires the owner's approval, and so does a change to permissions in Test or Prod; a release with nothing to change skips both.
 
