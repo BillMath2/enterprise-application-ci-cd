@@ -14,7 +14,7 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`. `<address>`
 | 2 | [The endpoint](#2-the-endpoint) | ✅ Deployed in all three tenants; closed until a tenant is connected |
 | 3 | [Where accounts are kept](#3-where-accounts-are-kept) | ✅ Set up in all three tenants |
 | 4 | [How Entra signs in to it](#4-how-entra-signs-in-to-it) | ✅ Dev connected on December 17, 2026. Test and Prod are not yet |
-| 5 | [What the pipeline does](#5-what-the-pipeline-does) | ✅ Released on December 18, 2026: running in Dev; off in Test and Prod |
+| 5 | [What the pipeline does](#5-what-the-pipeline-does) | ✅ Released on December 18, 2026: running in Dev; off in Test and Prod. A broken connection and its recovery drilled in Dev on December 19 |
 | 6 | [Problems found, and how they were fixed](#6-problems-found-and-how-they-were-fixed) | Ongoing |
 
 **Decisions made with the engineer:**
@@ -206,6 +206,36 @@ The file can only keep the template's own mappings: a source different from the 
 | The suffix removed (19:31) | 19:49 | 1 in scope, 1 exported | The same account, as before |
 
 test2 was never given access and never appeared: the app has only ever held one account. For the update, an administrator was given **Storage Table Data Reader** on the app's `scim` table alone, for the length of the test, and then had it removed. A script compared each attribute of the app's record with test1 in Entra and printed only whether it matched, never a value. Every attribute matched before the change. After the change, `displayName` carried the suffix on the same account, and after the undo it matched again. test1 has no given name, surname, or email in Entra, so Entra sent none, and the app kept none. Everything changed for the test was put back.
+
+**A broken connection, and its recovery, in Dev, December 19, 2026.** Only the app's side was broken. Entra's saved settings stayed exactly as the setup script saves them, so the pipeline's checks of them passed, and only the live connection test could catch it. The release had to stop before starting the job, and the repair had to bring the job back with no second account.
+
+| Step (time UTC) | By | Result |
+| --- | --- | --- |
+| The job paused (00:01) | Administrator, through Graph | `Paused`. Paused first, so that no scheduled cycle met the broken connection |
+| The app given the hash of a random secret, thrown away at once (00:02) | Administrator, `az containerapp update` | The app refuses the secret Entra holds. It restarted as a new revision, still with 1 active account and 0 disabled |
+| A release, started by hand (00:04) | The pipeline | Dev's plan: `test the connection, then start the job`. Deploy, after six tries ten seconds apart: `the connection test failed, so the job was not started: Microsoft Graph answered HTTP 400 CredentialValidationUnavailable`. Verify stopped, and Test and Prod did not run. The job stayed `Paused` |
+| `entra-iac bootstrap dev provisioning --apply` (00:10) | Administrator | Changed nothing, and said why: `the settings are right, but the connection test failed ... replace the secret with --new-secret` |
+| `entra-iac bootstrap dev provisioning --apply --new-secret` (00:10 to 00:11) | Administrator | A new secret on both sides, tested by Entra before it was saved, then read back and tested again. The app restarted again, still with 1 active and 0 disabled |
+| A release, started by hand (00:12) | The pipeline | Deploy tested the connection and started the job. Verify: `its job runs (PT40M) and stops above 2 deletions`. Test and Prod had nothing to change |
+| The job's cycles (00:13 and 00:33) | Entra | Both succeeded. The job `Active`, with no error and no quarantine. The app: 1 active, 0 disabled, the same single account |
+
+The releases are runs `50415188355`, which failed as intended, and `50416228866`, in the repository's public Actions list. Neither cycle had anything to send: a cycle counts only users who changed since the one before. The new secret was proven by Entra's connection test, which gets a token from the app and then uses it to look for an account, and which passed three times. Accounts survived both restarts. No account was disabled then, so whether a disabled one survives a restart is still to be shown.
+
+**By hand,** as an administrator, in Dev only:
+
+1. Pause the job: **Enterprise apps > service-desk-scim > Provisioning > Stop provisioning**.
+2. Break the app's side. With `$group` from section 3, run the first five lines of section 4's block, which make a secret and its hash. Then:
+
+   ```powershell
+   az containerapp update --name service-desk --resource-group $group --set-env-vars "IDAC_SCIM_SECRET_HASH=$hash" --output none
+   Remove-Variable secret, bytes
+   ```
+
+3. Start a release: **Actions > Release > Run workflow**, on `main`. Dev's deploy fails at the connection test, and the job stays paused.
+4. Run `entra-iac bootstrap dev provisioning --apply`. When it says the test failed, run it again with `--apply --new-secret`.
+5. Start a release again. Dev's deploy starts the job.
+
+**Check:** section 5's check shows the job `Active`, and `<address>/scim` shows the same counts as before.
 
 **Permission.** `idac-read` gains `Synchronization.Read.All` in each tenant, through `entra-iac bootstrap <env> identities`; granted in all three tenants on December 18, 2026. Microsoft documents it for reading jobs, schemas, and templates. Microsoft documents no permission for reading the saved settings, only for saving them. Dev's first plan, signed in as `idac-read`, read and checked them, so `Synchronization.Read.All` is enough. If Graph ever refuses, the plan stops before anything changes, and says `HTTP 403`. `idac-deploy` needs nothing new: Microsoft documents `Application.ReadWrite.OwnedBy` for every request it makes here.
 
