@@ -13,8 +13,8 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`. `<address>`
 | 1 | [What Phase 5 found out first](#1-what-phase-5-found-out-first) | ✅ Answered in Dev |
 | 2 | [The endpoint](#2-the-endpoint) | ✅ Deployed in all three tenants; closed until a tenant is connected |
 | 3 | [Where accounts are kept](#3-where-accounts-are-kept) | ✅ Set up in all three tenants |
-| 4 | [How Entra signs in to it](#4-how-entra-signs-in-to-it) | ✅ Dev connected on December 17, 2026. Test and Prod are not yet |
-| 5 | [What the pipeline does](#5-what-the-pipeline-does) | ✅ Released on December 18, 2026: running in Dev; off in Test and Prod. A broken connection and its recovery, and the app's tokens, drilled in Dev on December 19 |
+| 4 | [How Entra signs in to it](#4-how-entra-signs-in-to-it) | ✅ Dev connected on December 17, 2026, and Test on December 19. Prod is not |
+| 5 | [What the pipeline does](#5-what-the-pipeline-does) | ✅ Released on December 18, 2026: running in Dev, and in Test from December 19; off in Prod. A broken connection and its recovery, and the app's tokens, drilled in Dev on December 19 |
 | 6 | [Problems found, and how they were fixed](#6-problems-found-and-how-they-were-fixed) | Ongoing |
 
 **Decisions made with the engineer:**
@@ -105,7 +105,7 @@ az containerapp update --name service-desk --resource-group $group --set-env-var
 
 ## 4. How Entra signs in to it
 
-✅ **Dev was connected on December 17, 2026,** with the command below, on its first run. Test and Prod are not connected yet, and their endpoints stay closed. Entra uses the OAuth2 client credentials grant (`samples/service-desk/scim_token.py`):
+✅ **Dev was connected on December 17, 2026,** with the command below, on its first run. Test was connected the same way on December 19, 2026. Prod is not connected, and its endpoint stays closed. Entra uses the OAuth2 client credentials grant (`samples/service-desk/scim_token.py`):
 
 1. Entra's provisioning service asks `POST /scim/token` for a token, with a client identifier and a secret.
 2. The app compares them with its settings. It holds only the secret's hash, so nothing in its settings or its table gives anyone a credential that works.
@@ -160,9 +160,11 @@ Then, in the admin center:
 
 **Dev, December 17, 2026.** The preview showed the one missing piece, and `--apply` passed Entra's test with the new secret and again with the saved settings. Read back afterwards: the seven settings in the table, plus the token Entra keeps for itself (`Oauth2AccessToken`, shown only as `*`, and the time it was made). Nobody was assigned and there was no job, so no account was made. `/scim/Users` answered `401` with no token and with a made-up one.
 
+**Test, December 19, 2026.** Test's app still ran an image from before this sign-in, so `entra-iac bootstrap test sample-app --apply` first moved it to the one Dev runs, `29d085f`. Nothing else in its setup changed. Then `--apply` here passed Entra's test with Test's own new secret, and again with the saved settings. The hashes held by Dev's app and Test's app were compared, printing only whether they matched. They differ, so neither tenant's secret opens the other's app. Prod's app still runs the earlier image, `1bf4a21`, and its endpoint stays closed.
+
 ## 5. What the pipeline does
 
-✅ **Released on December 18, 2026** (pull request 49). Running in Dev; off in Test and Prod. The pipeline makes the provisioning job, chooses what it sends, tests the connection, and only then starts it (`src/entra_iac/synchronization.py`). It never saves the connection settings, because Entra replaces all of them on each save: it checks them instead.
+✅ **Released on December 18, 2026** (pull request 49). Running in Dev, and in Test from December 19, 2026 (pull request 56); off in Prod. The pipeline makes the provisioning job, chooses what it sends, tests the connection, and only then starts it (`src/entra_iac/synchronization.py`). It never saves the connection settings, because Entra replaces all of them on each save: it checks them instead.
 
 **What is sent.** `applications/service-desk-scim.json` lists the user attributes to send, each with its source as Entra's `scim` template writes it. The template maps 22. The pipeline keeps the 8 the app keeps, and removes the rest, because the app refuses an update to an attribute it does not know:
 
@@ -179,7 +181,7 @@ Then, in the admin center:
 
 The file can only keep the template's own mappings: a source different from the template's is refused, and so is an attribute the template does not map. The refusal names only the attribute, because a source can hold a constant such as a name. Groups are never sent. Who is provisioned, and the limit on deletions, cannot be set in the file at all. The schema has no place for them, so a file cannot widen the scope or turn the protection off.
 
-**Where.** Each environment turns provisioning on by naming its endpoint, `"provisioning": "<address>/scim"`. No two environments may name the same one, so a Dev run cannot reach Prod's accounts. Dev is on. Test and Prod are off until they are connected (section 4). Off, the pipeline makes no job, and pauses any that runs. That includes any active application made from the non-gallery template whose file has no provisioning at all, so a job made by hand is still found.
+**Where.** Each environment turns provisioning on by naming its endpoint, `"provisioning": "<address>/scim"`. No two environments may name the same one, so a Dev run cannot reach Prod's accounts. Dev and Test are on. Prod is off until it is connected (section 4). Off, the pipeline makes no job, and pauses any that runs. That includes any active application made from the non-gallery template whose file has no provisioning at all, so a job made by hand is still found.
 
 **The settings the pipeline checks but never saves:** a secret is saved; the method, `BaseAddress`, token address, and client identifier are those of the endpoint the file names; only users given access are provisioned; accounts are disabled when their users lose access (`SkipOutOfScopeDeletions` is not on); and deletion protection is on with a limit of 2. A refusal names the setting, never its value, and points to `entra-iac bootstrap <env> provisioning --apply`. That command notices each of these too, and puts them right with a new secret: its save replaces every setting, so `SkipOutOfScopeDeletions`, which it never saves, is turned off.
 
@@ -293,6 +295,8 @@ A first run, at 02:15, stopped at the restart. The drill's own script did not al
 6. Keep the token with `$old = $headers`. Run step 1 again, for a new secret, and repeat step 2's first three lines until the new secret gets a token. Then `Invoke-RestMethod -Uri "<address>/scim/Users?filter=$filter" -Headers $old` is refused with `401`.
 7. Turn the connection off: `az containerapp update --name service-desk --resource-group $group --remove-env-vars IDAC_SCIM_CLIENT IDAC_SCIM_SECRET_HASH --output none`. Once `<address>/scim` shows `"connected": false`, every token is refused with `404`.
 8. Clear the secrets and tokens: `Remove-Variable secret, bytes, form, token, headers, old`. Then run `entra-iac bootstrap dev provisioning --apply`, and start a release to start the job.
+
+**Test, December 19, 2026.** Pull request 56 named Test's endpoint. In its release, run `50494229638`, Test's plan listed the same three changes as Dev's first. Deploy made them, with no approval needed in Test, and verify read back the same line as Dev's. Dev had nothing to change, and Prod verified `provisioning is off here; it has no job`. An administrator then gave test1 the `User` role in Test at 13:46 UTC; nobody else is assigned. The job's next cycle began at 14:03:24 UTC and succeeded in two seconds, with one user in scope and one exported. Test's app, which had held no accounts, then showed 1 active and 0 disabled. The job stayed `Active`, with no error and no quarantine. test2 was never given access.
 
 **Permission.** `idac-read` gains `Synchronization.Read.All` in each tenant, through `entra-iac bootstrap <env> identities`; granted in all three tenants on December 18, 2026. Microsoft documents it for reading jobs, schemas, and templates. Microsoft documents no permission for reading the saved settings, only for saving them. Dev's first plan, signed in as `idac-read`, read and checked them, so `Synchronization.Read.All` is enough. If Graph ever refuses, the plan stops before anything changes, and says `HTTP 403`. `idac-deploy` needs nothing new: Microsoft documents `Application.ReadWrite.OwnedBy` for every request it makes here.
 
