@@ -1,0 +1,26 @@
+{
+  "key": "admin-phishing-resistant-mfa",
+  "purpose": "Administrators sign in with a passkey or another phishing-resistant method",
+  "users": {
+    "roles": [
+      "Application Administrator",
+      "Authentication Administrator",
+      "Billing Administrator",
+      "Cloud Application Administrator",
+      "Conditional Access Administrator",
+      "Exchange Administrator",
+      "Global Administrator",
+      "Helpdesk Administrator",
+      "Password Administrator",
+      "Privileged Authentication Administrator",
+      "Privileged Role Administrator",
+      "Security Administrator",
+      "SharePoint Administrator",
+      "User Administrator"
+    ],
+    "excludeGroups": ["emergency"]
+  },
+  "applications": ["all"],
+  "grant": "phishing-resistant",
+  "environments": {}
+}

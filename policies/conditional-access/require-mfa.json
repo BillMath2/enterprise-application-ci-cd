@@ -1,0 +1,8 @@
+{
+  "key": "require-mfa",
+  "purpose": "Everyone signs in with multifactor authentication, to every application",
+  "users": { "all": true, "excludeGroups": ["emergency"] },
+  "applications": ["all"],
+  "grant": "mfa",
+  "environments": {}
+}

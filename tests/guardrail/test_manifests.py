@@ -657,3 +657,123 @@ def test_two_tenants_cannot_provision_to_one_endpoint(sandbox):
 
     sandbox.edit(SCIM, change)
     expect(sandbox, "prod provisions to the same endpoint as service-desk-scim in dev")
+
+
+# Conditional Access
+
+POLICY = "policies/conditional-access/require-mfa.json"
+GROUPS = {
+    "emergency": "00000000-0000-0000-0000-0000000000e1",
+    "pilot": "00000000-0000-0000-0000-0000000000f1",
+}
+
+
+def in_dev(sandbox, state="report-only"):
+    """Give Dev its groups, and the policy a state in Dev."""
+    sandbox.edit("environments/dev.json", lambda e: e.update(groups=GROUPS))
+    sandbox.edit(POLICY, lambda p: p["environments"].update(dev=state))
+
+
+def test_a_policy_with_a_tenant_and_its_groups_passes(sandbox):
+    in_dev(sandbox)
+    assert sandbox.problems() == []
+
+
+@pytest.mark.parametrize(
+    ("excluded", "reason"),
+    [
+        (["pilot"], f"{POLICY}: must exclude the emergency group"),
+        ([], "users/excludeGroups: [] should be non-empty"),
+        (None, "'excludeGroups' is a required property"),
+    ],
+)
+def test_a_policy_without_the_emergency_exclusion_fails(sandbox, excluded, reason):
+    def change(policy):
+        if excluded is None:
+            del policy["users"]["excludeGroups"]
+        else:
+            policy["users"]["excludeGroups"] = excluded
+
+    sandbox.edit(POLICY, change)
+    expect(sandbox, reason)
+
+
+def test_a_policy_cannot_cover_the_emergency_group(sandbox):
+    sandbox.edit(
+        POLICY, lambda p: p.update(users={"groups": ["emergency"], "excludeGroups": ["emergency"]})
+    )
+    expect(sandbox, "must not cover the emergency group")
+
+
+@pytest.mark.parametrize(
+    ("users", "reason"),
+    [
+        ({"all": True, "groups": ["pilot"]}, "is valid under each of"),
+        ({}, "is not valid under any of the given schemas"),
+        ({"all": False}, "True was expected"),
+        ({"all": True, "excludeUsers": ["someone"]}, "Additional properties are not allowed"),
+    ],
+)
+def test_a_policy_covers_one_kind_of_user(sandbox, users, reason):
+    sandbox.edit(POLICY, lambda p: p.update(users={**users, "excludeGroups": ["emergency"]}))
+    expect(sandbox, reason)
+
+
+def test_a_role_needs_its_recorded_id(sandbox):
+    users = {"roles": ["Global Administrator", "Tenant Owner"], "excludeGroups": ["emergency"]}
+    sandbox.edit(POLICY, lambda p: p.update(users=users))
+    expect(sandbox, "role Tenant Owner has no ID recorded")
+
+
+@pytest.mark.parametrize(
+    ("applications", "reason"),
+    [
+        (["all", "service-desk"], '"all" must be the only application named'),
+        (["not-made"], "not-made is not an application the pipeline makes"),
+        ([], "should be non-empty"),
+    ],
+)
+def test_a_policy_names_applications_the_pipeline_makes(sandbox, applications, reason):
+    sandbox.edit(POLICY, lambda p: p.update(applications=applications))
+    expect(sandbox, reason)
+
+
+def test_a_policy_can_name_an_application_the_pipeline_makes(sandbox):
+    in_dev(sandbox)
+    sandbox.edit(POLICY, lambda p: p.update(applications=["service-desk"]))
+    assert sandbox.problems() == []
+
+
+def test_a_tenant_needs_the_groups_its_policies_name(sandbox):
+    sandbox.edit(POLICY, lambda p: p["environments"].update(test="report-only"))
+    expect(sandbox, "test has no emergency group in its environment file")
+
+
+@pytest.mark.parametrize("state", ["enabled", "enabledForReportingButNotEnforced", "", True])
+def test_a_state_is_off_report_only_or_on(sandbox, state):
+    in_dev(sandbox, state)
+    expect(sandbox, f"{POLICY}: environments/dev:")
+
+
+@pytest.mark.parametrize("grant", ["passwordless", "mfa,block", ""])
+def test_a_policy_blocks_or_asks_for_a_known_strength(sandbox, grant):
+    sandbox.edit(POLICY, lambda p: p.update(grant=grant))
+    expect(sandbox, f"{POLICY}: grant:")
+
+
+def test_a_policy_key_must_match_its_file_name(sandbox):
+    sandbox.edit(POLICY, lambda p: p.update(key="other"))
+    expect(sandbox, 'key "other" must match the file name')
+
+
+def test_two_tenants_cannot_share_a_group(sandbox):
+    in_dev(sandbox)
+    sandbox.edit(
+        "environments/test.json", lambda e: e.update(groups={"emergency": GROUPS["pilot"]})
+    )
+    expect(sandbox, "groups.emergency is already used by dev groups.pilot")
+
+
+def test_a_group_is_named_by_its_object_id(sandbox):
+    sandbox.edit("environments/dev.json", lambda e: e.update(groups={"emergency": "the group"}))
+    expect(sandbox, "environments/dev.json: groups/emergency")

@@ -1,0 +1,9 @@
+{
+  "key": "block-device-code",
+  "purpose": "Block signing in with a code typed on another device",
+  "users": { "all": true, "excludeGroups": ["emergency"] },
+  "applications": ["all"],
+  "authenticationFlows": ["deviceCodeFlow"],
+  "grant": "block",
+  "environments": {}
+}
