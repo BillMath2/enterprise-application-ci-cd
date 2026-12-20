@@ -4,6 +4,12 @@
   "customDomain": "test.barndogcorp.com",
   "initialDomain": "barndogcorptest.onmicrosoft.com",
   "deployObjectId": "95a774ab-238e-44a8-8873-4e1ea7d9a582",
+  "users": {
+    "admin": "e81fc73b-b30c-472e-b3be-2962dd396f0d",
+    "emergency": "c47e144c-0958-476c-acb2-edc1d347f172",
+    "test1": "9c07a6ef-de40-48ef-a68c-d9fd37aff416",
+    "test2": "0cea2131-ff38-4d17-9667-a1171e8ec153"
+  },
   "clientIds": {
     "consent": "2dd12be1-c1c9-4862-bd4a-7221f41a834a",
     "deploy": "4bfbb5a7-ff93-449d-bf5c-9f1477ca97bd",

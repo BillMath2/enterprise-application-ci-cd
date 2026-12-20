@@ -3,6 +3,13 @@
   "tenantId": "93981eba-ea10-4b66-a2c6-1fb824b6645f",
   "customDomain": "barndogcorp.com",
   "deployObjectId": "fd25c888-31dc-4043-ba17-864e07eb90fd",
+  "users": {
+    "admin": "cd62760e-4e1b-4222-9ac5-ebeceacbd0da",
+    "emergency": "8921e2dc-1c77-4c39-8fd4-729a003fe6da",
+    "synced": "b837d425-abd0-439c-a341-9864d730d48d",
+    "test1": "1b769dfe-aca8-49a5-b6fe-e504d9c1949c",
+    "test2": "5696fd2e-c094-4fff-91df-3d3931b3ec95"
+  },
   "clientIds": {
     "consent": "0ed9f8d9-ea24-4c67-a0d9-574d61f86b47",
     "deploy": "6e2c9dca-b040-4b01-ade7-b671ef50959e",
