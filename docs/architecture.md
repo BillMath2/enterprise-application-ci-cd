@@ -10,20 +10,21 @@ flowchart TB
     PR["Pull request<br/>checks only, never signs in"] -->|"merge once the ci check passes"| MAIN["main"]
     MAIN -->|"every merge"| REL["Release workflow"]
   end
-  REL --> DEV["Dev<br/>plan, deploy, grant, verify, check"]
-  DEV -->|"only if verified and checked"| TEST["Test<br/>plan, deploy, your approval, grant, verify, check"]
-  TEST -->|"only if verified and checked"| PROD["Prod<br/>plan, your approval, deploy, your approval, grant, verify, check"]
+  REL --> DEV["Dev<br/>plan, deploy, grant and policies, verify, check"]
+  DEV -->|"only if verified and checked"| TEST["Test<br/>plan, deploy, your approvals, grant and policies, verify, check"]
+  TEST -->|"only if verified and checked"| PROD["Prod<br/>plan, your approval, deploy, your approvals, grant and policies, verify, check"]
 ```
 
 | Step | Signs in as | Does |
 | --- | --- | --- |
-| Plan | `idac-read` | Works out the changes, checks them against the rules in `policies/`, and saves the plan to evidence. It also reads every Graph grant of every managed application, and stops if any read fails or it finds a grant the pipeline does not manage |
+| Plan | `idac-read` | Works out the changes, checks them against the rules in `policies/`, and saves the plan to evidence. It also reads every Graph grant of every managed application, and stops if any read fails or it finds a grant the pipeline does not manage. Then it plans the Conditional Access policies |
 | Deploy | `idac-deploy` | Runs only when there is something to change. Plans again, stops if anything differs or the plan is over 24 hours old, refuses an older commit, records its start, applies, and records its finish |
 | Grant | `idac-consent` | Runs only when there are Graph permissions to grant or revoke. In Test and Prod it waits for an approval first. Checks the plan again, refuses a blocked or unlisted permission even if CI passed it, records every request, and reads the grants back |
+| Policies | `idac-policy` | Runs only when a Conditional Access policy changes, after deploy and beside the grant step. In Test and Prod it waits for an approval first. Plans again, stops if anything differs or the plan is over 24 hours old, refuses an older commit, refuses a policy that would start already on or does not exclude the emergency group, records its start, applies, and records its finish |
 | Verify | `idac-read` | Always runs. Nothing may be left to change. Each application must exist once, have no secrets, and have only the pipeline as its owner, and so must its enterprise application, which must also require assignment. It may trust only the managed identity its file names, and must hold exactly the grants its file asks for. It prints each application's IDs in that tenant |
 | Check | Nobody | Runs each application's own check scripts. The job cannot sign in to any tenant, so a script reaches its application from outside. The tenant counts as verified only when these pass |
 
-Each tenant has its own queue, so only one release runs in a tenant at a time and none is cancelled. A tenant starts only after the one before it reports `verified`, which needs its checks to pass. In Prod, the deploy step waits for an approval that administrators cannot bypass, and in Test and Prod so does the grant step.
+Each tenant has its own queue, so only one release runs in a tenant at a time and none is cancelled. A tenant starts only after the one before it reports `verified`, which needs its checks to pass. In Prod, the deploy step waits for an approval that administrators cannot bypass, and in Test and Prod so do the grant and policy steps.
 
 ## Inside one tenant
 
@@ -33,18 +34,22 @@ flowchart LR
     RJ["plan and verify jobs<br/>environment dev-read, test-read or prod-read"]
     DJ["deploy job<br/>environment dev, test or prod"]
     CJ["grant job<br/>environment dev-consent, test-consent or prod-consent"]
+    PJ["policy job<br/>environment dev-policy, test-policy or prod-policy"]
     KJ["check job<br/>cannot sign in"]
   end
   subgraph T["Entra tenant"]
     R["idac-read"]
     W["idac-deploy"]
     C["idac-consent"]
+    P["idac-policy"]
+    CA["Conditional Access policies"]
     APPS["Applications and their enterprise applications<br/>owned by idac-deploy"]
     GR["Graph permissions granted<br/>to the managed applications"]
     ALL["All applications and enterprise applications"]
     subgraph SA["Storage account"]
       SB[("state-bootstrap")]
       SD[("state-deploy")]
+      SP[("state-policy")]
       EV[("evidence<br/>unchangeable for 90 days")]
     end
     SAMPLE["Sample app on Container Apps<br/>signs in as service-desk with a managed identity"]
@@ -52,15 +57,22 @@ flowchart LR
   RJ -->|"GitHub token"| R
   DJ -->|"GitHub token"| W
   CJ -->|"GitHub token"| C
+  PJ -->|"GitHub token"| P
   KJ -->|"HTTPS, from outside"| SAMPLE
   R -->|"read, with grants"| ALL
   C -->|"grant and revoke"| GR
   W -->|"create and change"| APPS
+  P -->|"create and change"| CA
+  R -->|"read"| CA
   R -->|"read"| SD
   W -->|"read and write"| SD
+  P -->|"read"| SD
+  R -->|"read"| SP
+  P -->|"read and write"| SP
   R -->|"add"| EV
   W -->|"add"| EV
   C -->|"add"| EV
+  P -->|"add"| EV
 ```
 
 `state-bootstrap` holds the state of the identities themselves. Only the administrator can open it.

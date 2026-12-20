@@ -37,6 +37,8 @@ jobs:
       consent_changes: ${{ steps.plan.outputs.consent_changes }}
       consent_digest: ${{ steps.plan.outputs.consent_digest }}
       consent_targets: ${{ steps.plan.outputs.consent_targets }}
+      policy_changes: ${{ steps.plan.outputs.policy_changes }}
+      policy_digest: ${{ steps.plan.outputs.policy_digest }}
       planned_at: ${{ steps.plan.outputs.planned_at }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -102,9 +104,37 @@ jobs:
           CONSENT_TARGETS: ${{ needs.plan.outputs.consent_targets }}
           PLANNED_AT: ${{ needs.plan.outputs.planned_at }}
 
+  # Conditional Access policies, after deploy. They were planned before deploy ran, so a policy
+  # can name only an application an earlier release made. Needs an approval in Test and Prod:
+  # a mistake here can lock everyone out of the tenant.
+  policy:
+    needs: [plan, deploy]
+    if: >-
+      !cancelled() && needs.plan.outputs.policy_changes == 'true' &&
+      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: ${{ inputs.environment }}-policy
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # Needed to compare this commit with earlier releases.
+      - uses: ./.github/actions/setup
+      - run: python -m entra_iac pipeline policy "$TARGET"
+        env:
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          STATE_STORAGE_ACCOUNT: ${{ vars.STATE_STORAGE_ACCOUNT }}
+          POLICY_DIGEST: ${{ needs.plan.outputs.policy_digest }}
+          PLANNED_AT: ${{ needs.plan.outputs.planned_at }}
+
   # Always runs, because GitHub counts a skipped job as a success.
   verify:
-    needs: [plan, deploy, consent]
+    needs: [plan, deploy, consent, policy]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -131,6 +161,8 @@ jobs:
           DEPLOY_CHANGES: ${{ needs.plan.outputs.deploy_changes }}
           CONSENT_RESULT: ${{ needs.consent.result }}
           CONSENT_CHANGES: ${{ needs.plan.outputs.consent_changes }}
+          POLICY_RESULT: ${{ needs.policy.result }}
+          POLICY_CHANGES: ${{ needs.plan.outputs.policy_changes }}
 
   # Each application's own checks. No GitHub environment and no id-token permission, so
   # nothing here can sign in to any tenant: a check reaches its application from outside.

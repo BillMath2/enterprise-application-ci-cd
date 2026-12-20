@@ -31,7 +31,7 @@ def test_releases_wait_their_turn_and_verify_always_runs(root):
     jobs = workflows(root)["deploy-environment.yml"]["jobs"]
     assert jobs["verify"]["if"] == "always()"
     assert set(jobs["verify"]["needs"]) == set(jobs) - {"verify", "app-checks"}
-    # Only the job that deploys, and the one that grants, may use an identity that can write.
+    # Only the jobs that deploy, grant, and change policies may use an identity that can write.
     writers = {
         n: j["environment"]
         for n, j in jobs.items()
@@ -40,6 +40,7 @@ def test_releases_wait_their_turn_and_verify_always_runs(root):
     assert writers == {
         "deploy": "${{ inputs.environment }}",
         "consent": "${{ inputs.environment }}-consent",
+        "policy": "${{ inputs.environment }}-policy",
     }
 
 
@@ -51,6 +52,16 @@ def test_grants_follow_deploy_and_run_only_when_planned(root):
     assert "!contains(needs.*.result, 'failure')" in consent["if"]
     verify = jobs["verify"]["steps"][-1]["env"]
     assert verify["CONSENT_RESULT"] == "${{ needs.consent.result }}"
+
+
+def test_policies_follow_deploy_and_change_only_when_planned(root):
+    jobs = workflows(root)["deploy-environment.yml"]["jobs"]
+    policy = jobs["policy"]
+    assert policy["needs"] == ["plan", "deploy"]
+    assert "needs.plan.outputs.policy_changes == 'true'" in policy["if"]
+    assert "!contains(needs.*.result, 'failure')" in policy["if"]
+    verify = jobs["verify"]["steps"][-1]["env"]
+    assert verify["POLICY_RESULT"] == "${{ needs.policy.result }}"
 
 
 def test_application_checks_cannot_sign_in_and_decide_the_release(root):
