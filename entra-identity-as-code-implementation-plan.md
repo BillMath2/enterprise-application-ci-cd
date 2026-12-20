@@ -57,7 +57,7 @@ Only one release can be in a tenant at a time.
 
 Licenses add up. Keep the ones bought for earlier phases while their features are in use.
 
-Release 1 is phases 0–4 (23–34 days), release 2 is phases 5–7 (16–24 days), and release 3 is phases 8–10 (11–17 days). Estimates assume one experienced engineer and include verifying each phase in all three tenants. They exclude buying licenses, the one-week policy observation in Phase 6, and the quarantine period in Phase 9. Re-estimate after Phase 0.
+Release 1 is phases 0–4 (23–34 days), release 2 is phases 5–7 (16–24 days), and release 3 is phases 8–10 (11–17 days). Estimates assume one experienced engineer and include verifying each phase in all three tenants. They exclude buying licenses, the policy observation of up to two days in Phase 6, and the quarantine period in Phase 9. Re-estimate after Phase 0.
 
 ## 2. Decisions
 
@@ -522,20 +522,21 @@ A mistake here can lock everyone out of a tenant. New tenants start with securit
 - Create `idac-policy` and its Terraform stack, plus the emergency exclusion and pilot groups as role-assignable groups.
 - Turn on the sign-in methods the policies require. Have every administrator register and test a phishing-resistant method first, because enforcing that policy too early can lock administrators out. [Administrator MFA](https://learn.microsoft.com/en-us/entra/identity/conditional-access/policy-admin-phish-resistant-mfa)
 - Check that every user the policies cover can complete MFA, including the synced users in Prod, and that the emergency exclusion group holds exactly that tenant's emergency accounts.
+- Find out how Prod's directory sync signs in. If it uses a user account, the MFA policy for all users covers it too, so settle how sync keeps working before enforcing anything.
 
 **Roll out, in Dev, then Test, then Prod**
 
-1. Create four policies in report-only mode: MFA for all users, phishing-resistant MFA for administrators, block legacy authentication, and block device code flow. Microsoft allows policies to be created while security defaults are on, but not turned on. [Switching to Conditional Access](https://learn.microsoft.com/en-us/microsoft-365/admin/security-and-compliance/set-up-multi-factor-authentication?view=o365-worldwide)
+1. Create five policies in report-only mode: the four baseline policies (MFA for all users, phishing-resistant MFA for administrators, block legacy authentication, and block device code flow) and one for `service-desk`. Microsoft allows policies to be created while security defaults are on, but not turned on. [Switching to Conditional Access](https://learn.microsoft.com/en-us/microsoft-365/admin/security-and-compliance/set-up-multi-factor-authentication?view=o365-worldwide)
 2. Run the What If API against a fixed set of sign-in scenarios, and review real sign-ins. [What If API](https://learn.microsoft.com/en-us/graph/api/conditionalaccessroot-evaluate?view=graph-rest-1.0)
 3. Replace security defaults with the four policies, using a release that changes nothing else. For this release, require approval on `dev-policy` too. In each tenant, wait until the `policy` job is asking for approval, turn security defaults off, approve at once, and watch `verify`. If enforcement fails, follow the recovery runbook immediately. Time the gap.
-4. Add a policy for `service-desk`, moving it from report-only to a pilot group to everyone through separate releases.
+4. Enforce `service-desk`'s policy last, first for a pilot group and then for everyone, through separate releases.
 
-**Observation.** Microsoft recommends at least a week in report-only before enforcing a policy. Find out in Dev first whether report-only policies collect results while security defaults are still on. [Plan a rollout](https://learn.microsoft.com/en-us/entra/identity/conditional-access/plan-conditional-access), [Report-only behavior](https://learn.microsoft.com/en-us/entra/identity/conditional-access/concept-conditional-access-report-only)
+**Observation.** Microsoft recommends at least a week in report-only before enforcing a policy. This lab uses at most two days in Prod, with all five policies observed together, and records that as a lab exception: only the owner signs in, so a longer wait adds no sign-ins to review. Find out in Dev first whether report-only policies collect results while security defaults are still on. [Plan a rollout](https://learn.microsoft.com/en-us/entra/identity/conditional-access/plan-conditional-access), [Report-only behavior](https://learn.microsoft.com/en-us/entra/identity/conditional-access/concept-conditional-access-report-only)
 
-- **If they do,** each policy gets seven days in report-only in Prod, with representative activity, before it is enforced.
-- **If they do not,** record an exception for the first four policies. Validate them with What If and by enforcing them in Dev and Test, turn them on at the Prod cutover, and watch them for seven days before accepting this phase. Every later policy still gets its seven days in report-only first.
+- **If they do,** all five policies are in report-only in Prod for up to two days before the four baseline policies are enforced.
+- **If they do not,** record an exception for the four baseline policies. Validate them with What If and by enforcing them in Dev and Test, then turn them on at the Prod cutover. The one window of up to two days starts at the cutover: repeat the sign-ins against the enforced baseline while `service-desk`'s policy is observed in report-only. There is no second window.
 
-Dev and Test use shorter periods once the full set of scenarios passes; record that as a lab exception. Elapsed time alone never passes the gate. Phase 7 work may begin in Dev during the Prod week.
+The gate is a set of deliberate sign-ins, not elapsed time. In each tenant, sign in with each kind of account the policies cover (the administrators, test1, test2, and in Prod a synced account), and try the sign-ins that should be blocked. For each one, the policy results in the sign-in log must match the policies and controls What If gives for the same inputs; entries can take a while to appear. Report-only records what a policy would have done but blocks nothing and asks for no MFA, so blocks and MFA prompts are confirmed once the policy is enforced. The emergency accounts must get in with no policy applied. Fix any surprise and repeat before enforcing; under the exception above, the four baseline policies are instead checked in the window after the cutover. Dev and Test have no fixed wait. Any policy added later also starts in report-only and passes the same sign-ins before it is enforced. Phase 7 work may begin in Dev during the Prod observation.
 
 **Microsoft-managed policies.** Once security defaults are off, Microsoft can add its own policies to licensed tenants. They start in report-only, Microsoft can turn them on after 30 days or sooner, and they cannot be deleted or renamed. After each cutover, list them, exclude the emergency accounts, and deliberately set each one to on or off. [Microsoft-managed policies](https://learn.microsoft.com/en-us/entra/identity/conditional-access/managed-policies)
 
@@ -549,7 +550,7 @@ Dev and Test use shorter periods once the full set of scenarios passes; record t
 
 **Done when**
 
-- The four policies are enforced in all three tenants, and no account lost MFA for longer than the rehearsed window.
+- In all three tenants, the four baseline policies are enforced, and `service-desk`'s policy has been enforced for its pilot group and then for everyone. No account the baseline covers lost MFA for longer than the rehearsed window, and the observation results and any exception are recorded.
 - Allowed, challenged, blocked, and excluded sign-ins behave as expected, and match the What If results.
 - A policy without the emergency exclusion fails in CI.
 - A lockout drill in Dev is completed and timed, and a second administrator account can disable a policy using the runbook.
