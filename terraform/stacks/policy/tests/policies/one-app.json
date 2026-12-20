@@ -1,0 +1,8 @@
+{
+  "key": "one-app",
+  "purpose": "Sample: a pilot group, one application",
+  "users": { "groups": ["pilot"], "excludeGroups": ["emergency"] },
+  "applications": ["sample-app"],
+  "grant": "phishing-resistant",
+  "environments": { "dev": "on" }
+}

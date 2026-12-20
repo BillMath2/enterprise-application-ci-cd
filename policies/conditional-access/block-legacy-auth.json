@@ -1,0 +1,9 @@
+{
+  "key": "block-legacy-auth",
+  "purpose": "Block older sign-in methods that cannot ask for MFA",
+  "users": { "all": true, "excludeGroups": ["emergency"] },
+  "applications": ["all"],
+  "clientAppTypes": ["exchangeActiveSync", "other"],
+  "grant": "block",
+  "environments": {}
+}

@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The template IDs of the directory roles a Conditional Access policy may name",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "about",
+    "roles"
+  ],
+  "properties": {
+    "about": {
+      "type": "string"
+    },
+    "roles": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+      }
+    }
+  }
+}

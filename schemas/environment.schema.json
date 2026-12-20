@@ -32,6 +32,17 @@
       "type": "string",
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
     },
+    "groups": {
+      "type": "object",
+      "description": "Groups an administrator made, which Conditional Access policies name, by object ID. emergency holds exactly this tenant's emergency accounts.",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]*$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+      }
+    },
     "clientIds": {
       "type": "object",
       "additionalProperties": false,

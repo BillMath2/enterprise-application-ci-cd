@@ -16,6 +16,10 @@ TEMPLATES = "terraform/modules/application/templates.json"
 NON_GALLERY = "8adf8e6e-67b2-4cf2-a259-e3dc5476c621"
 # Microsoft Graph's IDs for each permission an application may ask for. Terraform reads it too.
 GRAPH_PERMISSIONS = "terraform/modules/application/graph-permissions.json"
+# One file for each Conditional Access policy.
+CONDITIONAL_ACCESS = "policies/conditional-access"
+# The template ID of each directory role a policy may name. Terraform reads it too.
+DIRECTORY_ROLES = "terraform/modules/conditional-access/directory-roles.json"
 
 
 @dataclass(frozen=True)
@@ -38,6 +42,9 @@ class Repository:
     templates: dict[str, dict] = field(default_factory=dict)
     # Keyed by permission name, then "application" or "delegated".
     graph_permissions: dict[str, dict] = field(default_factory=dict)
+    conditional_access: dict[str, dict] = field(default_factory=dict)
+    # Keyed by role name.
+    directory_roles: dict[str, str] = field(default_factory=dict)
     # The folder it was read from, so that scripts the manifests name can be found.
     root: Path | None = None
 
@@ -73,6 +80,7 @@ def load(root: Path) -> tuple[Repository, list[Problem]]:
     for folder, schema, target in (
         ("environments", "environment", repository.environments),
         ("applications", "application", repository.applications),
+        (CONDITIONAL_ACCESS, "conditional-access", repository.conditional_access),
     ):
         for path in sorted((root / folder).glob("*")):
             label = f"{folder}/{path.name}"
@@ -101,5 +109,11 @@ def load(root: Path) -> tuple[Repository, list[Problem]]:
     problems += found
     if data is not None:
         repository.graph_permissions = data["permissions"]
+
+    schema = schemas / "directory-roles.schema.json"
+    data, found = _read(root / DIRECTORY_ROLES, schema, DIRECTORY_ROLES)
+    problems += found
+    if data is not None:
+        repository.directory_roles = data["roles"]
 
     return repository, problems

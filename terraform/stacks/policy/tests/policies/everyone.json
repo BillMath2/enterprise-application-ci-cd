@@ -1,0 +1,8 @@
+{
+  "key": "everyone",
+  "purpose": "Sample: everyone, every application",
+  "users": { "all": true, "excludeGroups": ["emergency"] },
+  "applications": ["all"],
+  "grant": "mfa",
+  "environments": { "dev": "report-only", "test": "off" }
+}

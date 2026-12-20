@@ -1,0 +1,8 @@
+{
+  "key": "prod-only",
+  "purpose": "Sample: a policy Dev does not have",
+  "users": { "all": true, "excludeGroups": ["emergency"] },
+  "applications": ["all"],
+  "grant": "block",
+  "environments": { "prod": "report-only" }
+}

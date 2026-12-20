@@ -7,6 +7,8 @@ from datetime import date, timedelta
 from urllib.parse import urlsplit
 
 from entra_iac.repository import (
+    CONDITIONAL_ACCESS,
+    DIRECTORY_ROLES,
     ENVIRONMENTS,
     GRAPH_PERMISSIONS,
     NON_GALLERY,
@@ -68,6 +70,7 @@ def check_environments(repo: Repository) -> list[Problem]:
         fields = {f"clientIds.{k}": v for k, v in env.get("clientIds", {}).items()}
         if "deployObjectId" in env:
             fields["deployObjectId"] = env["deployObjectId"]
+        fields.update({f"groups.{k}": v for k, v in env.get("groups", {}).items()})
         for field, value in fields.items():
             if value in ids:
                 problems.append(
@@ -415,6 +418,45 @@ def check_protected(repo: Repository) -> list[Problem]:
     return problems
 
 
+# Every policy leaves this group out, so that the emergency accounts in it can always sign in.
+EMERGENCY = "emergency"
+
+
+def check_conditional_access(repo: Repository) -> list[Problem]:
+    """Every policy excludes the emergency group, and names only roles, groups, and applications
+    that exist in each tenant that has it."""
+    problems = []
+    for name, policy in repo.conditional_access.items():
+        path, users = f"{CONDITIONAL_ACCESS}/{name}.json", policy["users"]
+        if policy["key"] != name:
+            problems.append(Problem(path, f'key "{policy["key"]}" must match the file name'))
+        if EMERGENCY not in users["excludeGroups"]:
+            problems.append(Problem(path, "must exclude the emergency group"))
+        if EMERGENCY in users.get("groups", []):
+            problems.append(Problem(path, "must not cover the emergency group"))
+        for role in users.get("roles", []):
+            if role not in repo.directory_roles:
+                problems.append(
+                    Problem(path, f"role {role} has no ID recorded in {DIRECTORY_ROLES}")
+                )
+        applications = policy["applications"]
+        if "all" in applications and len(applications) > 1:
+            problems.append(Problem(path, '"all" must be the only application named'))
+        for key in applications:
+            app = repo.applications.get(key)
+            if key != "all" and (app is None or app["lifecycle"] != "active"):
+                problems.append(Problem(path, f"{key} is not an application the pipeline makes"))
+        groups = users.get("groups", []) + users["excludeGroups"]
+        for environment in policy["environments"]:
+            recorded = repo.environments.get(environment, {}).get("groups", {})
+            for group in groups:
+                if group not in recorded:
+                    problems.append(
+                        Problem(path, f"{environment} has no {group} group in its environment file")
+                    )
+    return problems
+
+
 ALL = (
     check_environments,
     check_applications,
@@ -425,6 +467,7 @@ ALL = (
     check_removals,
     check_adopted,
     check_protected,
+    check_conditional_access,
 )
 
 

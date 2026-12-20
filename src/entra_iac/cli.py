@@ -72,5 +72,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.step == "provisioning":
             return provisioning.run(manifest, args.environment, args.apply, args.new_secret)
         return bootstrap.run(args.root, manifest, args.environment, args.step, args.apply)
-    print(f"OK    {len(repo.environments)} environments, {len(repo.applications)} application(s)")
+    print(
+        f"OK    {len(repo.environments)} environments, {len(repo.applications)} application(s), "
+        f"{len(repo.conditional_access)} Conditional Access policies"
+    )
     return 0

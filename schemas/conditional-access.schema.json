@@ -1,0 +1,156 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "One Conditional Access policy",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "key",
+    "purpose",
+    "users",
+    "applications",
+    "grant",
+    "environments"
+  ],
+  "properties": {
+    "key": {
+      "type": "string",
+      "description": "Matches the file name. The policy is named idac:<key> in each tenant.",
+      "pattern": "^[a-z0-9][a-z0-9-]{1,49}$"
+    },
+    "purpose": {
+      "type": "string",
+      "minLength": 10
+    },
+    "users": {
+      "type": "object",
+      "description": "Who the policy covers: everyone, the holders of some directory roles, or some groups. CI refuses a policy that does not exclude the emergency group.",
+      "additionalProperties": false,
+      "required": [
+        "excludeGroups"
+      ],
+      "properties": {
+        "all": {
+          "const": true
+        },
+        "roles": {
+          "type": "array",
+          "description": "Directory roles by name, as terraform/modules/conditional-access/directory-roles.json records them",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "groups": {
+          "type": "array",
+          "description": "Groups by their name in environments/<environment>.json",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/group"
+          }
+        },
+        "excludeGroups": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/group"
+          }
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "all"
+          ]
+        },
+        {
+          "required": [
+            "roles"
+          ]
+        },
+        {
+          "required": [
+            "groups"
+          ]
+        }
+      ]
+    },
+    "applications": {
+      "type": "array",
+      "description": "[\"all\"], or the keys of applications the pipeline made in an earlier release",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9-]*$"
+      }
+    },
+    "clientAppTypes": {
+      "type": "array",
+      "description": "Leave out to cover every kind of client",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "all",
+          "browser",
+          "mobileAppsAndDesktopClients",
+          "exchangeActiveSync",
+          "other"
+        ]
+      }
+    },
+    "authenticationFlows": {
+      "type": "array",
+      "description": "Sign-ins passed from one device to another",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "deviceCodeFlow",
+          "authenticationTransfer"
+        ]
+      }
+    },
+    "grant": {
+      "description": "block, or the authentication strength a sign-in must meet",
+      "enum": [
+        "block",
+        "mfa",
+        "phishing-resistant"
+      ]
+    },
+    "environments": {
+      "type": "object",
+      "description": "The policy's state in each tenant that has it. A tenant left out has no such policy.",
+      "additionalProperties": false,
+      "properties": {
+        "dev": {
+          "$ref": "#/$defs/state"
+        },
+        "test": {
+          "$ref": "#/$defs/state"
+        },
+        "prod": {
+          "$ref": "#/$defs/state"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "group": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "state": {
+      "enum": [
+        "off",
+        "report-only",
+        "on"
+      ]
+    }
+  }
+}

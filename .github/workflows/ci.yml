@@ -57,7 +57,7 @@ jobs:
     timeout-minutes: 10
     strategy:
       matrix:
-        folder: [bootstrap/terraform, terraform/stacks/deploy]
+        folder: [bootstrap/terraform, terraform/stacks/deploy, terraform/stacks/policy]
     defaults:
       run:
         working-directory: ${{ matrix.folder }}
