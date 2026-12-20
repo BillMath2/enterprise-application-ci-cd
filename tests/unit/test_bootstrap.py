@@ -69,7 +69,7 @@ def nothing_exists(tool, args):
 
 def test_preview_changes_nothing():
     shell = FakeShell(nothing_exists)
-    assert bootstrap.storage(shell, DEV, apply=False) == 11
+    assert bootstrap.storage(shell, DEV, apply=False) == 13
     assert shell.changes() == []
 
 
@@ -150,8 +150,11 @@ def test_first_state_is_created_only_with_apply(root, exists, apply, creates):
             made.append(args)
         return {"exists": exists or bool(made)} if args[:2] == ("storage", "blob") else True
 
-    bootstrap.first_state(FakeShell(answer), DEV, root, apply)
-    assert bool(made) is creates
+    shell = FakeShell(answer)
+    bootstrap.first_state(shell, DEV, root, apply)
+    assert len(made) == (2 if creates else 0)  # One for deployments, one for policies.
+    checked = {c[c.index("--container-name") + 1] for c in shell.calls if "blob" in c}
+    assert checked == {"state-deploy", "state-policy"}
 
 
 def test_preview_explains_missing_access(root, capsys):
@@ -173,20 +176,21 @@ def test_a_changeable_github_name_is_not_trusted():
         bootstrap.subject_prefix(shell, "o/r")
 
 
-def test_prod_deploys_and_test_and_prod_grants_need_approval():
-    ids = {"read": "r", "deploy": "d", "consent": "c"}
-    for name, approvals in (("dev", [0, 0, 0]), ("test", [0, 0, 1]), ("prod", [0, 1, 1])):
+def test_prod_deploys_and_test_and_prod_grants_and_policies_need_approval():
+    ids = {"read": "r", "deploy": "d", "consent": "c", "policy": "p"}
+    for name, approvals in (("dev", [0, 0, 0, 0]), ("test", [0, 0, 1, 1]), ("prod", [0, 1, 1, 1])):
         found = bootstrap.github_environments(Target(name, TENANT, SUB), ids, 7)
-        assert list(found) == [f"{name}-read", name, f"{name}-consent"]
+        assert list(found) == [f"{name}-read", name, f"{name}-consent", f"{name}-policy"]
         assert [bool(e["reviewers"]) for e in found.values()] == [bool(a) for a in approvals]
         assert found[name]["variables"]["AZURE_CLIENT_ID"] == "d"
         assert found[f"{name}-consent"]["variables"]["AZURE_CLIENT_ID"] == "c"
+        assert found[f"{name}-policy"]["variables"]["AZURE_CLIENT_ID"] == "p"
 
 
 def test_github_environments_wait_for_every_identity():
     shell = FakeShell(lambda tool, args: {"owner": {"id": 7}})
     manifest = {"clientIds": {"read": "r", "deploy": "d"}}
-    with pytest.raises(BootstrapError, match="identities step first: no consent"):
+    with pytest.raises(BootstrapError, match="identities step first: no consent, policy"):
         bootstrap.github(shell, DEV, manifest, "o/r", apply=True)
     bootstrap.github(shell, DEV, manifest, "o/r", apply=False)  # A preview still works.
     assert not shell.changes()
@@ -198,7 +202,7 @@ def test_github_environment_open_to_other_branches_is_refused():
             return {"branch_policies": [{"name": "main"}, {"name": "*"}]}
         return {"owner": {"id": 7}}
 
-    manifest = {"clientIds": {"read": "r", "deploy": "d", "consent": "c"}}
+    manifest = {"clientIds": {"read": "r", "deploy": "d", "consent": "c", "policy": "p"}}
     with pytest.raises(BootstrapError, match="more than the main branch"):
         bootstrap.github(FakeShell(answer), DEV, manifest, "o/r", apply=True)
 
@@ -209,7 +213,7 @@ def test_github_environment_that_administrators_can_bypass_is_refused():
             return {"branch_policies": [{"name": "main"}]}
         return {"owner": {"id": 7}, "can_admins_bypass": True}
 
-    manifest = {"clientIds": {"read": "r", "deploy": "d", "consent": "c"}}
+    manifest = {"clientIds": {"read": "r", "deploy": "d", "consent": "c", "policy": "p"}}
     with pytest.raises(BootstrapError, match="can still bypass"):
         bootstrap.github(FakeShell(answer), DEV, manifest, "o/r", apply=True)
 
