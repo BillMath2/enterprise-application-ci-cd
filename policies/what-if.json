@@ -1,0 +1,55 @@
+{
+  "scenarios": [
+    {
+      "name": "test1 opens service-desk in a browser",
+      "user": "test1",
+      "application": "service-desk",
+      "client": "browser",
+      "expect": ["require-mfa", "service-desk-passkey"]
+    },
+    {
+      "name": "test2 signs in to the Azure portal",
+      "user": "test2",
+      "application": "c44b4083-3bb0-49c1-b47d-974e53cbdf3c",
+      "client": "browser",
+      "expect": ["require-mfa"]
+    },
+    {
+      "name": "an administrator signs in to the Azure portal",
+      "user": "admin",
+      "application": "c44b4083-3bb0-49c1-b47d-974e53cbdf3c",
+      "client": "browser",
+      "expect": ["require-mfa", "admin-phishing-resistant-mfa"]
+    },
+    {
+      "name": "test1 signs in to the Azure CLI with a code typed on another device",
+      "user": "test1",
+      "application": "04b07795-8ddb-461a-bbee-02f9e1bf7b46",
+      "client": "mobileAppsAndDesktopClients",
+      "flow": "deviceCodeFlow",
+      "expect": ["require-mfa", "block-device-code"]
+    },
+    {
+      "name": "test1 reaches Exchange Online with an older mail client",
+      "user": "test1",
+      "application": "00000002-0000-0ff1-ce00-000000000000",
+      "client": "exchangeActiveSync",
+      "expect": ["require-mfa", "block-legacy-auth"]
+    },
+    {
+      "name": "an emergency account signs in to the Azure portal",
+      "user": "emergency",
+      "application": "c44b4083-3bb0-49c1-b47d-974e53cbdf3c",
+      "client": "browser",
+      "expect": []
+    },
+    {
+      "name": "a synced account signs in to the Azure portal",
+      "user": "synced",
+      "application": "c44b4083-3bb0-49c1-b47d-974e53cbdf3c",
+      "client": "browser",
+      "environments": ["prod"],
+      "expect": ["require-mfa"]
+    }
+  ]
+}

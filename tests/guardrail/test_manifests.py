@@ -666,11 +666,16 @@ GROUPS = {
     "emergency": "00000000-0000-0000-0000-0000000000e1",
     "pilot": "00000000-0000-0000-0000-0000000000f1",
 }
+# The accounts policies/what-if.json names. Dev has no synced account, and needs none.
+USERS = {
+    name: f"00000000-0000-0000-0000-0000000000a{n}"
+    for n, name in enumerate(["admin", "emergency", "test1", "test2"])
+}
 
 
 def in_dev(sandbox, state="report-only"):
-    """Give Dev its groups, and the policy a state in Dev."""
-    sandbox.edit("environments/dev.json", lambda e: e.update(groups=GROUPS))
+    """Give Dev its groups and accounts, and the policy a state in Dev."""
+    sandbox.edit("environments/dev.json", lambda e: e.update(groups=GROUPS, users=USERS))
     sandbox.edit(POLICY, lambda p: p["environments"].update(dev=state))
 
 
@@ -777,3 +782,45 @@ def test_two_tenants_cannot_share_a_group(sandbox):
 def test_a_group_is_named_by_its_object_id(sandbox):
     sandbox.edit("environments/dev.json", lambda e: e.update(groups={"emergency": "the group"}))
     expect(sandbox, "environments/dev.json: groups/emergency")
+
+
+# What If
+
+WHAT_IF = "policies/what-if.json"
+
+
+def scenario(sandbox, **changed):
+    sandbox.edit(WHAT_IF, lambda w: w["scenarios"][0].update(changed))
+
+
+def test_a_tenant_with_a_policy_records_each_account_its_sign_ins_name(sandbox):
+    in_dev(sandbox)
+    sandbox.edit("environments/dev.json", lambda e: e["users"].pop("test2"))
+    expect(sandbox, "test2 signs in to the Azure portal: dev has no test2 account")
+
+
+def test_a_tenant_whose_policies_are_off_needs_no_accounts(sandbox):
+    sandbox.edit(POLICY, lambda p: p["environments"].update(dev="off"))
+    sandbox.edit("environments/dev.json", lambda e: e.update(groups=GROUPS))
+    assert sandbox.problems() == []
+
+
+@pytest.mark.parametrize(
+    ("changed", "reason"),
+    [
+        ({"expect": ["not-a-policy"]}, "not-a-policy is not a policy file"),
+        ({"application": "not-made"}, "not-made is not an application the pipeline makes"),
+        ({"application": "Azure Portal"}, "scenarios/0/application"),
+        ({"client": "all"}, "scenarios/0/client"),
+        ({"name": "test2 signs in to the Azure portal"}, "appears twice"),
+        ({"user": "test1@example.com"}, "scenarios/0/user"),
+    ],
+)
+def test_a_sign_in_names_what_exists(sandbox, changed, reason):
+    scenario(sandbox, **changed)
+    expect(sandbox, reason)
+
+
+def test_an_account_is_named_by_its_object_id(sandbox):
+    sandbox.edit("environments/dev.json", lambda e: e.update(users={"test1": "test1@example.com"}))
+    expect(sandbox, "environments/dev.json: users/test1")
