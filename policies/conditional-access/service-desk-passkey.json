@@ -1,0 +1,11 @@
+{
+  "key": "service-desk-passkey",
+  "purpose": "Opening service-desk needs a passkey or another phishing-resistant method",
+  "users": {
+    "groups": ["pilot"],
+    "excludeGroups": ["emergency"]
+  },
+  "applications": ["service-desk"],
+  "grant": "phishing-resistant",
+  "environments": {}
+}
