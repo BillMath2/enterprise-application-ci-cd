@@ -10,9 +10,11 @@ locals {
       github_environment = "${var.environment}-read"
       # Directory.Read.All, from Phase 3, is the least that can list delegated grants.
       # Synchronization.Read.All, from Phase 5, reads provisioning jobs and their mappings.
-      graph_permissions = ["Application.Read.All", "Directory.Read.All", "Synchronization.Read.All"]
+      # Policy.Read.All, from Phase 6, reads Conditional Access policies and asks What If.
+      graph_permissions = ["Application.Read.All", "Directory.Read.All", "Synchronization.Read.All", "Policy.Read.All"]
       containers = {
         state-deploy = "Storage Blob Data Reader"
+        state-policy = "Storage Blob Data Reader"
         evidence     = "Storage Blob Data Contributor"
       }
     }
@@ -33,6 +35,19 @@ locals {
       graph_permissions  = ["AppRoleAssignment.ReadWrite.All", "DelegatedPermissionGrant.ReadWrite.All", "Application.Read.All"]
       containers = {
         evidence = "Storage Blob Data Contributor"
+      }
+    }
+    # Can change every Conditional Access policy and security defaults, so a mistake can lock
+    # everyone out. Its GitHub environment needs an approval in Test and Prod.
+    policy = {
+      purpose            = "Conditional Access policies."
+      github_environment = "${var.environment}-policy"
+      graph_permissions  = ["Policy.Read.All", "Policy.ReadWrite.ConditionalAccess"]
+      containers = {
+        state-policy = "Storage Blob Data Contributor"
+        # The applications' IDs, for policies that name an application.
+        state-deploy = "Storage Blob Data Reader"
+        evidence     = "Storage Blob Data Contributor"
       }
     }
   }

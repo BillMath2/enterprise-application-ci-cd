@@ -12,6 +12,8 @@ mock_provider "azuread" {
         "AppRoleAssignment.ReadWrite.All"        = "00000000-0000-0000-0000-000000000005"
         "DelegatedPermissionGrant.ReadWrite.All" = "00000000-0000-0000-0000-000000000006"
         "Synchronization.Read.All"               = "00000000-0000-0000-0000-000000000007"
+        "Policy.Read.All"                        = "00000000-0000-0000-0000-000000000008"
+        "Policy.ReadWrite.ConditionalAccess"     = "00000000-0000-0000-0000-000000000009"
       }
     }
   }
@@ -35,12 +37,13 @@ run "each_identity_trusts_only_its_own_github_environment" {
       read    = "repo:example@1/repository@2:environment:dev-read"
       deploy  = "repo:example@1/repository@2:environment:dev"
       consent = "repo:example@1/repository@2:environment:dev-consent"
+      policy  = "repo:example@1/repository@2:environment:dev-policy"
     }
     error_message = "An identity trusts the wrong GitHub environment."
   }
 }
 
-run "permissions_are_exactly_what_phase_5_needs" {
+run "permissions_are_exactly_what_phase_6_needs" {
   command = plan
 
   assert {
@@ -48,10 +51,13 @@ run "permissions_are_exactly_what_phase_5_needs" {
       "read/Application.Read.All"                      = "00000000-0000-0000-0000-000000000001"
       "read/Directory.Read.All"                        = "00000000-0000-0000-0000-000000000004"
       "read/Synchronization.Read.All"                  = "00000000-0000-0000-0000-000000000007"
+      "read/Policy.Read.All"                           = "00000000-0000-0000-0000-000000000008"
       "deploy/Application.ReadWrite.OwnedBy"           = "00000000-0000-0000-0000-000000000002"
       "consent/AppRoleAssignment.ReadWrite.All"        = "00000000-0000-0000-0000-000000000005"
       "consent/DelegatedPermissionGrant.ReadWrite.All" = "00000000-0000-0000-0000-000000000006"
       "consent/Application.Read.All"                   = "00000000-0000-0000-0000-000000000001"
+      "policy/Policy.Read.All"                         = "00000000-0000-0000-0000-000000000008"
+      "policy/Policy.ReadWrite.ConditionalAccess"      = "00000000-0000-0000-0000-000000000009"
     }
     error_message = "An identity has a permission it should not have."
   }
@@ -74,8 +80,13 @@ run "read_identity_cannot_change_state" {
   command = plan
 
   assert {
-    condition     = azurerm_role_assignment.storage["read/state-deploy"].role_definition_name == "Storage Blob Data Reader"
+    condition     = [for k in ["read/state-deploy", "read/state-policy"] : azurerm_role_assignment.storage[k].role_definition_name] == ["Storage Blob Data Reader", "Storage Blob Data Reader"]
     error_message = "The read identity can change state."
+  }
+
+  assert {
+    condition     = azurerm_role_assignment.storage["policy/state-deploy"].role_definition_name == "Storage Blob Data Reader"
+    error_message = "The policy identity can change deployment state."
   }
 
   assert {
@@ -97,7 +108,7 @@ run "prod_uses_prod_environments" {
   }
 
   assert {
-    condition     = alltrue([for c in azuread_application_federated_identity_credential.github : can(regex(":environment:prod(-read|-consent)?$", c.subject))])
+    condition     = alltrue([for c in azuread_application_federated_identity_credential.github : can(regex(":environment:prod(-read|-consent|-policy)?$", c.subject))])
     error_message = "A Prod identity trusts another environment."
   }
 }

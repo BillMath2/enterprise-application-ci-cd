@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 LOCATION = "eastus"
-CONTAINERS = ("state-bootstrap", "state-deploy", "evidence")
+CONTAINERS = ("state-bootstrap", "state-deploy", "state-policy", "evidence")
 EVIDENCE_DAYS = 90
 RECOVERY_DAYS = 30
 NOT_FOUND = 3  # The exit code the Azure CLI uses when something does not exist.
@@ -288,8 +288,9 @@ def storage_steps(shell: Shell, target: Target, admin_id: str) -> list[Step]:
             ),
         ),
         grant("Storage Blob Data Contributor", "state-bootstrap"),
-        # For creating the first, empty state, and for repairs.
+        # For creating the first, empty states, and for repairs.
         grant("Storage Blob Data Contributor", "state-deploy"),
+        grant("Storage Blob Data Contributor", "state-policy"),
         grant("Storage Blob Data Reader", "evidence"),
     ]
 
@@ -337,25 +338,31 @@ def terraform_init(shell: Shell, folder: Path, env: dict, backend: list[str]) ->
         time.sleep(30)
 
 
+# Each stack keeps its state in its own container, as <stack>.tfstate.
+STACKS = {"deploy": "deployment state", "policy": "policy state"}
+
+
 def first_state(shell: Shell, target: Target, root: Path, apply: bool) -> None:
-    """Create the empty deployment state.
+    """Create each stack's empty state.
 
     Terraform creates a missing state file even when it only plans, and idac-read may not write.
     """
     if not shell.az("group", "exists", "--name", target.group):
-        print("  missing empty deployment state")
+        for label in STACKS.values():
+            print(f"  missing empty {label}")
         return
-    blob = ("--container-name", "state-deploy", "--name", "deploy.tfstate")
 
-    def exists() -> bool:
+    def exists(stack: str) -> bool:
         account = ("--account-name", target.account, "--auth-mode", "login")
+        blob = ("--container-name", f"state-{stack}", "--name", f"{stack}.tfstate")
         return shell.az("storage", "blob", "exists", *account, *blob)["exists"]
 
     if not apply:
-        try:
-            print("  ready   deployment state" if exists() else "  missing empty deployment state")
-        except BootstrapError:
-            print("  unknown deployment state. Apply the storage step first, to get access to it")
+        for stack, label in STACKS.items():
+            try:
+                print(f"  ready   {label}" if exists(stack) else f"  missing empty {label}")
+            except BootstrapError:
+                print(f"  unknown {label}. Apply the storage step first, to get access to it")
         return
     # Terraform leaves an existing state alone, and waits here for a new role to start working.
     with tempfile.TemporaryDirectory(prefix="idac-") as temp:
@@ -365,10 +372,12 @@ def first_state(shell: Shell, target: Target, root: Path, apply: bool) -> None:
             f"-backend-config=storage_account_name={target.account}",
             f"-backend-config=tenant_id={target.tenant_id}",
         ]
-        terraform_init(shell, work / "stacks" / "deploy", {"ARM_USE_CLI": "true"}, backend)
-    if not exists():
-        raise BootstrapError("the deployment state was not created")
-    print("  ready   deployment state")
+        for stack in STACKS:
+            terraform_init(shell, work / "stacks" / stack, {"ARM_USE_CLI": "true"}, backend)
+    for stack, label in STACKS.items():
+        if not exists(stack):
+            raise BootstrapError(f"the {label} was not created")
+        print(f"  ready   {label}")
 
 
 def refuse_deletions(plan: dict) -> None:
@@ -450,7 +459,7 @@ def record(root: Path, environment: str, ids: dict) -> None:
 # GitHub
 
 
-IDENTITIES = ("read", "deploy", "consent")
+IDENTITIES = ("read", "deploy", "consent", "policy")
 
 
 def github_environments(target: Target, client_ids: dict, owner_id: int) -> dict[str, dict]:
@@ -469,6 +478,9 @@ def github_environments(target: Target, client_ids: dict, owner_id: int) -> dict
             (target.environment, "deploy", target.environment == "prod"),
             # Granting permissions is approved in Test too, as a rehearsal for Prod.
             (f"{target.environment}-consent", "consent", target.environment != "dev"),
+            # Changing Conditional Access is approved in Test too. Dev's cutover is approved by
+            # adding a reviewer on GitHub for that release only.
+            (f"{target.environment}-policy", "policy", target.environment != "dev"),
         )
     }
 
