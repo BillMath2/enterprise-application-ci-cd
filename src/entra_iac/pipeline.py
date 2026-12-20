@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from functools import cached_property
 from pathlib import Path
 
-from entra_iac import grants, guardrails, plan_rules, saml, signin, synchronization
+from entra_iac import grants, guardrails, plan_rules, saml, signin, synchronization, what_if
 from entra_iac.bootstrap import RULES_FROM, Shell, moment
 from entra_iac.repository import Repository
 
@@ -126,9 +126,11 @@ class Job:
             url = page.get("@odata.nextLink")
         return found
 
-    def outputs(self) -> dict[str, dict]:
-        """What Terraform last recorded for each application. Run after make_plan."""
-        found = self.terraform("output", "-no-color", "-json", "applications", missing_ok=True)
+    def outputs(self) -> dict:
+        """What Terraform last recorded: each application in the deploy stack, and each policy's
+        object ID in the policy stack. Run after make_plan."""
+        name = "applications" if self.stack == "deploy" else "policies"
+        found = self.terraform("output", "-no-color", "-json", name, missing_ok=True)
         return json.loads(found) if found else {}
 
     def sign_on_changes(self) -> list[dict]:
@@ -757,7 +759,8 @@ def verify(job: Job) -> None:
         raise PipelineError(problem)
     if left := job.make_plan():
         raise PipelineError("changes remain: " + "; ".join(plan_rules.summary(c) for c in left))
-    if left := replace(job, stack="policy").make_plan():
+    policies = replace(job, stack="policy")
+    if left := policies.make_plan():
         raise PipelineError("changes remain: " + "; ".join(policy_lines(left)))
     if pending := job.sign_on_changes():
         raise PipelineError("changes remain: " + "; ".join(saml.summary(c) for c in pending))
@@ -845,12 +848,39 @@ def verify(job: Job) -> None:
     for key, manifest in sorted(job.repo.conditional_access.items()):
         if state := manifest["environments"].get(job.environment):
             lines.append(f"{plan_rules.KEY_PREFIX}{key}: {state}")
+    asked, wrong = ask_what_if(job, policies, {key: app["client"] for key, app in ids.items()})
+    lines += asked
+    problems += wrong
     if problems:
         raise PipelineError("; ".join(problems))
     report(job.env, f"Verified {job.environment}", ["no changes remain", *lines])
     # The applications' own checks run next, in a job that cannot sign in, so they get the IDs.
     applications = json.dumps(ids, sort_keys=True, separators=(",", ":"))
     write_output(job.env, {"verified": "true", "applications": applications})
+
+
+def ask_what_if(job: Job, policies: Job, clients: dict[str, str]) -> tuple[list[str], list[str]]:
+    """Ask Entra which policies apply to each sign-in in policies/what-if.json, as idac-read.
+    clients holds the client ID of each application verify found as it should be."""
+    scenarios = what_if.scenarios(job.repo, job.environment)
+    if not scenarios:
+        return [], []
+    ids, ask = policies.outputs(), job.graph()
+    evaluated = what_if.present(job.repo, job.environment)
+    lines, problems = [], []
+    for scenario in scenarios:
+        app = scenario["application"]
+        client = app if what_if.CLIENT_ID.match(app) else clients.get(app)
+        if client is None:
+            continue  # Verify already fails for this application.
+        user = job.manifest["users"][scenario["user"]]
+        answer = ask(
+            "POST", "identity/conditionalAccess/evaluate", what_if.request(scenario, user, client)
+        )
+        line, problem = what_if.compare(scenario, answer["value"], ids, evaluated)
+        lines.append(line)
+        problems += [problem] if problem else []
+    return lines, problems
 
 
 STEPS = {

@@ -1317,3 +1317,104 @@ def test_verify_needs_the_policy_job_to_have_done_its_part(result, changes, pass
     env |= {"CONSENT_RESULT": "skipped", "CONSENT_CHANGES": "false"}
     env |= {"POLICY_RESULT": result, "POLICY_CHANGES": changes}
     assert (pipeline.jobs_problem(env) is None) is passes
+
+
+# What If
+
+POLICY_IDS = {"require-mfa": "p1", "service-desk-passkey": "p2"}
+USERS = {"admin": "u0", "emergency": "u1", "test1": "u2", "test2": "u3"}
+PORTAL = "c44b4083-3bb0-49c1-b47d-974e53cbdf3c"
+
+
+def entra(question, more=()):
+    """What Entra answers when Dev evaluates require-mfa and service-desk's policy: the first
+    covers everyone but the emergency account, and the second test1 opening service-desk."""
+    user = question["signInIdentity"]["userId"]
+    app = question["signInContext"]["includeApplications"]
+    found = [] if user == USERS["emergency"] else ["p1"]
+    found += ["p2"] if user == USERS["test1"] and app == ["c2"] else []
+    return [{"id": i, "displayName": "x", "policyApplies": True} for i in found] + list(more)
+
+
+def asking(make, monkeypatch, answer=entra, state="report-only"):
+    """A verify job in a Dev that has both policies, and the questions it asks What If."""
+    graph(monkeypatch)
+    usual, asked = pipeline.signin.call, []
+
+    def call(method, url, token, data=None, **headers):
+        if url.endswith("/v1.0/identity/conditionalAccess/evaluate"):
+            asked.append(json.loads(data))
+            return 200, json.dumps({"value": answer(asked[-1])}).encode()
+        return usual(method, url, token, **headers)
+
+    monkeypatch.setattr(pipeline.signin, "call", call)
+    job = make("read", changes=(), existing=ALL)[0]
+    deployed = {"service-desk": {"client_id": "c2"}}
+    monkeypatch.setattr(
+        Job, "outputs", lambda self: dict(POLICY_IDS if self.stack == "policy" else deployed)
+    )
+    job.manifest["users"] = dict(USERS)
+    for key in POLICY_IDS:
+        job.repo.conditional_access[key]["environments"]["dev"] = state
+    return job, asked
+
+
+def test_verify_asks_what_if_about_each_sign_in(make, monkeypatch, tmp_path, capsys):
+    job, asked = asking(make, monkeypatch)
+    pipeline.verify(job)
+    assert output(tmp_path)["verified"] == "true"
+    # Every sign-in in the file but Prod's synced account, by object ID and client ID.
+    assert len(asked) == 6
+    assert asked[0] == {
+        "signInIdentity": {"@odata.type": "#microsoft.graph.userSignIn", "userId": "u2"},
+        "signInContext": {
+            "@odata.type": "#microsoft.graph.applicationContext",
+            "includeApplications": ["c2"],
+        },
+        "signInConditions": {"clientAppType": "browser"},
+        "appliedPoliciesOnly": True,
+    }
+    assert asked[1]["signInContext"]["includeApplications"] == [PORTAL]
+    assert asked[3]["signInConditions"] == {
+        "clientAppType": "mobileAppsAndDesktopClients",
+        "authenticationFlow": {"transferMethod": "deviceCodeFlow"},
+    }
+    out = capsys.readouterr().out
+    assert "What If: test1 opens service-desk in a browser: idac:require-mfa, " in out
+    assert "idac:service-desk-passkey" in out
+    assert "What If: an emergency account signs in to the Azure portal: no policy" in out
+
+
+@pytest.mark.parametrize(
+    ("user", "applies", "reason"),
+    [
+        ("u1", ["p1"], "emergency account signs in to the Azure portal: expected no policy, "),
+        ("u2", ["p1"], "service-desk in a browser: expected idac:require-mfa, idac:service-desk"),
+    ],
+)
+def test_verify_fails_unless_what_if_finds_the_expected_policies(
+    make, monkeypatch, tmp_path, user, applies, reason
+):
+    def answer(question):
+        if question["signInIdentity"]["userId"] == user:
+            return [{"id": i, "policyApplies": True} for i in applies]
+        return entra(question)
+
+    with pytest.raises(PipelineError, match=reason):
+        pipeline.verify(asking(make, monkeypatch, answer)[0])
+    assert output(tmp_path) == {}
+
+
+def test_policies_made_elsewhere_are_shown_not_judged(make, monkeypatch, capsys):
+    managed = {"id": "m1", "displayName": "Microsoft-managed policy", "policyApplies": True}
+    job, _ = asking(make, monkeypatch, lambda q: entra(q, [managed]))
+    pipeline.verify(job)
+    out = capsys.readouterr().out
+    assert "signs in to the Azure portal: no policy; also Microsoft-managed policy" in out
+
+
+def test_a_tenant_whose_policies_are_off_asks_nothing(make, monkeypatch, tmp_path):
+    job, asked = asking(make, monkeypatch, state="off")
+    pipeline.verify(job)
+    assert output(tmp_path)["verified"] == "true"
+    assert asked == []

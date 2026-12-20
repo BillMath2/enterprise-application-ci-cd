@@ -9,7 +9,7 @@ from pathlib import Path
 from jsonschema import Draft202012Validator, FormatChecker
 
 ENVIRONMENTS = ("dev", "test", "prod")
-POLICIES = ("approved-removals", "permission-allowlist", "protected-objects")
+POLICIES = ("approved-removals", "permission-allowlist", "protected-objects", "what-if")
 # What each of Microsoft's templates sets. Terraform reads it too.
 TEMPLATES = "terraform/modules/application/templates.json"
 # Microsoft's template for any application that is not in the gallery, named "Custom".

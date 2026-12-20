@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Sign-ins that verify asks the What If API about, and the policies each should meet",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "scenarios"
+  ],
+  "properties": {
+    "scenarios": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "user",
+          "application",
+          "client",
+          "expect"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 10
+          },
+          "user": {
+            "type": "string",
+            "description": "An account by its name in environments/<environment>.json, such as test1",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "application": {
+            "type": "string",
+            "description": "The key of an application the pipeline makes, or the client ID of one of Microsoft's",
+            "pattern": "^[a-z0-9][a-z0-9-]*$"
+          },
+          "client": {
+            "enum": [
+              "browser",
+              "mobileAppsAndDesktopClients",
+              "exchangeActiveSync",
+              "other"
+            ]
+          },
+          "flow": {
+            "description": "A sign-in passed from one device to another",
+            "enum": [
+              "deviceCodeFlow",
+              "authenticationTransfer"
+            ]
+          },
+          "environments": {
+            "type": "array",
+            "description": "Leave out to ask in every tenant",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "dev",
+                "test",
+                "prod"
+              ]
+            }
+          },
+          "expect": {
+            "type": "array",
+            "description": "The keys of the policies that apply. A policy a tenant does not have, or has off, is left out there.",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{1,49}$"
+            }
+          }
+        }
+      }
+    }
+  }
+}

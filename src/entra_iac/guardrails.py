@@ -16,6 +16,8 @@ from entra_iac.repository import (
     Problem,
     Repository,
 )
+from entra_iac.what_if import CLIENT_ID, present
+from entra_iac.what_if import FILE as WHAT_IF
 
 # The ["key"] or [0] part of a Terraform address.
 INDEX = re.compile(r'\["(?:[^"\\]|\\.)*"\]|\[\d+\]')
@@ -457,6 +459,38 @@ def check_conditional_access(repo: Repository) -> list[Problem]:
     return problems
 
 
+def check_what_if(repo: Repository) -> list[Problem]:
+    """Each sign-in names policy files, an application the pipeline makes or one of Microsoft's
+    by client ID, and an account that each tenant evaluating a policy records."""
+    what_if = repo.policies.get("what-if")
+    if what_if is None:
+        return []
+    problems, seen = [], set()
+    for scenario in what_if["scenarios"]:
+        name, user, app = scenario["name"], scenario["user"], scenario["application"]
+        if name in seen:
+            problems.append(Problem(WHAT_IF, f"{name} appears twice"))
+        seen.add(name)
+        for key in scenario["expect"]:
+            if key not in repo.conditional_access:
+                problems.append(Problem(WHAT_IF, f"{name}: {key} is not a policy file"))
+        made = repo.applications.get(app)
+        if not CLIENT_ID.match(app) and (made is None or made["lifecycle"] != "active"):
+            problems.append(
+                Problem(WHAT_IF, f"{name}: {app} is not an application the pipeline makes")
+            )
+        for environment in scenario.get("environments", ENVIRONMENTS):
+            users = repo.environments.get(environment, {}).get("users", {})
+            if present(repo, environment) and user not in users:
+                problems.append(
+                    Problem(
+                        WHAT_IF,
+                        f"{name}: {environment} has no {user} account in its environment file",
+                    )
+                )
+    return problems
+
+
 ALL = (
     check_environments,
     check_applications,
@@ -468,6 +502,7 @@ ALL = (
     check_adopted,
     check_protected,
     check_conditional_access,
+    check_what_if,
 )
 
 

@@ -43,6 +43,17 @@
         "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
       }
     },
+    "users": {
+      "type": "object",
+      "description": "Accounts the sign-ins in policies/what-if.json name, by object ID. A short name such as test1, never a sign-in name.",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]*$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+      }
+    },
     "clientIds": {
       "type": "object",
       "additionalProperties": false,
