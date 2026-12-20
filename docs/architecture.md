@@ -138,7 +138,7 @@ The [Phase 5 guide](phases/phase-5-guide.md) shows each part step by step, and t
 
 ## Trust
 
-A job asks GitHub for a token, and Entra exchanges it for one of its own only if every value below matches. There are nine trusts: three identities in each of the three tenants.
+A job asks GitHub for a token, and Entra exchanges it for one of its own only if every value below matches. There are twelve trusts: four identities in each of the three tenants.
 
 | Value | Must be |
 | --- | --- |
@@ -155,6 +155,8 @@ The subject names the owner and the repository by their permanent IDs, so a rena
 | `prod` | `idac-deploy` in Prod | `main` only | The repository owner. Administrators cannot bypass it |
 | `dev-consent` | `idac-consent` in Dev | `main` only | None |
 | `test-consent`, `prod-consent` | `idac-consent` in that tenant | `main` only | The repository owner. Administrators cannot bypass it |
+| `dev-policy` | `idac-policy` in Dev | `main` only | None, except for the release that turns security defaults off, when a reviewer is added by hand |
+| `test-policy`, `prod-policy` | `idac-policy` in that tenant | `main` only | The repository owner. Administrators cannot bypass it |
 
 One managed application trusts something else as well. `service-desk` trusts the managed identity of the sample app in its own tenant, which signs in with a token from `https://login.microsoftonline.com/<tenant ID>/v2.0`. Its file names that identity, Terraform makes the trust, and verify refuses any other.
 
@@ -169,7 +171,8 @@ Everything the pipeline and its administrators hold. The same set exists in each
 | `idac-read` | Graph `Application.Read.All` | The tenant's applications | Plans and verification | Read only |
 | `idac-read` | Graph `Directory.Read.All` | The whole directory | Lists delegated grants, which nothing narrower can | Read only. It can also read users and groups; the pipeline prints only applications and permissions |
 | `idac-read` | Graph `Synchronization.Read.All` | Every application's provisioning | Reads provisioning jobs, their mappings, and the saved settings | Read only. It cannot read the secret: Entra shows only that there is one |
-| `idac-read` | Storage Blob Data Reader | `state-deploy` | Reads deployment state | Read only. Plans run without a lock |
+| `idac-read` | Graph `Policy.Read.All` | The tenant's policies | Reads the Conditional Access policies for plans and verification, and asks What If how they apply | Read only. It can also read the tenant's other policies |
+| `idac-read` | Storage Blob Data Reader | `state-deploy`, `state-policy` | Reads deployment and policy state | Read only. Plans run without a lock |
 | `idac-read` | Storage Blob Data Contributor | `evidence` | Adds plans and records | A 90-day retention policy stops it changing or deleting records. The policy is unlocked, so an administrator can remove it at teardown |
 | `idac-deploy` | Graph `Application.ReadWrite.OwnedBy` | Applications and enterprise applications it owns, and new ones it creates | Creates and updates managed applications and their enterprise applications. Makes, maps, tests, starts, and pauses their provisioning jobs | Cannot touch applications it does not own, which a drill tests. Cannot add a client secret even to its own, because of the tenant's rule. Not a directory role. As an owner, it can give access to its own applications; the pipeline never does, and the [threat model](threat-model.md) records this as accepted |
 | `idac-deploy` | Storage Blob Data Contributor | `state-deploy` | Writes deployment state | Versions are kept, and deletes can be recovered for 30 days |
@@ -178,15 +181,20 @@ Everything the pipeline and its administrators hold. The same set exists in each
 | `idac-consent` | Graph `DelegatedPermissionGrant.ReadWrite.All` | Delegated grants | Grants and revokes the managed applications' delegated permissions, consented for everyone | The same |
 | `idac-consent` | Graph `Application.Read.All` | The tenant's applications | Finds the applications to grant to | Read only |
 | `idac-consent` | Storage Blob Data Contributor | `evidence` | Adds each request and Entra's answer | The same 90-day retention policy |
+| `idac-policy` | Graph `Policy.ReadWrite.ConditionalAccess` | Every Conditional Access policy, and security defaults | Creates and changes the policies in `policies/conditional-access/` | **A mistake can lock everyone out of the tenant**, and it could turn security defaults off. Its environment needs an approval in Test and Prod. CI and Terraform refuse a policy that does not exclude the emergency group |
+| `idac-policy` | Graph `Policy.Read.All` | The tenant's policies | Reads the policies it manages | Read only |
+| `idac-policy` | Storage Blob Data Contributor | `state-policy` | Writes policy state | Versions are kept, and deletes can be recovered for 30 days |
+| `idac-policy` | Storage Blob Data Reader | `state-deploy` | Looks up the IDs of the applications a policy names | Read only |
+| `idac-policy` | Storage Blob Data Contributor | `evidence` | Adds records of its changes | The same 90-day retention policy |
 | Sample app's managed identity | Sign-in as `service-desk` | `service-desk` | Calls Graph with `service-desk`'s grants, to show what they allow | Trusted only by `service-desk`. No Azure role |
 | Everyday administrator | Global Administrator | The tenant | Setup and repairs, the tenant's rule against secrets, and preparing an application for the pipeline to take over. Never used by the pipeline | Passkey and MFA |
 | Everyday administrator | Owner | The tenant's subscription | Creates the storage and grants the roles above | |
-| Everyday administrator | Storage Blob Data Contributor | `state-bootstrap`, `state-deploy` | Runs the setup, creates the first state, restores state | |
+| Everyday administrator | Storage Blob Data Contributor | `state-bootstrap`, `state-deploy`, `state-policy` | Runs the setup, creates the first states, restores state | |
 | Everyday administrator | Storage Blob Data Reader | `evidence` | Reads the evidence | Read only |
 | Emergency accounts | Global Administrator | The tenant | Recovery if the everyday administrator is locked out | Passkey only. Two in Prod, one each in Dev and Test |
-| Repository owner | Reviewer on `prod`, `test-consent`, and `prod-consent` | GitHub | Approves each Prod deploy, and each grant in Test and Prod | One approval per run |
+| Repository owner | Reviewer on `prod`, `test-consent`, `prod-consent`, `test-policy`, and `prod-policy` | GitHub | Approves each Prod deploy, and each grant and policy change in Test and Prod | One approval per run |
 
-No identity holds a directory role, a client secret, or a certificate, and the tenant's rule stops anyone adding a client secret. Later phases add `idac-policy` and `idac-agent`, each with its own environment and only the permissions that phase needs. The register is updated when they arrive.
+No identity holds a directory role, a client secret, or a certificate, and the tenant's rule stops anyone adding a client secret. Phase 10 adds `idac-agent`, with its own environment and only the permissions that phase needs. The register is updated when it arrives.
 
 ## Where to read more
 
