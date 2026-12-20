@@ -16,6 +16,8 @@ MANAGED_TYPES = {
     "azuread_service_principal_token_signing_certificate",
 }
 APPLICATION_TYPES = {"azuread_application", "azuread_service_principal"}
+# Phase 6: the only type the policy stack manages.
+POLICY_TYPE = "azuread_conditional_access_policy"
 KEY_PREFIX = "idac:"
 # Terraform first names an application made from a template this way, and renames it in a
 # second step. One with this name was left behind by a run that stopped in between.
@@ -106,6 +108,34 @@ def check(
             if before.get("owners") != [deploy_object_id]:
                 problems.append(f"{where}: the application to adopt has a different owner")
     return problems
+
+
+def check_policies(
+    found: list[dict], environment: str, policies: dict, emergency: str | None, today: date
+) -> list[str]:
+    """Return every reason to refuse a plan of the policy stack. "emergency" is the ID of the
+    tenant's emergency group, which every policy must exclude."""
+    problems = []
+    for change in found:
+        where, what = change["address"], action(change)
+        if change["type"] != POLICY_TYPE:
+            problems.append(f"{where}: the policy stack manages only Conditional Access policies")
+            continue
+        after = change["after"] or {}
+        if what in ("delete", "replace"):
+            problems += _removal(change, environment, "policy", policies, today)
+        if what in ("create", "replace") and after.get("state") == "enabled":
+            problems.append(f"{where}: would create a policy already on. Start it in report-only")
+        if what != "delete" and (emergency is None or emergency not in _excluded_groups(after)):
+            problems.append(f"{where}: does not exclude the emergency group")
+    return problems
+
+
+def _excluded_groups(after: dict) -> list[str]:
+    for conditions in after.get("conditions") or []:
+        for users in conditions.get("users") or []:
+            return users.get("excluded_groups") or []
+    return []
 
 
 def _removal(change: dict, environment: str, stack: str, policies: dict, today: date) -> list[str]:

@@ -11,8 +11,9 @@ import re
 import time
 import urllib.parse
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from functools import cached_property
 from pathlib import Path
 
 from entra_iac import grants, guardrails, plan_rules, saml, signin, synchronization
@@ -77,6 +78,7 @@ class Job:
     env: Mapping[str, str]
     shell: Shell = field(default_factory=Shell)
     now: datetime = field(default_factory=lambda: datetime.now(UTC))
+    stack: str = "deploy"  # Or "policy", from Phase 6.
 
     def __post_init__(self) -> None:
         self.manifest = self.repo.environments[self.environment]
@@ -86,7 +88,7 @@ class Job:
             raise PipelineError(f"{self.environment} has not been set up yet")
         self.commit = self.env["GITHUB_SHA"]
         self.run = f"{self.env['GITHUB_RUN_ID']}-{self.env['GITHUB_RUN_ATTEMPT']}"
-        self.stack = self.root / "terraform" / "stacks" / "deploy"
+        self.folder = self.root / "terraform" / "stacks" / self.stack
 
     def token(self, resource: str) -> str:
         return signin.exchange(signin.github_token(self.env), self.env, resource)
@@ -212,10 +214,9 @@ class Job:
             "TF_LOG": "",
             "TF_VAR_environment": self.environment,
             "TF_VAR_tenant_id": self.manifest["tenantId"],
-            "TF_VAR_deploy_object_id": self.manifest["deployObjectId"],
-            "TF_VAR_manifests": str((self.root / "applications").resolve()),
+            **self.variables,
         }
-        result = self.shell.run("terraform", *args, env=env, cwd=self.stack)
+        result = self.shell.run("terraform", *args, env=env, cwd=self.folder)
         if result.code != 0 and missing_ok:
             return ""
         if result.code != 0:
@@ -229,9 +230,38 @@ class Job:
             raise PipelineError(f"terraform {args[0]} failed. Details are in evidence: {name}")
         return result.out
 
-    def make_plan(self) -> list[dict]:
+    @cached_property
+    def variables(self) -> dict[str, str]:
+        """What this job's stack needs, beyond the environment and the tenant."""
+        if self.stack == "deploy":
+            return {
+                "TF_VAR_deploy_object_id": self.manifest["deployObjectId"],
+                "TF_VAR_manifests": str((self.root / "applications").resolve()),
+            }
+        # A policy names applications by key, and their client IDs come from deployment state.
+        # Policies are planned before deploy runs, so a policy can name only an application
+        # that an earlier release made.
+        deployed = replace(self, stack="deploy")
+        deployed.init()
+        clients = {key: app["client_id"] for key, app in deployed.outputs().items()}
+        for key, manifest in sorted(self.repo.conditional_access.items()):
+            named = set(manifest["applications"]) - {"all"}
+            if self.environment in manifest["environments"] and (missing := named - set(clients)):
+                raise PipelineError(
+                    f"{key}: names {', '.join(sorted(missing))}, which an earlier release must "
+                    "make first"
+                )
+        return {
+            "TF_VAR_groups": json.dumps(self.manifest.get("groups", {})),
+            "TF_VAR_applications": json.dumps(clients),
+        }
+
+    def init(self) -> None:
         account = self.env["STATE_STORAGE_ACCOUNT"]
         self.terraform("init", "-no-color", f"-backend-config=storage_account_name={account}")
+
+    def make_plan(self) -> list[dict]:
+        self.init()
         # idac-read may not write to state, and a lock is a write.
         lock = ["-lock=false"] if self.identity == "read" else ["-lock-timeout=60s"]
         self.terraform("plan", "-no-color", "-out=current.tfplan", *lock)
@@ -298,9 +328,13 @@ class Job:
     def refuse_stale(self, evidence: Evidence) -> None:
         """Every commit that ever started changing this tenant must lead to this one.
 
-        Both write jobs count, so an older release can undo neither applications nor grants.
+        Every write job counts, so an older release can undo no application, grant, or policy.
         """
-        started = evidence.names("deployments/") + evidence.names("consents/")
+        started = [
+            name
+            for prefix in ("deployments/", "consents/", "policies/")
+            for name in evidence.names(prefix)
+        ]
         for commit in sorted({n.split("/")[1] for n in started}):
             if not COMMIT.match(commit):
                 raise PipelineError("a deployment record has an unexpected name")
@@ -385,6 +419,30 @@ def deploy_lines(found: list[dict], activations: list[dict], provisioning: list[
     )
 
 
+def refuse_unsafe_policies(job: Job, found: list[dict]) -> None:
+    """Checked when the policies are planned, and again just before they change."""
+    emergency = job.manifest.get("groups", {}).get(guardrails.EMERGENCY)
+    problems = plan_rules.check_policies(
+        found, job.environment, job.repo.policies, emergency, job.now.date()
+    )
+    if problems:
+        raise PipelineError("refused: " + "; ".join(problems))
+
+
+def policy_lines(found: list[dict]) -> list[str]:
+    """Each change, with the policy's state before and after it, since turning one on is the
+    change that can lock people out."""
+    lines = []
+    for change in found:
+        before = (change["before"] or {}).get("state")
+        after = (change["after"] or {}).get("state")
+        line = plan_rules.summary(change)
+        lines.append(
+            line if before == after else f"{line}: {before or 'none'} to {after or 'none'}"
+        )
+    return lines
+
+
 def plan(job: Job) -> None:
     found = job.make_plan()
     job.refuse_unsafe(found)
@@ -394,6 +452,9 @@ def plan(job: Job) -> None:
     # Read after Terraform's plan, so that a grant can be planned for an application this
     # release makes: it is named by its key, and its grants are all new.
     state = job.grant_state()
+    policy = replace(job, stack="policy")
+    policies = policy.make_plan()
+    refuse_unsafe_policies(policy, policies)
     result = {
         "commit": job.commit,
         "environment": job.environment,
@@ -413,10 +474,21 @@ def plan(job: Job) -> None:
             "changes": [described(job.repo, c) for c in state.changes],
         },
     )
+    job.evidence.add(
+        f"plans/{job.run}/policy.json",
+        {
+            **{k: result[k] for k in ("commit", "environment", "plannedAt")},
+            "digest": plan_rules.digest(policies),
+            "changes": policies,
+        },
+    )
     lines = deploy_lines(found, activations, provisioning) or ["no changes"]
     report(job.env, f"Plan for {job.environment}", lines)
     grant_lines = [grant_line(job.repo, c) for c in state.changes] or ["no changes"]
     report(job.env, f"Grants planned for {job.environment}", grant_lines)
+    report(
+        job.env, f"Policies planned for {job.environment}", policy_lines(policies) or ["no changes"]
+    )
     write_output(
         job.env,
         {
@@ -426,6 +498,8 @@ def plan(job: Job) -> None:
             "consent_digest": state.digest,
             # The objects each grant goes to. The consent job holds the approval to these.
             "consent_targets": json.dumps(state.bound(), sort_keys=True, separators=(",", ":")),
+            "policy_changes": "true" if policies else "false",
+            "policy_digest": plan_rules.digest(policies),
             "planned_at": result["plannedAt"],
         },
     )
@@ -570,11 +644,26 @@ def consent(job: Job) -> None:
     report(job.env, f"Granted in {job.environment}", [grants.summary(c) for c in state.changes])
 
 
+def policy(job: Job) -> None:
+    refuse_old_plan(job)
+    job.refuse_stale(job.evidence)
+    job = replace(job, stack="policy")
+    found = job.make_plan()
+    if plan_rules.digest(found) != job.env["POLICY_DIGEST"]:
+        raise PipelineError("the tenant or the policies changed after the plan. Run the plan again")
+    refuse_unsafe_policies(job, found)
+    record = f"policies/{job.commit}/{job.run}"
+    job.evidence.add(f"{record}/started.json", {"at": job.now.isoformat(), "changes": len(found)})
+    job.terraform("apply", "-no-color", "current.tfplan")
+    job.evidence.add(f"{record}/finished.json", {"digest": job.env["POLICY_DIGEST"]})
+    report(job.env, f"Policies changed in {job.environment}", policy_lines(found))
+
+
 def jobs_problem(env: Mapping[str, str]) -> str | None:
     """A job may be skipped only when the plan says it had nothing to do."""
     if env["PLAN_RESULT"] != "success":
         return f"the plan job ended as: {env['PLAN_RESULT']}"
-    for name in ("deploy", "consent"):
+    for name in ("deploy", "consent", "policy"):
         result = env[f"{name.upper()}_RESULT"]
         wanted = env[f"{name.upper()}_CHANGES"] == "true"
         if not (result == "success" or (result == "skipped" and not wanted)):
@@ -668,6 +757,8 @@ def verify(job: Job) -> None:
         raise PipelineError(problem)
     if left := job.make_plan():
         raise PipelineError("changes remain: " + "; ".join(plan_rules.summary(c) for c in left))
+    if left := replace(job, stack="policy").make_plan():
+        raise PipelineError("changes remain: " + "; ".join(policy_lines(left)))
     if pending := job.sign_on_changes():
         raise PipelineError("changes remain: " + "; ".join(saml.summary(c) for c in pending))
     provisioning, wrong, provisioned = job.provisioning()
@@ -751,6 +842,9 @@ def verify(job: Job) -> None:
     for key, settings in synchronization.wanted(job.repo, job.environment).items():
         problems += synchronization.health(key, provisioned[key])
         lines.append(synchronization.describe(key, settings, provisioned[key]))
+    for key, manifest in sorted(job.repo.conditional_access.items()):
+        if state := manifest["environments"].get(job.environment):
+            lines.append(f"{plan_rules.KEY_PREFIX}{key}: {state}")
     if problems:
         raise PipelineError("; ".join(problems))
     report(job.env, f"Verified {job.environment}", ["no changes remain", *lines])
@@ -763,6 +857,7 @@ STEPS = {
     "plan": (plan, "read"),
     "deploy": (deploy, "deploy"),
     "consent": (consent, "consent"),
+    "policy": (policy, "policy"),
     "verify": (verify, "read"),
 }
 

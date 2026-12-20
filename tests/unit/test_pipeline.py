@@ -1,5 +1,6 @@
 import base64
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -34,18 +35,49 @@ CREATE = {
 }
 
 
+EMERGENCY = "00000000-0000-0000-0000-0000000000e1"
+REPORT_ONLY = "enabledForReportingButNotEnforced"
+
+
+def policy_change(actions=("create",), state=REPORT_ONLY, excluded=(EMERGENCY,), **change):
+    """A planned change to a Conditional Access policy, as Terraform's plan shows it."""
+    return {
+        "address": 'module.policy["require-mfa"].azuread_conditional_access_policy.this',
+        "mode": "managed",
+        "type": change.pop("type", "azuread_conditional_access_policy"),
+        "change": {
+            "actions": list(actions),
+            "before": change.pop("before", None),
+            "after": {
+                "display_name": "idac:require-mfa",
+                "state": state,
+                "conditions": [{"users": [{"excluded_groups": list(excluded)}]}],
+            },
+            "after_unknown": {},
+        },
+    }
+
+
+POLICY = policy_change()
+
+
 class FakeShell(Shell):
-    def __init__(self, changes, ancestor=True, apply_code=0):
+    """Plans "changes" in the deploy stack and "policies" in the policy stack."""
+
+    def __init__(self, changes, ancestor=True, apply_code=0, policies=()):
         super().__init__()
         self.changes, self.ancestor, self.apply_code = changes, ancestor, apply_code
-        self.commands = []
+        self.policies = list(policies)
+        self.commands, self.folders = [], []
 
     def run(self, tool, *args, env=None, cwd=None):
         self.commands.append((tool, *args))
+        self.folders.append(cwd.name if cwd else None)
         if tool == "git":
             return Result(0 if self.ancestor else 1, "", "")
         if args[0] == "show":
-            return Result(0, json.dumps({"resource_changes": self.changes}), "")
+            found = self.policies if cwd.name == "policy" else self.changes
+            return Result(0, json.dumps({"resource_changes": found}), "")
         if args[0] == "apply" and self.apply_code:
             return Result(1, "", "Error: SECRET DETAIL")
         return Result(0, "", "")
@@ -79,6 +111,7 @@ def make(root, tmp_path, monkeypatch):
     dev = repo.environments["dev"]
     # Until the bootstrap records it, give the consent identity a stand-in client ID.
     dev["clientIds"].setdefault("consent", "00000000-0000-0000-0000-00000000c0c0")
+    dev.setdefault("groups", {"emergency": EMERGENCY})
     # The tests' own SAML certificate, whatever saml-demo's file lists today, so that a rollover
     # or an undo of that file does not break them.
     repo.applications["saml-demo"].update(
@@ -144,6 +177,11 @@ def make(root, tmp_path, monkeypatch):
             "DEPLOY_CHANGES": "true",
             "CONSENT_RESULT": "skipped",
             "CONSENT_CHANGES": "false",
+            "POLICY_DIGEST": plan_rules.digest(
+                plan_rules.changes({"resource_changes": list(shell.get("policies", ()))})
+            ),
+            "POLICY_RESULT": "skipped",
+            "POLICY_CHANGES": "false",
             **(env or {}),
         }
         job = Job(root, repo, "dev", identity, values, FakeShell(list(changes), **shell), NOW)
@@ -151,6 +189,9 @@ def make(root, tmp_path, monkeypatch):
         return job, saved
 
     return build
+
+
+NO_POLICIES = {"POLICY_RESULT": "skipped", "POLICY_CHANGES": "false"}
 
 
 def output(tmp_path):
@@ -204,6 +245,7 @@ CHANGED = json.loads(json.dumps(CREATE).replace("idac:service-desk", "idac:other
         ({"env": {"PLANNED_AT": (NOW - timedelta(hours=25)).isoformat()}}, "24 hours"),
         ({"env": {"PLANNED_AT": (NOW + timedelta(hours=1)).isoformat()}}, "24 hours"),
         ({"ancestor": False, "evidence": ("deployments", OLD)}, "newer or unrelated"),
+        ({"ancestor": False, "evidence": ("policies", OLD)}, "newer or unrelated"),
         ({"evidence": ("deployments", "surprise")}, "unexpected name"),
         ({"existing": [{"displayName": "service-desk", "notes": None}]}, "already exists"),
     ],
@@ -253,7 +295,7 @@ def test_failed_apply_keeps_details_private(make):
 )
 def test_verify_only_trusts_the_right_results(plan, deploy, changes, passes):
     env = {"PLAN_RESULT": plan, "DEPLOY_RESULT": deploy, "DEPLOY_CHANGES": changes}
-    env |= {"CONSENT_RESULT": "skipped", "CONSENT_CHANGES": "false"}
+    env |= {"CONSENT_RESULT": "skipped", "CONSENT_CHANGES": "false"} | NO_POLICIES
     assert (pipeline.jobs_problem(env) is None) is passes
 
 
@@ -398,7 +440,7 @@ def test_verify_fails_while_grants_differ_from_the_files(make, monkeypatch, tmp_
 )
 def test_verify_needs_the_consent_job_to_have_done_its_part(result, changes, passes):
     env = {"PLAN_RESULT": "success", "DEPLOY_RESULT": "skipped", "DEPLOY_CHANGES": "false"}
-    env |= {"CONSENT_RESULT": result, "CONSENT_CHANGES": changes}
+    env |= {"CONSENT_RESULT": result, "CONSENT_CHANGES": changes} | NO_POLICIES
     assert (pipeline.jobs_problem(env) is None) is passes
 
 
@@ -856,7 +898,11 @@ def test_an_activation_that_does_not_take_is_an_error(make, monkeypatch, waits):
 
 def made(**certificates):
     return {
-        "saml-demo": {"service_principal_object_id": "sp1", "signing_certificates": certificates}
+        "saml-demo": {
+            "client_id": "c1",
+            "service_principal_object_id": "sp1",
+            "signing_certificates": certificates,
+        }
     }
 
 
@@ -1162,3 +1208,112 @@ def test_a_tenant_with_nothing_to_read_never_signs_in(make, monkeypatch, capsys,
     assert signed_in == []
     pipeline.verify(job)
     assert f"{SCIM}: provisioning is off here; it has no job" in capsys.readouterr().out
+
+
+# Conditional Access policies
+
+
+def in_policy_stack(job, step):
+    return [
+        c
+        for c, f in zip(job.shell.commands, job.shell.folders, strict=True)
+        if f == "policy" and c[1] == step
+    ]
+
+
+def test_plan_plans_the_policies_without_a_lock_and_passes_on_their_digest(make, tmp_path, capsys):
+    job, saved = make("read", policies=[POLICY])
+    pipeline.plan(job)
+    result = output(tmp_path)
+    assert result["policy_changes"] == "true"
+    assert result["policy_digest"] == saved.saved["plans/1-1/policy.json"]["digest"]
+    assert in_policy_stack(job, "plan")[0][-1] == "-lock=false"
+    assert f"none to {REPORT_ONLY}" in capsys.readouterr().out
+
+
+def test_no_policy_changes_skip_the_policy_job(make, tmp_path):
+    pipeline.plan(make("read")[0])
+    assert output(tmp_path)["policy_changes"] == "false"
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (policy_change(state="enabled"), "would create a policy already on"),
+        (policy_change(actions=("delete", "create"), state="enabled"), "already on"),
+        (policy_change(excluded=()), "does not exclude the emergency group"),
+        (policy_change(type="azuread_group"), "manages only Conditional Access policies"),
+        (policy_change(actions=("delete",), before={"object_id": "p1"}), "not approved in advance"),
+    ],
+)
+def test_plan_refuses_an_unsafe_policy_change(make, tmp_path, change, reason):
+    with pytest.raises(PipelineError, match=reason):
+        pipeline.plan(make("read", policies=[change])[0])
+    assert output(tmp_path) == {}
+
+
+def test_turning_a_policy_on_is_allowed_and_shown(make, capsys):
+    change = policy_change(actions=("update",), state="enabled", before={"state": REPORT_ONLY})
+    pipeline.plan(make("read", policies=[change])[0])
+    assert f"{REPORT_ONLY} to enabled" in capsys.readouterr().out
+
+
+def test_a_policy_gets_the_client_ids_of_the_applications_it_names(make):
+    job, _ = make("read", outputs={"service-desk": {"client_id": "c9"}})
+    job.repo.conditional_access["service-desk-passkey"]["environments"]["dev"] = "report-only"
+    found = replace(job, stack="policy").variables
+    assert json.loads(found["TF_VAR_applications"]) == {"service-desk": "c9"}
+    assert json.loads(found["TF_VAR_groups"]) == {"emergency": EMERGENCY}
+
+
+def test_a_policy_cannot_name_an_application_no_earlier_release_made(make):
+    job, _ = make("read")
+    job.repo.conditional_access["service-desk-passkey"]["environments"]["dev"] = "report-only"
+    with pytest.raises(PipelineError, match="names service-desk, which an earlier release"):
+        pipeline.plan(job)
+
+
+def test_policy_job_applies_the_compared_plan_and_records_it(make):
+    job, saved = make("policy", policies=[POLICY])
+    pipeline.policy(job)
+    assert in_policy_stack(job, "apply") == [("terraform", "apply", "-no-color", "current.tfplan")]
+    assert list(saved.saved) == [
+        f"policies/{NEW}/1-1/started.json",
+        f"policies/{NEW}/1-1/finished.json",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("options", "reason"),
+    [
+        ({"env": {"POLICY_DIGEST": "other"}}, "changed after the plan"),
+        ({"env": {"PLANNED_AT": (NOW - timedelta(hours=25)).isoformat()}}, "24 hours"),
+        (
+            {"ancestor": False, "evidence": FakeEvidence(f"deployments/{OLD}/1-1/started.json")},
+            "newer",
+        ),
+    ],
+)
+def test_policy_job_refuses_before_changing_anything(make, options, reason):
+    job, saved = make("policy", policies=[POLICY], **options)
+    before = list(saved.saved)
+    with pytest.raises(PipelineError, match=reason):
+        pipeline.policy(job)
+    assert not job.shell.ran("apply")
+    assert list(saved.saved) == before
+
+
+def test_verify_fails_while_policy_changes_remain(make):
+    with pytest.raises(PipelineError, match="changes remain: create module.policy"):
+        pipeline.verify(make("read", changes=(), policies=[POLICY])[0])
+
+
+@pytest.mark.parametrize(
+    ("result", "changes", "passes"),
+    [("success", "true", True), ("skipped", "false", True), ("skipped", "true", False)],
+)
+def test_verify_needs_the_policy_job_to_have_done_its_part(result, changes, passes):
+    env = {"PLAN_RESULT": "success", "DEPLOY_RESULT": "skipped", "DEPLOY_CHANGES": "false"}
+    env |= {"CONSENT_RESULT": "skipped", "CONSENT_CHANGES": "false"}
+    env |= {"POLICY_RESULT": result, "POLICY_CHANGES": changes}
+    assert (pipeline.jobs_problem(env) is None) is passes
