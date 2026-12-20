@@ -6,6 +6,7 @@
   "clientIds": {
     "consent": "0ed9f8d9-ea24-4c67-a0d9-574d61f86b47",
     "deploy": "6e2c9dca-b040-4b01-ade7-b671ef50959e",
+    "policy": "84e2cda2-2522-4160-85de-1509ff1cf5d4",
     "read": "258e860f-ca3b-46b4-a03e-086754d0150f"
   }
 }
