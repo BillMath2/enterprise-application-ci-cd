@@ -829,6 +829,7 @@ def test_an_account_is_named_by_its_object_id(sandbox):
 # Access packages
 
 PACKAGES = "governance/access-packages"
+CATALOG = "00000000-0000-0000-0000-0000000000c1"
 
 
 def package(key, **changed):
@@ -848,6 +849,7 @@ def package(key, **changed):
 
 
 def add_package(sandbox, key="agent", **changed):
+    sandbox.edit("environments/dev.json", lambda e: e.update(catalogId=CATALOG))
     sandbox.add(f"{PACKAGES}/{key}.json", package(key, **changed))
 
 
@@ -893,6 +895,17 @@ def test_package_rules(sandbox, changed, reason):
 def test_a_package_key_must_match_its_file_name(sandbox):
     sandbox.add(f"{PACKAGES}/agent.json", package("other"))
     expect(sandbox, 'key "other" must match the file name')
+
+
+def test_a_tenant_with_a_package_records_its_catalog(sandbox):
+    add_package(sandbox, environments=["dev", "test"])
+    expect(sandbox, "test has no catalogId in its environment file")
+
+
+def test_two_tenants_cannot_share_a_catalog(sandbox):
+    add_package(sandbox)
+    sandbox.edit("environments/test.json", lambda e: e.update(catalogId=CATALOG))
+    expect(sandbox, "catalogId is already used by dev catalogId")
 
 
 def test_incompatibility_must_be_declared_both_ways(sandbox):

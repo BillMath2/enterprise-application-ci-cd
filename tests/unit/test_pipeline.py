@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from entra_iac import grants, pipeline, plan_rules, repository, synchronization
+from entra_iac import grants, packages, pipeline, plan_rules, repository, synchronization
 from entra_iac.bootstrap import Result, Shell
 from entra_iac.pipeline import Job, PipelineError
 
@@ -1418,3 +1418,172 @@ def test_a_tenant_whose_policies_are_off_asks_nothing(make, monkeypatch, tmp_pat
     pipeline.verify(job)
     assert output(tmp_path)["verified"] == "true"
     assert asked == []
+
+
+# Access packages
+
+AGENT = "service-desk-agent"
+PACKAGE = {
+    "key": AGENT,
+    "displayName": "Service desk agent",
+    "purpose": "Agents of the sample service desk",
+    "roles": [{"application": "service-desk", "role": "Agent"}],
+    "requestors": ["test1"],
+    "approvers": ["admin"],
+    "expiresAfter": "P1D",
+    "review": {"every": "week", "reviewers": ["admin"]},
+    "environments": ["dev"],
+}
+MAKE_AGENT = [
+    {
+        "key": AGENT,
+        "action": "create",
+        "displayName": "Service desk agent",
+        "description": "Agents of the sample service desk (idac:service-desk-agent)",
+    }
+]
+PACKAGES_TODO = packages.State("catalog", {}, {}, MAKE_AGENT)
+PACKAGES_DONE = packages.State("catalog", {}, {}, [])
+TERRAFORM = plan_rules.changes({"resource_changes": [CREATE]})
+
+
+def answering(monkeypatch, *states):
+    """Job.package_state gives each state in turn, and the last one repeats. Returns what
+    Job.make_packages was asked to change, and whether Terraform had applied by then."""
+    answers, made = list(states), []
+    monkeypatch.setattr(
+        Job, "package_state", lambda self: answers.pop(0) if len(answers) > 1 else answers[0]
+    )
+
+    def make_packages(self, state, record):
+        made.append((state.changes, self.shell.ran("apply")))
+        record({**state.changes[0], "status": 201})
+
+    monkeypatch.setattr(Job, "make_packages", make_packages)
+    return made
+
+
+def test_plan_covers_packages_in_the_approval(make, monkeypatch, tmp_path, capsys):
+    answering(monkeypatch, PACKAGES_TODO)
+    job, saved = make("read", changes=())
+    pipeline.plan(job)
+    result, record = output(tmp_path), saved.saved["plans/1-1/deploy.json"]
+    assert result["deploy_changes"] == "true"
+    assert result["deploy_digest"] == record["digest"]
+    assert record["digest"] == pipeline.deploy_digest([], [], [], PACKAGES_TODO)
+    assert record["packages"] == MAKE_AGENT
+    assert record["packageTargets"] == {AGENT: ""}  # It does not exist yet.
+    assert "create service-desk-agent" in capsys.readouterr().out
+
+
+def test_without_package_changes_the_digest_is_terraforms_alone():
+    assert pipeline.deploy_digest(TERRAFORM, [], [], PACKAGES_DONE) == plan_rules.digest(TERRAFORM)
+    assert pipeline.deploy_digest(TERRAFORM, [], [], PACKAGES_TODO) != plan_rules.digest(TERRAFORM)
+
+
+def test_deploy_makes_packages_after_terraform_and_confirms_them(make, monkeypatch, capsys):
+    made = answering(monkeypatch, PACKAGES_TODO, PACKAGES_DONE)
+    digest = pipeline.deploy_digest(TERRAFORM, [], [], PACKAGES_TODO)
+    job, saved = make(env={"DEPLOY_DIGEST": digest})
+    pipeline.deploy(job)
+    assert made == [(MAKE_AGENT, True)]  # Terraform had already applied.
+    record = f"deployments/{NEW}/1-1"
+    assert saved.saved[f"{record}/started.json"]["changes"] == 2
+    assert saved.saved[f"{record}/packages.json"] == [{**MAKE_AGENT[0], "status": 201}]
+    assert f"{record}/finished.json" in saved.saved
+    assert "create service-desk-agent" in capsys.readouterr().out
+
+
+def test_deploy_refuses_packages_that_changed_after_the_plan(make, monkeypatch):
+    other = packages.State("catalog", {}, {}, [{**MAKE_AGENT[0], "displayName": "Other"}])
+    made = answering(monkeypatch, other)
+    job, saved = make(
+        env={"DEPLOY_DIGEST": pipeline.deploy_digest(TERRAFORM, [], [], PACKAGES_TODO)}
+    )
+    with pytest.raises(PipelineError, match="changed after it was made"):
+        pipeline.deploy(job)
+    assert not job.shell.ran("apply")
+    assert made == []
+    assert saved.saved == {}
+
+
+def test_packages_that_cannot_be_read_back_fail(make, monkeypatch, waits):
+    answering(monkeypatch, PACKAGES_TODO)
+    job, saved = make(
+        env={"DEPLOY_DIGEST": pipeline.deploy_digest(TERRAFORM, [], [], PACKAGES_TODO)}
+    )
+    with pytest.raises(PipelineError, match="not confirmed: create service-desk-agent"):
+        pipeline.deploy(job)
+    assert len(waits) == pipeline.LOOKS - 1
+    assert f"deployments/{NEW}/1-1/packages.json" in saved.saved
+    assert f"deployments/{NEW}/1-1/finished.json" not in saved.saved
+
+
+def test_a_refused_package_change_keeps_its_record(make, monkeypatch):
+    answering(monkeypatch, PACKAGES_TODO)
+
+    def refused(self, state, record):
+        record({**state.changes[0], "status": 403})
+        raise packages.PackageError("Entra refused to create service-desk-agent (HTTP 403)")
+
+    monkeypatch.setattr(Job, "make_packages", refused)
+    job, saved = make(
+        env={"DEPLOY_DIGEST": pipeline.deploy_digest(TERRAFORM, [], [], PACKAGES_TODO)}
+    )
+    with pytest.raises(packages.PackageError, match="HTTP 403"):
+        pipeline.deploy(job)
+    assert saved.saved[f"deployments/{NEW}/1-1/packages.json"] == [{**MAKE_AGENT[0], "status": 403}]
+    assert f"deployments/{NEW}/1-1/finished.json" not in saved.saved
+
+
+def test_verify_fails_while_packages_differ_from_the_files(make, monkeypatch, tmp_path):
+    graph(monkeypatch)
+    answering(monkeypatch, PACKAGES_TODO)
+    job, _ = make("read", changes=(), existing=ALL)
+    with pytest.raises(
+        PipelineError, match="packages differ from the files: create service-desk-agent"
+    ):
+        pipeline.verify(job)
+    assert output(tmp_path) == {}
+
+
+def test_verify_describes_each_package(make, monkeypatch, tmp_path, capsys):
+    graph(monkeypatch)
+    answering(monkeypatch, PACKAGES_DONE)
+    job, _ = make("read", changes=(), existing=ALL)
+    job.repo.access_packages = {
+        AGENT: {**PACKAGE, "incompatibleWith": ["service-desk-administrator"]}
+    }
+    pipeline.verify(job)
+    assert output(tmp_path)["verified"] == "true"
+    assert (
+        "service-desk-agent: grants service-desk Agent; asked for by test1, approved by admin, "
+        "lasts P1D, reviewed every week by admin; nobody may also hold service-desk-administrator"
+    ) in capsys.readouterr().out
+
+
+def test_a_tenant_no_package_lists_never_reads_the_catalog(make, monkeypatch):
+    signed_in = []
+    monkeypatch.setattr(Job, "token", lambda self, resource: signed_in.append(resource) or "t")
+    job, _ = make("read")
+    assert job.package_state() is None
+    assert signed_in == []
+
+
+def test_a_tenant_with_packages_needs_its_catalog(make):
+    job, _ = make("read")
+    job.repo.access_packages = {AGENT: PACKAGE}
+    with pytest.raises(PipelineError, match="records no catalogId"):
+        job.package_state()
+
+
+def test_packages_are_read_with_the_enterprise_applications_terraform_made(make, monkeypatch):
+    seen = []
+    monkeypatch.setattr(pipeline.packages, "read_state", lambda *a: seen.append(a) or PACKAGES_DONE)
+    monkeypatch.setattr(Job, "token", lambda self, resource: "t")
+    made = {"service-desk": {"service_principal_object_id": "s2"}, "saml-demo": {}}
+    job, _ = make("read", outputs=made)
+    job.repo.access_packages = {AGENT: PACKAGE}
+    job.manifest["catalogId"] = "catalog"
+    assert job.package_state() is PACKAGES_DONE
+    assert seen == [("t", job.repo, "dev", "catalog", {"service-desk": "s2"})]

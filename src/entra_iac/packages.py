@@ -8,8 +8,8 @@ holds, plans the changes, and makes them.
 `idac-deploy` holds only the catalog's *Access package manager* role, which Graph documents for
 every call made here. It cannot add an application to the catalog: an administrator does that.
 
-Nothing calls this module yet. The release starts using it when Phase 7's tenant work starts, and
-then only in a tenant that a package file lists.
+The deploy job calls it, and plan and verify read with it, only in a tenant that a package file
+lists. No file lists one until Phase 7's tenant work starts.
 
 Logs are public, so every message here names keys, roles, and account names such as test1, never
 an object ID or a person.
@@ -305,6 +305,20 @@ def plan(
         for other in sorted(excluded - set(want["incompatibleWith"])):
             changes.append({"key": key, "action": "remove-incompatible", "other": other})
     return sorted(changes, key=lambda c: ORDER.index(c["action"]))
+
+
+def describe(key: str, want: dict) -> str:
+    """What verify reports for a package that matches its file."""
+    policy, review = want["policy"], want["policy"]["review"]
+    roles = ", ".join(f"{app} {role}" for app, role in want["roles"])
+    line = (
+        f"{key}: grants {roles}; asked for by {', '.join(policy['requestors'])}, approved by "
+        f"{', '.join(policy['approvers'])}, lasts {policy['expiresAfter']}, reviewed every "
+        f"{review['every']} by {', '.join(review['reviewers'])}"
+    )
+    if want["incompatibleWith"]:
+        line += f"; nobody may also hold {', '.join(want['incompatibleWith'])}"
+    return line
 
 
 def summary(change: dict) -> str:

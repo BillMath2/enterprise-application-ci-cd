@@ -1,6 +1,6 @@
 # Phase 7: what was built, and how to build it by hand
 
-**In progress, ahead of its turn.** Phase 6 is not closed yet. Under the plan's rule for working ahead, Phase 7's code is written now, and it changes no tenant until Phase 6 is signed off. The tenant work then happens inside Dev's and Test's P2 trials. This guide records each step as it is done, and the steps still to come are listed in section 4. Codex reviews the phase, and it is signed off, only once every item on its done-when list is met.
+**In progress, ahead of its turn.** Phase 6 is not closed yet. Under the plan's rule for working ahead, Phase 7's code is written now, and it changes no tenant until Phase 6 is signed off. The tenant work then happens inside Dev's and Test's P2 trials. This guide records each step as it is done, and the steps still to come are listed in section 5. Codex reviews the phase, and it is signed off, only once every item on its done-when list is met.
 
 Phase 7 gives access to the sample service desk through access packages. A person asks for a package, someone approves, and the access ends on its own. A review can also take it away. It builds on the applications from [Phase 2](phase-2-guide.md) and the provisioning from [Phase 5](phase-5-guide.md): when access ends, the account in the sample app is disabled.
 
@@ -10,10 +10,11 @@ Phase 7 gives access to the sample service desk through access packages. A perso
 | --- | --- | --- |
 | 1 | [Decisions made with the engineer](#1-decisions-made-with-the-engineer) | Ongoing |
 | 2 | [The package files](#2-the-package-files) | ✅ Merged on December 21, 2026. No package file yet |
-| 3 | [The package code](#3-the-package-code) | 🔧 In review in pull request 72. Nothing calls it yet |
-| 4 | [Still to do](#4-still-to-do) | ⏳ |
-| 5 | [Problems found, and how they were fixed](#5-problems-found-and-how-they-were-fixed) | None yet |
-| 6 | [Done when, and where it stands](#6-done-when-and-where-it-stands) | ⏳ |
+| 3 | [The package code](#3-the-package-code) | ✅ Merged on December 21, 2026 |
+| 4 | [What the release does](#4-what-the-release-does) | 🔧 In review in pull request 73. No tenant has a package yet |
+| 5 | [Still to do](#5-still-to-do) | ⏳ |
+| 6 | [Problems found, and how they were fixed](#6-problems-found-and-how-they-were-fixed) | None yet |
+| 7 | [Done when, and where it stands](#7-done-when-and-where-it-stands) | ⏳ |
 
 ## 1. Decisions made with the engineer
 
@@ -41,7 +42,7 @@ Phase 7 gives access to the sample service desk through access packages. A perso
 
 **What CI refuses:** a package without requestors, approvers, an expiry, or a review; a role on an application the pipeline does not make, or that is not `active`; a role the application's file does not list; an incompatible package that does not name this one back, does not exist, or is this one; a tenant that has the package without recording, in its environment file, every account the package names; and a key that is not its file's name.
 
-**Why there is no package file yet.** The plan's two packages, "Service desk agent" and "Service desk administrator," each grant a role on `service-desk`, for sign-in, and on `service-desk-scim`, for the account in the sample app. `service-desk` already has the `Agent` and `Administrator` roles. `service-desk-scim` has none yet, so CI would refuse both files. Its roles change a tenant, so they wait for Phase 7's tenant work, and the two files come with them (section 4). They will look like this:
+**Why there is no package file yet.** The plan's two packages, "Service desk agent" and "Service desk administrator," each grant a role on `service-desk`, for sign-in, and on `service-desk-scim`, for the account in the sample app. `service-desk` already has the `Agent` and `Administrator` roles. `service-desk-scim` has none yet, so CI would refuse both files. Its roles change a tenant, so they wait for Phase 7's tenant work, and the two files come with them (section 5). They will look like this:
 
 ```json
 {
@@ -72,7 +73,7 @@ It prints `OK` and the number of each kind of file, or one `FAIL` line for each 
 
 ## 3. The package code
 
-🔧 **In review** in pull request 72. `src/entra_iac/packages.py` reads the pipeline's catalog, plans each tenant's packages from the files, and makes the changes. Nothing calls it yet. The release starts using it when Phase 7's tenant work starts, and then only in a tenant that a package file lists. The requests follow the examples in Microsoft's Graph v1.0 reference, and the unit tests answer them the same way. They are tried against a real catalog in Dev once it exists.
+✅ **Merged on December 21, 2026** (pull request 72). `src/entra_iac/packages.py` reads the pipeline's catalog, plans each tenant's packages from the files, and makes the changes. The release calls it only in a tenant that a package file lists (section 4). The requests follow the examples in Microsoft's Graph v1.0 reference, and the unit tests answer them the same way. They are tried against a real catalog in Dev once it exists.
 
 **What it reads,** as `idac-read` in a plan or verify, or as `idac-deploy` before it writes:
 
@@ -124,24 +125,38 @@ az rest --method get --url "$em/accessPackages?`$filter=catalog/id eq '<catalog 
 
 Each package the files give this tenant is listed once, with `(idac:<key>)` at the end of its description.
 
-## 4. Still to do
+## 4. What the release does
+
+🔧 **In review** in pull request 73. Packages are part of the `deploy` job, the way provisioning is, so Prod's approval of `deploy` covers them:
+
+| Job | What it does with packages |
+| --- | --- |
+| `plan`, as `idac-read` | Reads the catalog and lists the package changes with Terraform's. The digest that the approval covers includes them, and the packages they go to |
+| `deploy`, as `idac-deploy` | Reads the catalog again and stops before changing anything if it differs from the plan. After Terraform and provisioning, it makes the changes, saves each request and Entra's answer in `deployments/<commit>/<run>/packages.json`, and reads them back for up to about a minute |
+| `verify`, as `idac-read` | Fails while any package differs from its file. Otherwise it reports each one: the roles it grants, who can ask, who approves, how long access lasts, how often it is reviewed and by whom, and what nobody may also hold |
+
+**Only where a file lists the tenant.** A tenant that no package file lists never reads the catalog, so none of its identities needs a new permission until then. A tenant that one lists must record its catalog's ID as `catalogId` in its environment file. CI refuses a package file for a tenant without one, and two tenants cannot share one.
+
+**By hand,** there is nothing more to do than section 3's steps. The release's summary for `verify` shows the line for each package.
+
+## 5. Still to do
 
 Each step that touches a tenant needs the engineer's approval, and starts only once Phase 6 is signed off. Each is recorded here as it is done.
 
 | Step | Where | Status |
 | --- | --- | --- |
-| The package code: read the catalog, plan the packages, their roles, their policies, and which packages exclude each other, and make the changes | Code | 🔧 Section 3 |
-| Call it from the release: `plan` and `verify` read the catalog, and `deploy` makes the changes, only in a tenant that a package file lists. `idac-read` gets `EntitlementManagement.Read.All`, and each environment file records its catalog | Code | ⏳ |
-| The administrator's catalog step in the bootstrap: the catalog, both applications in it, and *Access package manager* on it for `idac-deploy`. Merged as code, and run only once the trial has started | Code | ⏳ |
+| The package code: read the catalog, plan the packages, their roles, their policies, and which packages exclude each other, and make the changes | Code | ✅ Section 3 |
+| Call it from the release: `plan` and `verify` read the catalog, and `deploy` makes the changes, only in a tenant that a package file lists | Code | 🔧 Section 4 |
+| The administrator's catalog step in the bootstrap: the catalog, both applications in it, *Access package manager* on it for `idac-deploy`, `EntitlementManagement.Read.All` for `idac-read`, and the catalog's ID in the environment file. Merged as code, and run only once the trial has started | Code | ⏳ |
 | Try the *Access package manager* role from `idac-deploy` | Dev | ⏳ |
 | Give `service-desk-scim` its `Agent` and `Administrator` roles, which changes the guardrail that keeps a template's roles and Terraform's rule that leaves them as the template made them. Add the two package files | All three | ⏳ |
 | Remove the assignments made by hand in Phase 2 | All three | ⏳ |
 
-## 5. Problems found, and how they were fixed
+## 6. Problems found, and how they were fixed
 
 None yet.
 
-## 6. Done when, and where it stands
+## 7. Done when, and where it stands
 
 | Done when | Where it stands |
 | --- | --- |
