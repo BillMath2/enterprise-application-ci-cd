@@ -20,6 +20,9 @@ GRAPH_PERMISSIONS = "terraform/modules/application/graph-permissions.json"
 CONDITIONAL_ACCESS = "policies/conditional-access"
 # The template ID of each directory role a policy may name. Terraform reads it too.
 DIRECTORY_ROLES = "terraform/modules/conditional-access/directory-roles.json"
+# One file for each access package, from Phase 7. The jobs that deploy today's changes do not
+# read them yet.
+ACCESS_PACKAGES = "governance/access-packages"
 
 
 @dataclass(frozen=True)
@@ -45,6 +48,7 @@ class Repository:
     conditional_access: dict[str, dict] = field(default_factory=dict)
     # Keyed by role name.
     directory_roles: dict[str, str] = field(default_factory=dict)
+    access_packages: dict[str, dict] = field(default_factory=dict)
     # The folder it was read from, so that scripts the manifests name can be found.
     root: Path | None = None
 
@@ -81,6 +85,7 @@ def load(root: Path) -> tuple[Repository, list[Problem]]:
         ("environments", "environment", repository.environments),
         ("applications", "application", repository.applications),
         (CONDITIONAL_ACCESS, "conditional-access", repository.conditional_access),
+        (ACCESS_PACKAGES, "access-package", repository.access_packages),
     ):
         for path in sorted((root / folder).glob("*")):
             label = f"{folder}/{path.name}"

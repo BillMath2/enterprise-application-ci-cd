@@ -211,5 +211,5 @@ No identity holds a directory role, a client secret, or a certificate, and the t
 ## Where to read more
 
 - [Threat model](threat-model.md) and [decisions](decisions/)
-- [Phase 0](phases/phase-0-guide.md), [Phase 1](phases/phase-1-guide.md), [Phase 2](phases/phase-2-guide.md), [Phase 3](phases/phase-3-guide.md), [Phase 4](phases/phase-4-guide.md), and [Phase 5](phases/phase-5-guide.md) guides, with every step by hand, and the [Phase 6](phases/phase-6-guide.md) guide so far
+- [Phase 0](phases/phase-0-guide.md), [Phase 1](phases/phase-1-guide.md), [Phase 2](phases/phase-2-guide.md), [Phase 3](phases/phase-3-guide.md), [Phase 4](phases/phase-4-guide.md), and [Phase 5](phases/phase-5-guide.md) guides, with every step by hand, and the [Phase 6](phases/phase-6-guide.md) and [Phase 7](phases/phase-7-guide.md) guides so far
 - [Setup](../bootstrap/README.md), and the runbooks for an [interrupted release](runbooks/interrupted-release.md), [taking over an existing application](runbooks/import-an-application.md), [revoking a permission](runbooks/revoke-a-permission.md), [rotating a SAML certificate](runbooks/rotate-a-saml-certificate.md), and [provisioning](runbooks/provisioning.md)

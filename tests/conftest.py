@@ -23,6 +23,7 @@ class Sandbox:
         file.write_text(json.dumps(data), encoding="utf-8")
 
     def add(self, path: str, data: dict) -> None:
+        (self.root / path).parent.mkdir(parents=True, exist_ok=True)
         (self.root / path).write_text(json.dumps(data), encoding="utf-8")
 
     def problems(self) -> list[str]:

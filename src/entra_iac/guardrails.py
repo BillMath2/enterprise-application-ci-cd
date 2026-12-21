@@ -7,6 +7,7 @@ from datetime import date, timedelta
 from urllib.parse import urlsplit
 
 from entra_iac.repository import (
+    ACCESS_PACKAGES,
     CONDITIONAL_ACCESS,
     DIRECTORY_ROLES,
     ENVIRONMENTS,
@@ -491,6 +492,43 @@ def check_what_if(repo: Repository) -> list[Problem]:
     return problems
 
 
+def check_access_packages(repo: Repository) -> list[Problem]:
+    """A package grants only roles that applications the pipeline makes declare, names accounts
+    each of its tenants records, and is incompatible with another only if that one says so too."""
+    problems = []
+    for name, package in repo.access_packages.items():
+        path = f"{ACCESS_PACKAGES}/{name}.json"
+        if package["key"] != name:
+            problems.append(Problem(path, f'key "{package["key"]}" must match the file name'))
+        for granted in package["roles"]:
+            key, role = granted["application"], granted["role"]
+            app = repo.applications.get(key)
+            if app is None or app["lifecycle"] != "active":
+                problems.append(Problem(path, f"{key} is not an application the pipeline makes"))
+            elif role not in app.get("roles", []):
+                problems.append(Problem(path, f"{key} has no {role} role in its file"))
+        for other in package.get("incompatibleWith", []):
+            if other == name:
+                problems.append(Problem(path, "cannot be incompatible with itself"))
+            elif other not in repo.access_packages:
+                problems.append(Problem(path, f"{other} is not an access package file"))
+            elif name not in repo.access_packages[other].get("incompatibleWith", []):
+                problems.append(Problem(path, f"{other} must name {name} as incompatible too"))
+        accounts = sorted(
+            set(package["requestors"] + package["approvers"] + package["review"]["reviewers"])
+        )
+        for environment in package["environments"]:
+            recorded = repo.environments.get(environment, {}).get("users", {})
+            for account in accounts:
+                if account not in recorded:
+                    problems.append(
+                        Problem(
+                            path, f"{environment} has no {account} account in its environment file"
+                        )
+                    )
+    return problems
+
+
 ALL = (
     check_environments,
     check_applications,
@@ -503,6 +541,7 @@ ALL = (
     check_protected,
     check_conditional_access,
     check_what_if,
+    check_access_packages,
 )
 
 

@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "One access package",
+  "description": "A package in the catalog an administrator made, granting roles on applications the pipeline makes. It can hold nothing else: no groups, sites, directory roles, or permissions.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "key",
+    "displayName",
+    "purpose",
+    "roles",
+    "requestors",
+    "approvers",
+    "expiresAfter",
+    "review",
+    "environments"
+  ],
+  "properties": {
+    "key": {
+      "type": "string",
+      "description": "Matches the file name.",
+      "pattern": "^[a-z][a-z0-9-]{1,49}$"
+    },
+    "displayName": {
+      "type": "string",
+      "description": "What people see when they ask for access.",
+      "minLength": 5,
+      "maxLength": 80
+    },
+    "purpose": {
+      "type": "string",
+      "minLength": 10
+    },
+    "roles": {
+      "type": "array",
+      "description": "Each role the package grants, on an application the pipeline makes and in that application's file.",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "application",
+          "role"
+        ],
+        "properties": {
+          "application": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{1,62}$"
+          },
+          "role": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9._-]{0,99}$"
+          }
+        }
+      }
+    },
+    "requestors": {
+      "$ref": "#/$defs/accounts",
+      "description": "Who can ask for the package. Nobody else can."
+    },
+    "approvers": {
+      "$ref": "#/$defs/accounts",
+      "description": "Who approves each request."
+    },
+    "expiresAfter": {
+      "type": "string",
+      "description": "How long access lasts once given, in days (P1D) or hours (PT8H).",
+      "pattern": "^P(?:[1-9][0-9]{0,2}D|T[1-9][0-9]{0,2}H)$"
+    },
+    "review": {
+      "type": "object",
+      "description": "How often the people holding the package are reviewed, and by whom.",
+      "additionalProperties": false,
+      "required": [
+        "every",
+        "reviewers"
+      ],
+      "properties": {
+        "every": {
+          "enum": [
+            "week",
+            "month",
+            "quarter",
+            "half-year",
+            "year"
+          ]
+        },
+        "reviewers": {
+          "$ref": "#/$defs/accounts"
+        }
+      }
+    },
+    "incompatibleWith": {
+      "type": "array",
+      "description": "Packages nobody may hold together with this one. Each must name this one back.",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]{1,49}$"
+      }
+    },
+    "environments": {
+      "type": "array",
+      "description": "The tenants that have the package. A tenant left out has no such package.",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "dev",
+          "test",
+          "prod"
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "accounts": {
+      "type": "array",
+      "description": "Accounts by their name in environments/<environment>.json",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]*$"
+      }
+    }
+  }
+}
