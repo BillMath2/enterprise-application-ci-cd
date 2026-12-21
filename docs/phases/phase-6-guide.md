@@ -1,6 +1,6 @@
 # Phase 6: what was built, and how to build it by hand
 
-**In progress.** The code is done, and the identity it needs exists in all three tenants. No tenant has a Conditional Access policy yet. This guide records each step as it is done, and the steps still to come are listed in section 7. Codex reviews the phase, and it is signed off, only once every item on its done-when list is met.
+**In progress.** The code is done, and the identity it needs exists in all three tenants. No tenant has a Conditional Access policy yet. This guide records each step as it is done, and the steps still to come are listed in section 8. Codex reviews the phase, and it is signed off, only once every item on its done-when list is met.
 
 Phase 6 manages Conditional Access policies from files, the way earlier phases manage applications. A mistake here can lock everyone out of a tenant, so every policy starts in report-only, leaves the emergency accounts out, and is checked with Entra's What If API before it is enforced. Use this guide to review what was done, or to rebuild it without the scripts. It builds on the [Phase 0](phase-0-guide.md) to [Phase 5](phase-5-guide.md) guides, whose values are used here too.
 
@@ -16,9 +16,10 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`. `$sub`, `$r
 | 4 | [The policy identity and its state](#4-the-policy-identity-and-its-state) | ✅ Set up in all three tenants on December 20, 2026 |
 | 5 | [What the pipeline does](#5-what-the-pipeline-does) | ✅ Released on December 20, 2026. Nothing to change yet |
 | 6 | [The What If sign-ins](#6-the-what-if-sign-ins) | ✅ Released on December 20, 2026, with each tenant's accounts recorded. Nothing to ask yet |
-| 7 | [Still to do](#7-still-to-do) | ⏳ |
-| 8 | [Problems found, and how they were fixed](#8-problems-found-and-how-they-were-fixed) | None yet |
-| 9 | [Done when, and where it stands](#9-done-when-and-where-it-stands) | ⏳ |
+| 7 | [Prod's licenses](#7-prods-licenses) | ✅ Assigned on December 21, 2026 |
+| 8 | [Still to do](#8-still-to-do) | ⏳ |
+| 9 | [Problems found, and how they were fixed](#9-problems-found-and-how-they-were-fixed) | None yet |
+| 10 | [Done when, and where it stands](#10-done-when-and-where-it-stands) | ⏳ |
 
 ## 1. Decisions made with the engineer
 
@@ -27,6 +28,8 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`. `$sub`, `$r
 - **`service-desk` asks for a passkey** (December 20, 2026). Its policy asks for a phishing-resistant method. It is created with the other four, in report-only, and enforced last: first for a pilot group, then for everyone. test1 registers a passkey in each tenant before its pilot starts.
 - **No licenses until the code is written and tested** (December 15, 2026). Then, after the usage reset, Entra ID P2 trials start in Dev and Test, and only with the engineer's approval. Prod already has four P2 licenses. The emergency and pilot groups wait for the trials, because a role-assignable group needs P1.
 - **The accounts What If names** (December 20, 2026). In Prod, which has two emergency accounts, the check uses the one named like Dev's and Test's. One of Prod's four synced accounts was picked for the synced sign-in.
+- **Four licenses in Prod, and no more** (December 21, 2026). They go to the accounts the sign-ins use: `admin`, test1, test2, and the synced account (section 7). The policies also cover the owner's personal account and three other synced accounts, which have none. That is a lab exception to Microsoft's terms, which expect a license for each account a policy covers. Conditional Access does not check, so the policies apply to them all the same.
+- **Less testing** (December 21, 2026). The engineer asked to keep the testing to a minimum: a lab shows that the policies work, and need not try every case. So there are fewer sign-ins by hand, no separate check that every covered account can complete MFA, a shorter lockout drill, and no test of restoring security defaults. Whether report-only collects results under security defaults is read from Dev's own sign-ins. The dropped tests are in [Tests to consider for later releases](../future-tests.md).
 
 ## 2. What Phase 6 found out first
 
@@ -36,7 +39,7 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`. `$sub`, `$r
 | --- | --- |
 | How does Prod's directory sync sign in? | **As an application, not a user.** No account holds the **Directory Synchronization Accounts** or **On Premises Directory Sync Account** role. Prod has one Entra Connect sign-in application, whose name starts with `ConnectSyncProvisioning`, and its last sync was that day. Conditional Access policies for users do not apply to applications, so the policy asking everyone for MFA cannot stop sync |
 | How many Prod accounts would the policies cover? | **8 of 10.** Prod has 10 accounts, all enabled, all members, 4 of them synced. The two emergency accounts are left out |
-| How many licenses does Prod have? | **4 Entra ID P2, with 1 assigned.** Conditional Access works with any P1 or P2 in the tenant, but Microsoft's terms expect a license for each account a policy covers. Assigning the 3 unused licenses would cover 4 of the 8, at no extra cost. Not decided yet |
+| How many licenses does Prod have? | **4 Entra ID P2, with 1 assigned,** to the everyday administrator. Conditional Access works with any P1 or P2 in the tenant, but Microsoft's terms expect a license for each account a policy covers. The other 3 were assigned on December 21, 2026: section 7 |
 | How many accounts do Dev and Test have? | **5 each,** all enabled members, none synced. Neither has a license yet |
 | Do test1, test2, and the everyday administrator exist once in each tenant? | **Yes.** Each matched exactly one account on that tenant's own domain. Their object IDs are in section 6 |
 | Who else is a Global Administrator? | Besides the everyday administrator and the emergency accounts: the account that signed up each of Dev and Test, and the owner's personal account in Prod. The policy for administrators covers them too, so each needs a phishing-resistant method before that policy is enforced |
@@ -77,7 +80,7 @@ Every policy excludes the `emergency` group. MFA and phishing-resistant MFA are 
 
 **What CI refuses:** a policy that does not exclude the emergency group, or that covers it; one that covers more than one kind of user (everyone, roles, or groups); a role whose template ID is not in `terraform/modules/conditional-access/directory-roles.json`; an application the pipeline does not make; a tenant that lists a policy without recording, in its environment file, every group the policy names; and a key that is not its file's name. Terraform refuses a policy without the emergency exclusion as well, before it changes anything.
 
-**By hand,** once the groups exist (section 7), as the tenant's administrator, for each file:
+**By hand,** once the groups exist (section 8), as the tenant's administrator, for each file:
 
 1. In the Entra admin center, open **Conditional Access** > **Policies** > **New policy**. Name it `idac:<key>`.
 2. **Users** > **Include**: **All users**, or **Select users and groups** > **Directory roles** and the file's roles, or the `pilot` group. **Exclude**: the `emergency` group.
@@ -159,7 +162,7 @@ gh api repos/BillMath2/enterprise-application-ci-cd/environments/<dev, test or p
 | Policies | `idac-policy` | Runs only when a policy changes, after deploy and beside the grant step, in the `<env>-policy` environment. Test and Prod wait for an approval. Plans again, and stops if anything differs from the approved plan, if the plan is over 24 hours old, or if a newer release has started. Checks the same rules again, records its start, applies, and records its finish |
 | Verify | `idac-read` | Nothing may be left to change in either state. Lists each policy this tenant has, with its state. Asks What If about each sign-in in section 6 |
 
-`dev-policy` has no approval. For the release that replaces security defaults in Dev, a reviewer is added to it by hand first, and taken off after: see section 7.
+`dev-policy` has no approval. For the release that replaces security defaults in Dev, a reviewer is added to it by hand first, and taken off after: see section 8.
 
 **By hand,** there is nothing extra to do: section 3 makes each policy, and its state is chosen there. The pipeline's own record is in the evidence container, under `plans/<run>/policy.json` and `policies/<commit>/<run>/`.
 
@@ -204,37 +207,72 @@ Remove-Item what-if.json
 
 For the device-code sign-in, add `authenticationFlow = @{ transferMethod = 'deviceCodeFlow' }` to `signInConditions`, with `clientAppType = 'mobileAppsAndDesktopClients'`.
 
-## 7. Still to do
+## 7. Prod's licenses
+
+✅ **Assigned on December 21, 2026,** as Prod's administrator, with Microsoft Graph. Prod keeps its four Entra ID P2 licenses and gets no more: see section 1.
+
+| Account | License |
+| --- | --- |
+| `admin` | Already had one |
+| `test1` | Assigned |
+| `test2` | Assigned |
+| `synced` | Assigned |
+
+That uses all four. The policies also cover the owner's personal account and Prod's three other synced accounts, which have no license, as section 1 records. The emergency accounts need none, because no policy applies to them.
+
+None of the three had a usage location, which Entra needs before it assigns a license. Each was given `US`, the tenant's country and the administrator's usage location. The synced account's was set in the cloud, and Prod's next directory sync, at 14:41 UTC, left it in place.
+
+**By hand,** in the Microsoft 365 admin center, for each of the three: **Users** > **Active users** > the account > **Licenses and apps**. Choose **United States** under **Select location**, tick **Microsoft Entra ID P2**, and select **Save changes**. Or with Graph, signed in as Prod's administrator, with the object IDs from section 6:
+
+```powershell
+$sku = az rest --url "https://graph.microsoft.com/v1.0/subscribedSkus" --query "value[?skuPartNumber=='AAD_PREMIUM_P2'].skuId | [0]" -o tsv
+@{ usageLocation = 'US' } | ConvertTo-Json | Out-File -Encoding ascii location.json
+@{ addLicenses = @(@{ skuId = $sku; disabledPlans = @() }); removeLicenses = @() } | ConvertTo-Json -Depth 4 | Out-File -Encoding ascii license.json
+foreach ($id in "<test1's object ID>", "<test2's>", "<the synced account's>") {
+  az rest --method PATCH --url "https://graph.microsoft.com/v1.0/users/$id" --body "@location.json" --headers "Content-Type=application/json" --output none
+  az rest --method POST --url "https://graph.microsoft.com/v1.0/users/$id/assignLicense" --body "@license.json" --headers "Content-Type=application/json" --output none
+}
+Remove-Item location.json, license.json
+```
+
+**Check,** after a minute, because a new license takes a moment to show:
+
+```powershell
+az rest --url "https://graph.microsoft.com/v1.0/subscribedSkus" --query "value[?skuPartNumber=='AAD_PREMIUM_P2'].{enabled:prepaidUnits.enabled, assigned:consumedUnits}" -o table
+az rest --url "https://graph.microsoft.com/v1.0/users/<object ID>?`$select=usageLocation,assignedLicenses" --query "{location:usageLocation, licenses:length(assignedLicenses)}"
+```
+
+The first must show `4` enabled and `4` assigned. The second must show `US` and `1` for each of the three.
+
+## 8. Still to do
 
 Each needs the engineer's approval before it touches a tenant, and is recorded here as it is done.
 
 | Step | Where | Status |
 | --- | --- | --- |
 | Start the Entra ID P2 trials, after the usage reset | Dev, Test | ⏳ |
-| Decide whether to assign Prod's 3 unused P2 licenses | Prod | ⏳ |
 | Create the role-assignable `emergency` group, holding exactly that tenant's emergency accounts, and the `pilot` group with test1. Record both under `groups` in the environment file | All three | ⏳ |
-| Turn on the sign-in methods the policies need. Every administrator, including the other Global Administrators in section 2, registers and tests a phishing-resistant method | All three | ⏳ |
-| Check that every account the policies cover can complete MFA, including Prod's synced accounts | All three | ⏳ |
-| Find out whether report-only policies collect results while security defaults are on | Dev | ⏳ |
-| Create the five policies in report-only, run the What If sign-ins, and make the same sign-ins by hand | Dev, then Test, then Prod | ⏳ |
+| Turn on the sign-in methods the policies need. Every administrator, including the other Global Administrators in section 2, registers and tests a phishing-resistant method. test1, and in Prod the synced account, register an MFA method | All three | ⏳ |
+| Create the five policies in report-only, and run the What If sign-ins. Then sign in by hand: `admin` to the Azure portal, test1 to `service-desk`, test1 to the Azure CLI with a code typed on another device (`az login --use-device-code --allow-no-subscriptions --tenant <the tenant's domain>`), an emergency account to the Azure portal, and in Prod the synced account to the Azure portal. In Dev, the sign-in log also shows whether report-only policies collect results while security defaults are on | Dev, then Test, then Prod | ⏳ |
 | Replace security defaults with the four baseline policies, in a release that changes nothing else, and time the gap | Dev, then Test, then Prod | ⏳ |
 | Register a passkey for test1, then enforce `service-desk-passkey` for the pilot group, then for everyone | Dev, then Test, then Prod | ⏳ |
 | List the Microsoft-managed policies after each cutover, exclude the emergency accounts, and set each on or off on purpose | All three | ⏳ |
-| A lockout drill, timed, in which a second administrator turns a policy off using the runbook | Dev | ⏳ |
-| Find out whether security defaults can be restored after a cutover | Dev | ⏳ |
+| An emergency account signs in and turns one policy off using the runbook, and the next release puts it back | Dev | ⏳ |
 
-## 8. Problems found, and how they were fixed
+What If alone covers test2's sign-in, and the older mail client, which cannot be tried by hand because no tenant has mailboxes. Three tests were dropped on December 21, 2026, to keep the testing small: a check that every covered account can complete MFA, a timed lockout drill with a second administrator, and finding out whether security defaults can be restored. They are in [Tests to consider for later releases](../future-tests.md).
+
+## 9. Problems found, and how they were fixed
 
 None so far. The plan expected that Prod's directory sync might sign in as a user, which the policy asking everyone for MFA would cover. It signs in as an application, so nothing needed fixing: see section 2.
 
-## 9. Done when, and where it stands
+## 10. Done when, and where it stands
 
 | Done when | Where it stands |
 | --- | --- |
 | In all three tenants, the four baseline policies are enforced, and `service-desk`'s policy has been enforced for its pilot group and then for everyone. No account the baseline covers lost MFA for longer than the rehearsed window, and the observation results and any exception are recorded | ⏳ No tenant has a policy yet |
 | Allowed, challenged, blocked, and excluded sign-ins behave as expected, and match the What If results | ⏳ The sign-ins and verify's check are ready: section 6 |
 | A policy without the emergency exclusion fails in CI | ✅ CI refuses it, and so do Terraform and each plan: sections 3 and 5 |
-| A lockout drill in Dev is completed and timed, and a second administrator account can disable a policy using the runbook | ⏳ |
-| Every Microsoft-managed policy has a recorded decision, and the Dev test of restoring security defaults is recorded | ⏳ |
+| In Dev, an emergency account signs in and turns one policy off using the runbook, and the next release puts it back | ⏳ |
+| Every Microsoft-managed policy has a recorded decision | ⏳ |
 
 **Evidence the plan asks for:** the policy files are in `policies/conditional-access/`. The sign-in results, the staged approvals, and the recovery drill are still to come.

@@ -27,3 +27,27 @@ These tests were left out of a phase because this lab cannot need them. What eac
 **Why it was left.** The setup script always makes a new secret, so this does not happen in normal use.
 
 **If it is ever wanted.** The setup script would also save when it connected, and the app would refuse tokens issued before then. Restarts would not change that time, so tokens would still survive them. The test: turn the connection off, put the same settings back, and expect the old token to be refused.
+
+## 3. Every account the policies cover can complete MFA (Phase 6)
+
+**Dropped from Phase 6 on December 21, 2026.** Only a few accounts sign in to this lab: the administrators, test1, the emergency accounts, and in Prod one synced account. They register their methods before any policy is enforced. The rest, mostly Prod's other synced accounts, are not used.
+
+**What the test would prove.** That no account the policies cover is left unable to sign in once MFA is required.
+
+**What it takes.** Before each cutover, in the Entra admin center, **Authentication methods** > **User registration details** must show an MFA method for every account the policies cover. The report needs P1 or P2.
+
+## 4. A timed lockout drill with a second administrator (Phase 6)
+
+**Dropped from Phase 6 on December 21, 2026.** The drill that stays has an emergency account turn one policy off in Dev.
+
+**What the test would prove.** How long recovery takes, and that an everyday administrator other than the one locked out can recover from the runbook alone.
+
+**What it takes.** Dev after its cutover, and a second administrator account. Time it from the first refused sign-in to the policy being off, then let the next release put the policy back.
+
+## 5. Security defaults can be restored after a cutover (Phase 6)
+
+**Dropped from Phase 6 on December 21, 2026.** The plan does not count on going back. If a cutover goes wrong, the policies are fixed, using an emergency account if needed.
+
+**What the test would prove.** Whether a tenant can return to security defaults. Microsoft allows that only once no Conditional Access policy is left, and the policies Microsoft adds cannot be deleted. [Returning to security defaults](https://learn.microsoft.com/en-us/microsoft-365/admin/security-and-compliance/set-up-multi-factor-authentication?view=o365-worldwide), [Microsoft-managed policies](https://learn.microsoft.com/en-us/entra/identity/conditional-access/managed-policies)
+
+**What it takes.** Dev after its cutover. Remove every `idac:` policy through a release, with each removal approved in `policies/approved-removals.json`. See whether any Microsoft-managed policy is left, try to turn security defaults on, and record the answer. Then put the baseline back with another release.
