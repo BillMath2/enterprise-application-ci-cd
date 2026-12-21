@@ -1,6 +1,6 @@
 # Phase 7: what was built, and how to build it by hand
 
-**In progress, ahead of its turn.** Phase 6 is not closed yet. Under the plan's rule for working ahead, Phase 7's code is written now, and it changes no tenant until Phase 6 is signed off. The tenant work then happens inside Dev's and Test's P2 trials. This guide records each step as it is done, and the steps still to come are listed in section 3. Codex reviews the phase, and it is signed off, only once every item on its done-when list is met.
+**In progress, ahead of its turn.** Phase 6 is not closed yet. Under the plan's rule for working ahead, Phase 7's code is written now, and it changes no tenant until Phase 6 is signed off. The tenant work then happens inside Dev's and Test's P2 trials. This guide records each step as it is done, and the steps still to come are listed in section 4. Codex reviews the phase, and it is signed off, only once every item on its done-when list is met.
 
 Phase 7 gives access to the sample service desk through access packages. A person asks for a package, someone approves, and the access ends on its own. A review can also take it away. It builds on the applications from [Phase 2](phase-2-guide.md) and the provisioning from [Phase 5](phase-5-guide.md): when access ends, the account in the sample app is disabled.
 
@@ -9,10 +9,11 @@ Phase 7 gives access to the sample service desk through access packages. A perso
 | # | Section | Status |
 | --- | --- | --- |
 | 1 | [Decisions made with the engineer](#1-decisions-made-with-the-engineer) | Ongoing |
-| 2 | [The package files](#2-the-package-files) | 🔧 In review in pull request 71. No package file yet |
-| 3 | [Still to do](#3-still-to-do) | ⏳ |
-| 4 | [Problems found, and how they were fixed](#4-problems-found-and-how-they-were-fixed) | None yet |
-| 5 | [Done when, and where it stands](#5-done-when-and-where-it-stands) | ⏳ |
+| 2 | [The package files](#2-the-package-files) | ✅ Merged on December 21, 2026. No package file yet |
+| 3 | [The package code](#3-the-package-code) | 🔧 In review in pull request 72. Nothing calls it yet |
+| 4 | [Still to do](#4-still-to-do) | ⏳ |
+| 5 | [Problems found, and how they were fixed](#5-problems-found-and-how-they-were-fixed) | None yet |
+| 6 | [Done when, and where it stands](#6-done-when-and-where-it-stands) | ⏳ |
 
 ## 1. Decisions made with the engineer
 
@@ -23,7 +24,7 @@ Phase 7 gives access to the sample service desk through access packages. A perso
 
 ## 2. The package files
 
-🔧 **In review** in pull request 71. Each package is a file in `governance/access-packages/`, checked against `schemas/access-package.schema.json`. No file exists yet, so `python -m entra_iac validate` reports `0 access package(s)`, and no tenant has a package.
+✅ **Merged on December 21, 2026** (pull request 71). Each package is a file in `governance/access-packages/`, checked against `schemas/access-package.schema.json`. No file exists yet, so `python -m entra_iac validate` reports `0 access package(s)`, and no tenant has a package.
 
 | Field | What it says |
 | --- | --- |
@@ -40,7 +41,7 @@ Phase 7 gives access to the sample service desk through access packages. A perso
 
 **What CI refuses:** a package without requestors, approvers, an expiry, or a review; a role on an application the pipeline does not make, or that is not `active`; a role the application's file does not list; an incompatible package that does not name this one back, does not exist, or is this one; a tenant that has the package without recording, in its environment file, every account the package names; and a key that is not its file's name.
 
-**Why there is no package file yet.** The plan's two packages, "Service desk agent" and "Service desk administrator," each grant a role on `service-desk`, for sign-in, and on `service-desk-scim`, for the account in the sample app. `service-desk` already has the `Agent` and `Administrator` roles. `service-desk-scim` has none yet, so CI would refuse both files. Its roles change a tenant, so they wait for Phase 7's tenant work, and the two files come with them (section 3). They will look like this:
+**Why there is no package file yet.** The plan's two packages, "Service desk agent" and "Service desk administrator," each grant a role on `service-desk`, for sign-in, and on `service-desk-scim`, for the account in the sample app. `service-desk` already has the `Agent` and `Administrator` roles. `service-desk-scim` has none yet, so CI would refuse both files. Its roles change a tenant, so they wait for Phase 7's tenant work, and the two files come with them (section 4). They will look like this:
 
 ```json
 {
@@ -69,29 +70,84 @@ python -m entra_iac validate
 
 It prints `OK` and the number of each kind of file, or one `FAIL` line for each problem.
 
-## 3. Still to do
+## 3. The package code
+
+🔧 **In review** in pull request 72. `src/entra_iac/packages.py` reads the pipeline's catalog, plans each tenant's packages from the files, and makes the changes. Nothing calls it yet. The release starts using it when Phase 7's tenant work starts, and then only in a tenant that a package file lists. The requests follow the examples in Microsoft's Graph v1.0 reference, and the unit tests answer them the same way. They are tried against a real catalog in Dev once it exists.
+
+**What it reads,** as `idac-read` in a plan or verify, or as `idac-deploy` before it writes:
+
+| Read | Request |
+| --- | --- |
+| The applications in the catalog, with their roles | `GET .../catalogs/<catalog>/resources?$expand=roles,scopes` |
+| The packages in the catalog | `GET .../accessPackages?$filter=catalog/id eq '<catalog>'` |
+| The roles in each package | `GET .../accessPackages/<id>?$expand=resourceRoleScopes($expand=role,scope)` |
+| Each package's policy | `GET .../assignmentPolicies?$filter=accessPackage/id eq '<id>'`, then each by ID |
+| The packages each one excludes | `GET .../accessPackages/<id>/incompatibleAccessPackages` |
+
+`...` is `https://graph.microsoft.com/v1.0/identityGovernance/entitlementManagement`. A list that cannot be read stops the plan, because it is not an empty one.
+
+**How it knows its own.** Display names are not unique, so each package's description ends with `(idac:<key>)`. A role is known by its ID, which Terraform works out from the application's key and the role's name. Python works out the same ID, and a Terraform test pins one, so CI fails if the two ever differ.
+
+**What stops the plan.** The catalog holding anything other than the pipeline's applications. A package without the key in its description, or two with one key. A role in a package that no application's file lists. A package with more than one policy. A package excluding one the pipeline does not manage. A package that no file gives this tenant: it has to be retired, which Phase 9 adds. An application missing from the catalog, or a role the catalog does not have yet. A role has to be released before a package can grant it.
+
+**What it changes,** in this order: make packages, rename them, add and remove roles, make and replace policies, then add and remove which packages exclude each other. Each change goes to the evidence with Entra's answer, and the logs name keys, roles, and account names, never IDs. A refused change stops the run at once, and a change that got no answer is recorded as unknown; nothing is tried again.
+
+**Each policy** is named `idac:<key>` and is always the same apart from the file's values:
+
+| Setting | Value |
+| --- | --- |
+| Who can ask | Only the file's `requestors`, by object ID from the environment file. They ask for themselves; nobody asks for them, and nobody chooses their own dates |
+| Approval | Required, in one stage, by the file's `approvers`. A request not decided in a day is refused |
+| Expiry | The file's `expiresAfter` |
+| Review | On, at the file's frequency, by its `reviewers`. Each review is open for a day, and the first starts an hour after the policy is made. A replaced policy keeps its review date. Access stays if nobody answers |
+
+Anything changed by hand in a policy's requestors, approvers, expiry, review, or request settings shows in the next plan, and the next release puts the file's values back.
+
+**By hand,** once the catalog exists, as the tenant's administrator, for each file:
+
+1. In the Entra admin center, open **ID Governance** > **Entitlement management** > **Access packages** > **New access package**.
+2. **Basics**: the name is the file's `displayName`, the description is its `purpose` followed by ` (idac:<key>)`, and the catalog is the pipeline's.
+3. **Resource roles**: **+ Applications**, pick `service-desk` and `service-desk-scim`, and give each the file's role.
+4. **Requests**: **For users in your directory** > **Specific users and groups**, and add the file's `requestors`. **Require approval**: **Yes**, one stage, **Specific approvers** and the file's `approvers`, decided within 1 day. **Enable new requests**: **Yes**.
+5. **Lifecycle**: assignments expire after the file's number of days or hours. **Require access reviews**: **Yes**, starting in about an hour, at the file's frequency, for 1 day, with **Specific reviewer(s)** and the file's `reviewers`. If reviewers don't respond: **No change**.
+6. **Review + create** > **Create**.
+7. For a package with `incompatibleWith`: open it, then **Separation of duties** > **Add** the other package. Do the same on the other package.
+
+These steps are checked against the admin center when the catalog exists in Dev.
+
+**Check,** in PowerShell:
+
+```powershell
+$em = "https://graph.microsoft.com/v1.0/identityGovernance/entitlementManagement"
+az rest --method get --url "$em/accessPackages?`$filter=catalog/id eq '<catalog ID>'" --query "value[].{name:displayName, description:description}" -o table
+```
+
+Each package the files give this tenant is listed once, with `(idac:<key>)` at the end of its description.
+
+## 4. Still to do
 
 Each step that touches a tenant needs the engineer's approval, and starts only once Phase 6 is signed off. Each is recorded here as it is done.
 
 | Step | Where | Status |
 | --- | --- | --- |
-| The Python adapter: read the catalog, then plan, apply, and verify the packages, their roles, their policies, and which packages exclude each other. Switched off until Phase 7's tenant work starts | Code | ⏳ |
+| The package code: read the catalog, plan the packages, their roles, their policies, and which packages exclude each other, and make the changes | Code | 🔧 Section 3 |
+| Call it from the release: `plan` and `verify` read the catalog, and `deploy` makes the changes, only in a tenant that a package file lists. `idac-read` gets `EntitlementManagement.Read.All`, and each environment file records its catalog | Code | ⏳ |
 | The administrator's catalog step in the bootstrap: the catalog, both applications in it, and *Access package manager* on it for `idac-deploy`. Merged as code, and run only once the trial has started | Code | ⏳ |
 | Try the *Access package manager* role from `idac-deploy` | Dev | ⏳ |
 | Give `service-desk-scim` its `Agent` and `Administrator` roles, which changes the guardrail that keeps a template's roles and Terraform's rule that leaves them as the template made them. Add the two package files | All three | ⏳ |
 | Remove the assignments made by hand in Phase 2 | All three | ⏳ |
 
-## 4. Problems found, and how they were fixed
+## 5. Problems found, and how they were fixed
 
 None yet.
 
-## 5. Done when, and where it stands
+## 6. Done when, and where it stands
 
 | Done when | Where it stands |
 | --- | --- |
 | An eligible user requests access, is approved, signs in, and loses access at expiry with no manual step | ⏳ |
 | A denied request grants nothing, an ineligible user cannot request, and a review can remove access | ⏳ CI already requires who can request and a review: section 2 |
-| A user holding one package is refused the other | ⏳ CI already refuses an incompatibility declared only one way: section 2 |
+| A user holding one package is refused the other | ⏳ CI already refuses an incompatibility declared only one way, and the code sets it on both packages: sections 2 and 3 |
 | `idac-deploy` cannot add an application to the catalog or change another catalog | ⏳ |
 | When access ends, the account in the sample web app is disabled | ⏳ |
 
