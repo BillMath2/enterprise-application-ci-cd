@@ -282,6 +282,13 @@ run "a_registered_application_gets_exactly_its_files_roles" {
     error_message = "A role's ID must come from its application's key and its name."
   }
 
+  # Access packages name a role by this ID, which Python works out the same way
+  # (entra_iac.packages.role_id, and its test).
+  assert {
+    condition     = contains([for r in azuread_application.this[0].app_role : r.id], "b29b979c-2ae5-5777-bcbc-c9ac2c5ea751")
+    error_message = "A role's ID must be the one entra_iac.packages.role_id gives."
+  }
+
   assert {
     condition     = azuread_service_principal.this.preferred_single_sign_on_mode == null && length(azuread_service_principal_token_signing_certificate.this) == 0
     error_message = "An OIDC application must not be set up for SAML."
