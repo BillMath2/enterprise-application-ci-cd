@@ -50,8 +50,8 @@ Only one release can be in a tenant at a time.
 | 5. SCIM provisioning | Accounts created, updated, and disabled in a target system | 5–8 | None; provisioning must work on Free in Dev and Test |
 | 6. Conditional Access | Tested policies replacing security defaults, and a recovery drill | 6–8 | P1 |
 | 7. Access packages | Access requested, approved, reviewed, and expired | 5–8 | P2 |
-| 8. Drift detection | Changes made outside the pipeline found and reported | 3–5 | None |
-| 9. Decommissioning | An application retired safely, then restored | 3–5 | None |
+| 8. Drift detection | Changes made outside the pipeline found and reported | 3–5 | None; in Dev and Test, the edited policy needs the licenses from Phases 6 and 7 |
+| 9. Decommissioning | An application retired safely, then restored | 3–5 | None; in Dev and Test, retiring and restoring need the licenses from Phases 6 and 7 |
 | 10. AI agent identity | An agent with a sponsor, narrow access, and an off switch | 5–7 | None; paid features are optional |
 | **Total** | | **51–76** | |
 
@@ -142,10 +142,10 @@ Each resource type has exactly one writer.
 
 | Writer | Responsible for | Reason |
 | --- | --- | --- |
-| Terraform | Applications, service principals, app roles, SAML settings and signing certificates, Conditional Access policies, named locations, access packages and their policies | The `azuread` provider covers these |
+| Terraform | Applications, service principals, app roles, SAML settings and signing certificates, Conditional Access policies, named locations | The `azuread` provider covers these |
 | Python | Permission grants | For delegated grants the provider asks for [`Directory.ReadWrite.All`](https://registry.terraform.io/providers/hashicorp/azuread/latest/docs/resources/service_principal_delegated_permission_grant), while Graph needs only `DelegatedPermissionGrant.ReadWrite.All`. One adapter for both grant types also keeps the allowlist check next to the write. |
 | Python | SCIM jobs and mappings. The administrator's setup script saves the connection settings | The provider asks for [`Application.ReadWrite.All`](https://registry.terraform.io/providers/hashicorp/azuread/latest/docs/resources/synchronization_job), while Graph documents `Application.ReadWrite.OwnedBy`. It also keeps the connection's secret out of Terraform state. |
-| Python | Application roles inside access packages, and which packages exclude each other | The provider accepts only the group roles [`Member` and `Owner`](https://registry.terraform.io/providers/hashicorp/azuread/latest/docs/resources/access_package_resource_package_association) |
+| Python | Access packages, their assignment policies, the application roles in them, and which packages exclude each other | The provider accepts only the group roles [`Member` and `Owner`](https://registry.terraform.io/providers/hashicorp/azuread/latest/docs/resources/access_package_resource_package_association), and lists only the broad `EntitlementManagement.ReadWrite.All`. Graph documents the catalog's narrow role for each call. (**Changed December 21, 2026:** Terraform was to manage the packages and their policies; see [Phase 7](#phase-7--identity-governance-and-access-packages).) |
 | Python | AI agent objects | The provider has no Agent ID resources |
 | Python | Guardrails, plan comparison, behavior tests, drift scanning, retirement checks | These are rules and process, not configuration |
 
@@ -268,7 +268,7 @@ policies/                permission-allowlist.json, approved-removals.json,
                          protected-objects.json, conditional-access/
 governance/              access-packages/
 schemas/                 one schema for each kind of manifest
-terraform/modules/       application, enterprise-app, conditional-access, access-package
+terraform/modules/       application, enterprise-app, conditional-access
 terraform/stacks/        deploy/, policy/
 src/entra_iac/           Graph client, guardrails, plan comparison, adapters, scanner
 samples/                 service-desk/, agent/
@@ -335,6 +335,12 @@ Work through the phases in order. Two different tests apply:
 2. **A review by Codex** of the phase's work, including the guide. Its findings are fixed, and it signs off.
 
 The next phase does not start until both are done.
+
+**Working ahead, decided December 21, 2026.** Code for a later phase may be written and merged before the phase in front of it closes, as long as merging it changes no tenant. The P2 trials in Dev and Test last 30 days, so their days go to tenant work rather than writing code.
+
+- **Until its phase starts, that code stays switched off.** No schedule, no scan after each release, no alert for a missing scan, and no read that needs a permission or setup that is not there yet.
+- **The jobs that deploy today's changes never read a later phase's files.**
+- **Tenant work and each phase's close stay in order.** A phase's tenant work starts only when the phase before it has its guide and Codex's sign-off. The one exception is the one in Phase 6: Phase 7's work may begin in Dev during Prod's observation.
 
 ### Phase 0 — Foundation and first working path
 
@@ -562,11 +568,14 @@ The gate is a set of deliberate sign-ins, not elapsed time. In each tenant, make
 
 **Licenses:** P2 covers access packages, access reviews, and separation of duties. Automatic assignment and lifecycle workflows need Entra ID Governance and are not required here. [Governance licensing](https://learn.microsoft.com/en-us/entra/id-governance/licensing-fundamentals)
 
-**Build:** two access packages, “Service desk agent” and “Service desk administrator.” Each grants the matching role on both `service-desk`, for sign-in, and `service-desk-scim`, for the account. Give them rules for who can request, who approves, when access expires, and how often it is reviewed. Make them incompatible, so nobody can hold both. Terraform manages the packages and their policies; Python adds the application roles and the incompatibility rule. Then remove the manual assignments from Phase 2.
+**Build:** two access packages, “Service desk agent” and “Service desk administrator.” Each grants the matching role on both `service-desk`, for sign-in, and `service-desk-scim`, for the account. Give them rules for who can request, who approves, when access expires, and how often it is reviewed. Make them incompatible, so nobody can hold both. Python manages the packages, their policies, the application roles in them, and the incompatibility rule. Then remove the manual assignments from Phase 2.
+
+- **Roles.** `service-desk` already has both roles. `service-desk-scim` gets them in this phase, which changes the guardrail that keeps a template's roles and Terraform's rule that leaves them as the template made them.
+- **Short waits.** Keep the expiry and the first review short, about a day, so that both happen inside Dev's and Test's trials (see [Licenses and cost](#5-licenses-and-cost)).
 
 **An administrator prepares the catalog.** Adding an application to a catalog with application permissions also requires `Application.ReadWrite.All`, which this pipeline never holds. In each tenant, an administrator creates the catalog, adds both applications, and gives `idac-deploy` the *Access package manager* role on that catalog. [Add catalog resources](https://learn.microsoft.com/en-us/graph/api/entitlementmanagement-post-resourcerequests?view=graph-rest-1.0)
 
-Graph documents that role for app-only calls that create packages, add resource roles, and create assignment policies. The Terraform provider lists only the much broader `EntitlementManagement.ReadWrite.All`, so prove the narrow role in Dev first. If it does not work, move packages to Python instead of widening the permission. [Create access package](https://learn.microsoft.com/en-us/graph/api/entitlementmanagement-post-accesspackages?view=graph-rest-1.0), [Add resource roles](https://learn.microsoft.com/en-us/graph/api/accesspackage-post-resourcerolescopes?view=graph-rest-1.0), [Create assignment policy](https://learn.microsoft.com/en-us/graph/api/entitlementmanagement-post-assignmentpolicies?view=graph-rest-1.0)
+Graph documents that role for app-only calls that create packages, add resource roles, and create assignment policies. The Terraform provider lists only the much broader `EntitlementManagement.ReadWrite.All`, so Python makes those calls itself. **Changed December 21, 2026:** the plan had Terraform manage packages if the role worked with it. The role can be proved only in a licensed tenant, and Dev and Test have licenses only during their 30-day trials, so finding out there that Terraform cannot use it would mean rewriting the code inside that window. Prove the role in Dev when Phase 7's tenant work starts. If even Python's direct calls are refused, do not widen the permission without a new decision. [Create access package](https://learn.microsoft.com/en-us/graph/api/entitlementmanagement-post-accesspackages?view=graph-rest-1.0), [Add resource roles](https://learn.microsoft.com/en-us/graph/api/accesspackage-post-resourcerolescopes?view=graph-rest-1.0), [Create assignment policy](https://learn.microsoft.com/en-us/graph/api/entitlementmanagement-post-assignmentpolicies?view=graph-rest-1.0)
 
 **Done when**
 
@@ -585,7 +594,7 @@ Graph documents that role for app-only calls that create packages, add resource 
 - **Managed objects:** a read-only plan for the deploy and policy stacks and every Python adapter. Only the administrator can read the bootstrap state, so the administrator checks that stack separately.
 - **Everything the pipeline does not manage:** unknown applications, and credentials, federated credentials, owners, and grants added by hand, including on the pipeline's own identities. Terraform does not report a credential that was never in its configuration, and that is one of the most important changes to catch.
 
-Report each finding with severity, owner, evidence, and, from the audit log, who made the change. Open one GitHub issue per finding without sensitive details, and close it when the drift is gone. Allow exceptions only with an expiry date. Track Microsoft-managed policies as known external objects, and alert if their state changes.
+Report each finding with severity, owner, evidence, and, from the audit log, who made the change. Microsoft lists the audit log as available on Free in the admin center, but describes reading it through Graph as needing P1 or P2; one read in Dev settles it (see [Things to prove](#7-things-to-prove-during-the-build)). Open one GitHub issue per finding without sensitive details, and close it when the drift is gone. Allow exceptions only with an expiry date. Track Microsoft-managed policies as known external objects, and alert if their state changes.
 
 Report fields that cannot be read back, especially secrets, as unverifiable rather than equal. Ignore differences in ordering, defaults, generated IDs, and timestamps.
 
@@ -618,7 +627,7 @@ GitHub turns off scheduled workflows in public repositories after 60 days withou
 
 **During `retiring`,** the normal job order does the work: `deploy` turns off sign-in and ends access, `consent` revokes grants, and `policy` removes the Conditional Access references. A policy that targets only this application is deleted as a declared removal in the same pull request. Hiding a package is not enough, because a direct link still works; turn off new requests and settle any that are pending.
 
-**Before `retired`,** the guardrail checks in each tenant that the quarantine period has passed, the target accounts are confirmed disabled, and no grants, assignments, pending requests, or Conditional Access policies still refer to the application. The length of the quarantine is a setting. Its clock starts in each tenant when `verify` passes the `retiring` release. Unrelated releases do not reset it, and returning to `active` ends it.
+**Before `retired`,** the guardrail checks in each tenant that the quarantine period has passed, the target accounts are confirmed disabled, and no grants, assignments, pending requests, or Conditional Access policies still refer to the application. The length of the quarantine is a setting. In this lab it is about a day, because Dev and Test can finish only after Prod's quarantine has passed, and all of it has to fit inside their trials (see [Licenses and cost](#5-licenses-and-cost)). Its clock starts in each tenant when `verify` passes the `retiring` release. Unrelated releases do not reset it, and returning to `active` ends it.
 
 Merge this second change only once the period has passed in Prod; any earlier, the plan refuses it. Limit each release to one retirement; linked applications count as one.
 
@@ -684,7 +693,14 @@ These add breadth, not a missing capability. Start them only after Phase 10.
 
 Prices are for annual commitments as of December 2026; confirm them before buying. [Entra pricing](https://www.microsoft.com/en-us/security/business/microsoft-entra-pricing)
 
-Licenses are bought per tenant. Five synthetic users in each of three tenants is 15 licenses, or $150 per month for P2. To spend less, use a trial where one is offered, check its length first, and start each tenant's trial only when its Phase 6 work begins. Prod already has four P2 licenses. Count every account the policies cover there, including the synced ones. Count again in every tenant before Phase 6. **Decided December 21, 2026:** Prod keeps its four and gets no more. They are assigned to the administrator, test1, test2, and the synced account the sign-ins use. The policies also cover the owner's other Global Administrator account and three other synced accounts, which have none. That is a lab exception to Microsoft's terms, which expect a license for each account a policy covers; Conditional Access does not check, so the policies apply to them all the same.
+Licenses are bought per tenant. Five synthetic users in each of three tenants is 15 licenses, or $150 per month for P2. To spend less, Dev and Test use Entra ID P2 trials. Prod already has four P2 licenses. Count every account the policies cover there, including the synced ones. Count again in every tenant before Phase 6. **Decided December 21, 2026:** Prod keeps its four and gets no more. They are assigned to the administrator, test1, test2, and the synced account the sign-ins use. The policies also cover the owner's other Global Administrator account and three other synced accounts, which have none. That is a lab exception to Microsoft's terms, which expect a license for each account a policy covers; Conditional Access does not check, so the policies apply to them all the same.
+
+**The trials in Dev and Test, decided December 21, 2026**
+
+- **When.** Dev's trial starts once the code that Phases 7 to 9 can have without a license is merged. Test's starts once Dev's Phase 6 cutover has passed, so that it ends later too, as Test runs behind Dev.
+- **One window.** Each tenant gets one 30-day trial. Everything there that needs a license has to fit in it: the rest of Phase 6, Phase 7, Phase 8's edited policy, and Phase 9's retirement and restore, which change or recreate policies and packages. So do the waits: Phase 7's expiry and review, Prod's quarantine, which has to pass before `retired` is merged, up to a day for provisioning to come back after a restore, and report-only for the restored policies. Keep each wait short, about a day. Phase 10 needs no license.
+- **If the window is missed,** there is no second trial. Buying a license or two for a month is then the engineer's decision.
+- **Billing.** Microsoft's trial can turn into a paid 12-month subscription unless it is cancelled. When starting each trial, record its end date and renewal terms, and turn off automatic renewal. [Trial terms](https://www.microsoft.com/en-us/security/business/identity-access/microsoft-entra-id)
 
 ## 6. Main risks
 
@@ -692,7 +708,7 @@ Licenses are bought per tenant. Five synthetic users in each of three tenants is
 | --- | --- |
 | `idac-consent` is misused | Its own approval, `main` only, short job, blocked permissions, and drift alerts for unapproved grants |
 | Conditional Access locks people out | Emergency accounts, forced exclusion, report-only first, rehearsed cutover, recovery drill |
-| Security defaults cannot be restored after the cutover | Tested in Dev first, and a baseline that can safely stay in force |
+| Security defaults cannot be restored after the cutover | A baseline that can safely stay in force. Restoring them is not tested: dropped December 21, 2026 |
 | Two releases mix in one tenant | One release at a time per tenant, and a stale-release check |
 | A change reaches the wrong tenant | Tenant ID checked in CI and before every write; each identity exists in one tenant only |
 | Something is deleted by mistake | Declared removals, a limit per run, quarantine, and restore within 30 days |
@@ -718,7 +734,8 @@ The documentation does not settle these. Test each one, record the result as a d
 | Can a custom role tied to a consent policy replace `AppRoleAssignment.ReadWrite.All`? | 6 | Keep the current identity |
 | Do report-only policies collect results while security defaults are on? | 6 | Use the exception described in Phase 6 |
 | Can security defaults be restored once Microsoft-managed policies exist? | 6 | Keep the baseline enforced; it stays in force after licenses end. **Not tested:** dropped on December 21, 2026, and listed in [Tests to consider for later releases](docs/future-tests.md) |
-| Can Terraform manage packages with only the catalog role? | 7 | Manage packages with Python |
+| Can the catalog's *Access package manager* role create packages, resource roles, and assignment policies through Graph? | 7 | Widen nothing without a new decision. **Changed December 21, 2026:** this asked whether Terraform could use the role. Packages are now managed with Python from the start |
+| Does Graph return the directory audit log in a tenant on Free? | 8 | Show who made a change only where there is a license: Prod, and Dev and Test during their trials |
 | Does `AgentIdentityBlueprint.Create` cover the blueprint's federated credential? | 10 | Add `AgentIdentityBlueprint.AddRemoveCreds.All` |
 
 ## 8. First work items
