@@ -824,3 +824,123 @@ def test_a_sign_in_names_what_exists(sandbox, changed, reason):
 def test_an_account_is_named_by_its_object_id(sandbox):
     sandbox.edit("environments/dev.json", lambda e: e.update(users={"test1": "test1@example.com"}))
     expect(sandbox, "environments/dev.json: users/test1")
+
+
+# Access packages
+
+PACKAGES = "governance/access-packages"
+
+
+def package(key, **changed):
+    """A package Dev has, granting service-desk's Agent role to test1, approved by admin."""
+    return {
+        "key": key,
+        "displayName": "Service desk agent",
+        "purpose": "Agents of the sample service desk",
+        "roles": [{"application": "service-desk", "role": "Agent"}],
+        "requestors": ["test1"],
+        "approvers": ["admin"],
+        "expiresAfter": "P1D",
+        "review": {"every": "week", "reviewers": ["admin"]},
+        "environments": ["dev"],
+        **changed,
+    }
+
+
+def add_package(sandbox, key="agent", **changed):
+    sandbox.add(f"{PACKAGES}/{key}.json", package(key, **changed))
+
+
+def test_a_package_dev_records_everything_for_passes(sandbox):
+    add_package(sandbox)
+    assert sandbox.problems() == []
+
+
+def test_two_packages_that_name_each_other_as_incompatible_pass(sandbox):
+    add_package(sandbox, incompatibleWith=["administrator"])
+    roles = [{"application": "service-desk", "role": "Administrator"}]
+    add_package(sandbox, "administrator", roles=roles, incompatibleWith=["agent"])
+    assert sandbox.problems() == []
+
+
+@pytest.mark.parametrize(
+    ("changed", "reason"),
+    [
+        (
+            {"roles": [{"application": "service-desk", "role": "Owner"}]},
+            "service-desk has no Owner role in its file",
+        ),
+        # service-desk-scim is given its roles when Phase 7's tenant work starts.
+        (
+            {"roles": [{"application": "service-desk-scim", "role": "Agent"}]},
+            "service-desk-scim has no Agent role in its file",
+        ),
+        (
+            {"roles": [{"application": "not-made", "role": "Agent"}]},
+            "not-made is not an application the pipeline makes",
+        ),
+        ({"incompatibleWith": ["agent"]}, "cannot be incompatible with itself"),
+        ({"incompatibleWith": ["unknown"]}, "unknown is not an access package file"),
+        ({"approvers": ["synced"]}, "dev has no synced account in its environment file"),
+        ({"environments": ["dev", "prod"], "requestors": ["test9"]}, "prod has no test9 account"),
+    ],
+)
+def test_package_rules(sandbox, changed, reason):
+    add_package(sandbox, **changed)
+    expect(sandbox, reason)
+
+
+def test_a_package_key_must_match_its_file_name(sandbox):
+    sandbox.add(f"{PACKAGES}/agent.json", package("other"))
+    expect(sandbox, 'key "other" must match the file name')
+
+
+def test_incompatibility_must_be_declared_both_ways(sandbox):
+    add_package(sandbox, incompatibleWith=["administrator"])
+    add_package(sandbox, "administrator")
+    expect(sandbox, "administrator must name agent as incompatible too")
+
+
+def test_a_package_for_an_application_being_retired_is_refused(sandbox):
+    sandbox.edit(APP, lambda a: a.update(lifecycle="retiring"))
+    add_package(sandbox)
+    expect(sandbox, "service-desk is not an application the pipeline makes")
+
+
+@pytest.mark.parametrize("field", ["requestors", "approvers", "expiresAfter", "review", "roles"])
+def test_a_package_needs_who_requests_who_approves_an_expiry_and_a_review(sandbox, field):
+    sandbox.add(f"{PACKAGES}/agent.json", {k: v for k, v in package("agent").items() if k != field})
+    expect(sandbox, f"'{field}' is a required property")
+
+
+@pytest.mark.parametrize("value", ["P0D", "P1W", "P1DT2H", "1 day", "P1000D", ""])
+def test_an_expiry_is_days_or_hours(sandbox, value):
+    add_package(sandbox, expiresAfter=value)
+    expect(sandbox, f"{PACKAGES}/agent.json: expiresAfter:")
+
+
+@pytest.mark.parametrize("value", ["PT8H", "P365D"])
+def test_an_expiry_in_hours_or_days_is_accepted(sandbox, value):
+    add_package(sandbox, expiresAfter=value)
+    assert sandbox.problems() == []
+
+
+@pytest.mark.parametrize(
+    ("changed", "reason"),
+    [
+        ({"review": {"every": "day", "reviewers": ["admin"]}}, "review/every:"),
+        (
+            {"review": {"every": "week", "reviewers": []}},
+            "review/reviewers: [] should be non-empty",
+        ),
+        ({"requestors": []}, "requestors: [] should be non-empty"),
+        ({"requestors": ["test1@example.com"]}, "requestors/0:"),
+        # A package can hold only application roles: no groups, sites, or directory roles.
+        ({"roles": [{"group": "pilot", "role": "Member"}]}, "roles/0:"),
+        ({"roles": []}, "roles: [] should be non-empty"),
+        ({"environments": ["staging"]}, "environments/0:"),
+    ],
+)
+def test_package_schema(sandbox, changed, reason):
+    add_package(sandbox, **changed)
+    expect(sandbox, f"{PACKAGES}/agent.json: {reason}")

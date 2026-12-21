@@ -45,7 +45,7 @@
     },
     "users": {
       "type": "object",
-      "description": "Accounts the sign-ins in policies/what-if.json name, by object ID. A short name such as test1, never a sign-in name.",
+      "description": "Accounts the sign-ins in policies/what-if.json and the access packages name, by object ID. A short name such as test1, never a sign-in name.",
       "propertyNames": {
         "pattern": "^[a-z][a-z0-9-]*$"
       },

@@ -74,6 +74,7 @@ def main(argv: list[str] | None = None) -> int:
         return bootstrap.run(args.root, manifest, args.environment, args.step, args.apply)
     print(
         f"OK    {len(repo.environments)} environments, {len(repo.applications)} application(s), "
-        f"{len(repo.conditional_access)} Conditional Access policies"
+        f"{len(repo.conditional_access)} Conditional Access policies, "
+        f"{len(repo.access_packages)} access package(s)"
     )
     return 0
