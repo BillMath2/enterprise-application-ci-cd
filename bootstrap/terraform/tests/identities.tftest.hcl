@@ -120,7 +120,7 @@ run "an_agent_adds_idac_agent_and_lets_the_read_identity_read_it" {
   }
 
   assert {
-    condition = sort([for k in keys(azuread_app_role_assignment.graph) : k if startswith(k, "agent/")]) == [
+    condition = [for k in keys(azuread_app_role_assignment.graph) : k if startswith(k, "agent/")] == [
       "agent/AgentIdentity.ReadWrite.All",
       "agent/AgentIdentityBlueprint.Create",
       "agent/AgentIdentityBlueprint.Read.All",
@@ -131,7 +131,7 @@ run "an_agent_adds_idac_agent_and_lets_the_read_identity_read_it" {
   }
 
   assert {
-    condition = sort([for k in keys(azuread_app_role_assignment.graph) : k if startswith(k, "read/Agent")]) == [
+    condition = [for k in keys(azuread_app_role_assignment.graph) : k if startswith(k, "read/Agent")] == [
       "read/AgentIdentity.Read.All",
       "read/AgentIdentityBlueprint.Read.All",
       "read/AgentIdentityBlueprintPrincipal.Read.All",
