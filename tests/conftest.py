@@ -38,7 +38,7 @@ def root() -> Path:
 
 @pytest.fixture
 def sandbox(tmp_path: Path) -> Sandbox:
-    for folder in ("environments", "applications", "policies", "schemas", "checks"):
+    for folder in ("environments", "applications", "policies", "schemas", "checks", "agents"):
         shutil.copytree(ROOT / folder, tmp_path / folder)
     for path in (TEMPLATES, GRAPH_PERMISSIONS, DIRECTORY_ROLES):
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)

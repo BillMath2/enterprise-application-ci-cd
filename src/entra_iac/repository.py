@@ -10,7 +10,15 @@ from jsonschema import Draft202012Validator, FormatChecker
 
 ENVIRONMENTS = ("dev", "test", "prod")
 # drift is from Phase 8: the objects its scan knows about, and the findings it accepts.
-POLICIES = ("approved-removals", "drift", "permission-allowlist", "protected-objects", "what-if")
+# agent-tools is from Phase 10: what the test tool offers an agent.
+POLICIES = (
+    "agent-tools",
+    "approved-removals",
+    "drift",
+    "permission-allowlist",
+    "protected-objects",
+    "what-if",
+)
 # What each of Microsoft's templates sets. Terraform reads it too.
 TEMPLATES = "terraform/modules/application/templates.json"
 # Microsoft's template for any application that is not in the gallery, named "Custom".
@@ -27,6 +35,9 @@ IDENTITY_PERMISSIONS = "bootstrap/terraform/permissions.json"
 # One file for each access package, from Phase 7. The jobs that deploy today's changes do not
 # read them yet.
 ACCESS_PACKAGES = "governance/access-packages"
+# One file for each AI agent, from Phase 10. The jobs that deploy today's changes do not read them
+# yet.
+AGENTS = "agents"
 
 
 @dataclass(frozen=True)
@@ -53,6 +64,7 @@ class Repository:
     # Keyed by role name.
     directory_roles: dict[str, str] = field(default_factory=dict)
     access_packages: dict[str, dict] = field(default_factory=dict)
+    agents: dict[str, dict] = field(default_factory=dict)
     # The folder it was read from, so that scripts the manifests name can be found.
     root: Path | None = None
 
@@ -112,6 +124,7 @@ def load(root: Path) -> tuple[Repository, list[Problem]]:
         ("applications", "application", repository.applications),
         (CONDITIONAL_ACCESS, "conditional-access", repository.conditional_access),
         (ACCESS_PACKAGES, "access-package", repository.access_packages),
+        (AGENTS, "agent", repository.agents),
     ):
         for path in sorted((root / folder).glob("*")):
             label = f"{folder}/{path.name}"

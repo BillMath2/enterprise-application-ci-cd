@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 from entra_iac.repository import (
     ACCESS_PACKAGES,
+    AGENTS,
     CONDITIONAL_ACCESS,
     DIRECTORY_ROLES,
     ENVIRONMENTS,
@@ -631,6 +632,59 @@ def check_access_packages(repo: Repository) -> list[Problem]:
     return problems
 
 
+# From the least sensitive data to the most.
+CLASSIFICATIONS = ("public", "internal", "confidential")
+
+
+def check_agents(repo: Repository) -> list[Problem]:
+    """An agent has a sponsor each of its tenants records, a review no later than its expiry, and
+    only tools the test tool offers, for data no more sensitive than its own classification. A
+    tenant has an agent only once its environment file records idac-agent, from Phase 10."""
+    problems = []
+    tools = repo.policies.get("agent-tools", {}).get("tools", {})
+    for name, agent in sorted(repo.agents.items()):
+        path = f"{AGENTS}/{name}.json"
+        if agent["key"] != name:
+            problems.append(Problem(path, f'key "{agent["key"]}" must match the file name'))
+        # The blueprint is an application in Entra, so its name must not look like one of ours.
+        if name in repo.applications or name.startswith(RESERVED_KEYS):
+            problems.append(Problem(path, f"{name} is an application's key, or reserved"))
+        if agent["reviewBy"] > agent["expires"]:
+            problems.append(Problem(path, "reviewBy must be on or before expires"))
+        level = CLASSIFICATIONS.index(agent["dataClassification"])
+        for tool in agent["tools"]:
+            if tool not in tools:
+                problems.append(Problem(path, f"{tool} is not a tool in policies/agent-tools.json"))
+            elif CLASSIFICATIONS.index(tools[tool]["data"]) > level:
+                problems.append(
+                    Problem(
+                        path,
+                        f"{tool} handles {tools[tool]['data']} data, "
+                        f"more than {agent['dataClassification']}",
+                    )
+                )
+        if agent["lifecycle"] != "active" and not RETIREMENT_STARTED:
+            problems.append(
+                Problem(
+                    path, f"{agent['lifecycle']} is not applied until Phase 9's tenant work starts"
+                )
+            )
+        for environment in agent["environments"]:
+            manifest = repo.environments.get(environment, {})
+            if "agent" not in manifest.get("clientIds", {}):
+                problems.append(
+                    Problem(path, f"{environment} records no idac-agent in its environment file")
+                )
+            if agent["sponsor"] not in manifest.get("users", {}):
+                problems.append(
+                    Problem(
+                        path,
+                        f"{environment} has no {agent['sponsor']} account in its environment file",
+                    )
+                )
+    return problems
+
+
 ALL = (
     check_environments,
     check_applications,
@@ -646,6 +700,7 @@ ALL = (
     check_conditional_access,
     check_what_if,
     check_access_packages,
+    check_agents,
 )
 
 

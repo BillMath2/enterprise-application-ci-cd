@@ -91,6 +91,7 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"OK    {len(repo.environments)} environments, {len(repo.applications)} application(s), "
         f"{len(repo.conditional_access)} Conditional Access policies, "
-        f"{len(repo.access_packages)} access package(s)"
+        f"{len(repo.access_packages)} access package(s), "
+        f"{len(repo.agents)} agent(s)"
     )
     return 0

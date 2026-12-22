@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "One AI agent",
+  "description": "An agent with its own Microsoft Entra Agent ID: a blueprint, its principal, and one agent identity in each tenant listed. It may use only the tools listed here, from policies/agent-tools.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "key",
+    "purpose",
+    "sponsor",
+    "technicalOwner",
+    "dataClassification",
+    "tools",
+    "reviewBy",
+    "expires",
+    "lifecycle",
+    "environments"
+  ],
+  "properties": {
+    "key": {
+      "type": "string",
+      "description": "Matches the file name.",
+      "pattern": "^[a-z][a-z0-9-]{1,49}$"
+    },
+    "purpose": {
+      "type": "string",
+      "minLength": 10
+    },
+    "sponsor": {
+      "type": "string",
+      "description": "The person accountable for the agent, by their name in environments/<environment>.json. Entra lists them as its sponsor.",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "technicalOwner": {
+      "type": "string",
+      "description": "A team, never a person or an email address. This repository is public.",
+      "pattern": "^[a-z][a-z0-9-]+$"
+    },
+    "dataClassification": {
+      "description": "The most sensitive data the agent may handle. Each of its tools handles data at this level or below.",
+      "enum": [
+        "public",
+        "internal",
+        "confidential"
+      ]
+    },
+    "tools": {
+      "type": "array",
+      "description": "The only tools the agent may call, by their name in policies/agent-tools.json.",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z]+(?:\\.[a-z]+)+$"
+      }
+    },
+    "reviewBy": {
+      "type": "string",
+      "description": "From this date the test tool refuses the agent until the date is moved on.",
+      "format": "date",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "expires": {
+      "type": "string",
+      "description": "From this date the test tool refuses the agent, and the next release turns off its identity.",
+      "format": "date",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "lifecycle": {
+      "enum": [
+        "active",
+        "retiring",
+        "retired"
+      ]
+    },
+    "environments": {
+      "type": "array",
+      "description": "The tenants that have the agent. A tenant left out has no such agent.",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "dev",
+          "test",
+          "prod"
+        ]
+      }
+    }
+  }
+}
