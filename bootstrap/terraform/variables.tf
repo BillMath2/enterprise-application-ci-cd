@@ -23,6 +23,12 @@ variable "storage_account_id" {
   description = "The storage account that holds state and evidence"
 }
 
+variable "has_catalog" {
+  type        = bool
+  default     = false
+  description = "True once environments/<environment>.json records the catalog for access packages"
+}
+
 variable "github_subject_prefix" {
   type        = string
   description = "How GitHub identifies this repository when a job signs in"

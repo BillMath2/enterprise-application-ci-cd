@@ -17,9 +17,11 @@ class FakeShell(Shell):
         super().__init__()
         self.answer = answer
         self.calls = []
+        self.envs = []
 
     def run(self, tool, *args, env=None, cwd=None):
         self.calls.append((tool, *args))
+        self.envs.append(env or {})
         value = self.answer(tool, args)
         if isinstance(value, Result):
             return value
@@ -136,6 +138,15 @@ def test_identities_apply_the_saved_plan(root):
     ids = bootstrap.identities(shell, DEV, root, "o/r", apply=True, ask=lambda text: "dev")
     assert ids == {"client_ids": {"read": "r"}, "deploy_object_id": "d"}
     assert [c[-1] for c in shell.calls if c[:2] == ("terraform", "apply")] == ["tfplan"]
+
+
+@pytest.mark.parametrize("has_catalog", [False, True])
+def test_the_read_identity_reads_packages_only_once_there_is_a_catalog(root, has_catalog):
+    shell = identity_shell([])
+    bootstrap.identities(shell, DEV, root, "o/r", apply=False, has_catalog=has_catalog)
+    calls = zip(shell.calls, shell.envs, strict=True)
+    plans = [env for call, env in calls if call[:2] == ("terraform", "plan")]
+    assert [env["TF_VAR_has_catalog"] for env in plans] == [str(has_catalog).lower()]
 
 
 @pytest.mark.parametrize(
