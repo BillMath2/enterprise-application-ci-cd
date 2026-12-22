@@ -164,16 +164,16 @@ def test_every_active_non_gallery_application_is_watched(root):
     users = repo.applications[KEY]["provisioning"]["users"]
     endpoint = repo.applications[KEY]["environments"]["dev"]["provisioning"]
     assert synchronization.wanted(repo, "dev") == {
-        KEY: {"on": True, "endpoint": endpoint, "users": users}
+        KEY: {"on": True, "endpoint": endpoint, "users": users, "restored": False}
     }
     assert synchronization.wanted(repo, "prod") == {
-        KEY: {"on": False, "endpoint": None, "users": users}
+        KEY: {"on": False, "endpoint": None, "users": users, "restored": False}
     }
     # A file with no provisioning is off everywhere, so a job made by hand is still found.
     repo.applications[KEY].pop("provisioning")
     repo.applications[KEY]["environments"]["dev"].pop("provisioning")
     assert synchronization.wanted(repo, "dev") == {
-        KEY: {"on": False, "endpoint": None, "users": {}}
+        KEY: {"on": False, "endpoint": None, "users": {}, "restored": False}
     }
     repo.applications[KEY]["lifecycle"] = "retiring"
     assert synchronization.wanted(repo, "dev") == {}

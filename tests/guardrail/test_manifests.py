@@ -2,7 +2,7 @@
 
 import pytest
 
-from entra_iac import guardrails
+from entra_iac import guardrails, repository
 
 APP = "applications/service-desk.json"
 ALLOWLIST = "policies/permission-allowlist.json"
@@ -1034,3 +1034,53 @@ def test_only_one_retirement_is_under_way_at_a_time(sandbox, started):
     sandbox.edit("applications/saml-demo.json", lambda a: a.update(lifecycle="active"))
     sandbox.edit(SCIM, lambda a: a.update(retireWith="service-desk"))
     assert not [p for p in sandbox.problems() if "one retirement" in p]
+
+
+RESTORE = {
+    "application": "00000000-0000-0000-0000-0000000000a1",
+    "servicePrincipal": "00000000-0000-0000-0000-0000000000b1",
+}
+
+
+def restoring(app, lifecycle="active", **more):
+    app["lifecycle"] = lifecycle
+    for settings in app["environments"].values():
+        settings.update(restore=RESTORE, **more)
+
+
+def test_only_an_active_application_restores_and_never_while_adopting(sandbox, started):
+    sandbox.edit(APP, lambda a: restoring(a, "retiring"))
+    expect(sandbox, f"{APP}: dev restores it, so it must be active")
+    sandbox.edit(APP, lambda a: restoring(a, adoptObjectId=RESTORE["application"]))
+    expect(sandbox, f"{APP}: dev cannot both adopt and restore it")
+
+
+def test_leaving_retired_is_only_by_restoring_and_the_file_stays(sandbox, root, started):
+    base, _ = repository.load(root)
+    retired = {key: {**app, "lifecycle": "retired"} for key, app in base.applications.items()}
+    repo, _ = repository.load(sandbox.root)
+
+    def compared(**base_lifecycles):
+        found = {
+            key: {**app, "lifecycle": base_lifecycles.get(key.replace("-", "_"), "retired")}
+            for key, app in retired.items()
+        }
+        return [str(p) for p in guardrails.check_history(found, repo)]
+
+    # A plain revert, from retired back to active.
+    assert f"{APP}: comes back from retired only by restoring" in " ".join(compared())
+    # Restored in every tenant, it may come back.
+    for settings in repo.applications["service-desk"]["environments"].values():
+        settings["restore"] = RESTORE
+    assert not [p for p in compared() if p.startswith(APP)]
+    # Straight from active to retired.
+    repo.applications["saml-demo"]["lifecycle"] = "retired"
+    assert "applications/saml-demo.json: an application is retired only after retiring" in (
+        compared(saml_demo="active")
+    )
+    # Deleting a retired application's file.
+    del repo.applications["service-desk-scim"]
+    assert (
+        "applications/service-desk-scim.json: a retired application's file stays as its record"
+        in (compared())
+    )

@@ -11,7 +11,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -70,7 +69,6 @@ CRITICAL_REASONS = (
 )
 LOW_REASONS = ("is not listed under Enterprise applications",)
 TRUST = "azuread_application_federated_identity_credential"
-KEY = re.compile(r'\["([^"]+)"\]')
 
 
 @dataclass(frozen=True)
@@ -121,10 +119,7 @@ def owner_of(repo: Repository, key: str) -> str:
     return repo.applications.get(key, {}).get("technicalOwner", PIPELINE_OWNER)
 
 
-def key_of(change: dict) -> str:
-    """The key in a Terraform address: x in module.application["x"]."""
-    found = KEY.search(change["address"])
-    return found.group(1) if found else change["address"]
+key_of = plan_rules.key_of
 
 
 def terraform_severity(change: dict) -> str:

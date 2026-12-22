@@ -304,6 +304,9 @@ class Job:
         return plan_rules.changes(json.loads(self.terraform("show", "-json", "current.tfplan")))
 
     def refuse_unsafe(self, found: list[dict]) -> None:
+        # Phase 9: what this tenant has recorded about retirements. Nothing is read before
+        # Phase 9's tenant work starts, since until then no application can be anything but active.
+        history = lifecycle.records(self) if guardrails.RETIREMENT_STARTED else {}
         problems = plan_rules.check(
             found,
             self.environment,
@@ -312,11 +315,15 @@ class Job:
             self.applications() if found else [],
             self.manifest["deployObjectId"],
             self.now.date(),
+            lifecycle.deletable(self, history),
         )
         if self.identity == "read":
             # Only idac-read can see objects the pipeline does not own yet, so the plan job,
             # which signs in as idac-read, checks them before anyone approves.
             problems += self.adoption_problems(found)
+            if guardrails.RETIREMENT_STARTED:
+                problems += lifecycle.retirement_problems(self, found, history)
+                problems += lifecycle.restore_problems(self, found, history)
         if problems:
             raise PipelineError("refused: " + "; ".join(problems))
 
@@ -325,7 +332,18 @@ class Job:
 
         An administrator prepares it first: see docs/runbooks/import-an-application.md.
         """
-        adopting = [c for c in found if plan_rules.action(c) == "adopt"]
+        # A restored application, from Phase 9, is checked by lifecycle.restore_problems instead:
+        # it is the pipeline's own original, and may trust the identity its file names.
+        restored = {
+            key
+            for key, app in self.repo.applications.items()
+            if "restore" in app["environments"][self.environment]
+        }
+        adopting = [
+            c
+            for c in found
+            if plan_rules.action(c) == "adopt" and plan_rules.key_of(c) not in restored
+        ]
         if not adopting:
             return []
         token, problems = self.token(GRAPH), []
@@ -624,6 +642,9 @@ def deploy(job: Job) -> None:
     changes = len(found) + len(activations) + len(provisioning) + len(package_changes)
     job.evidence.add(f"{record}/started.json", {"at": job.now.isoformat(), "changes": changes})
     job.terraform("apply", "-no-color", "current.tfplan")
+    if guardrails.RETIREMENT_STARTED:
+        # Phase 9: the original IDs of each retired application just deleted, for its restore.
+        lifecycle.record_retired(job, found)
     if activations:
         # Only now does a certificate this release made exist, with a thumbprint to name.
         job.activate(activations)

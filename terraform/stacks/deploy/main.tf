@@ -57,6 +57,31 @@ locals {
     for key, manifest in local.applications : key => manifest.environments[var.environment].adoptObjectId
     if can(manifest.environments[var.environment].adoptObjectId)
   }
+
+  # Phase 9: an application back from retired is its original objects, which an administrator
+  # restored, imported. The plan refuses to make one again instead.
+  restored = {
+    for key, manifest in local.applications : key => manifest.environments[var.environment].restore
+    if can(manifest.environments[var.environment].restore)
+  }
+}
+
+import {
+  for_each = { for key, ids in local.restored : key => ids if local.applications[key].createdFrom == "registration" }
+  to       = module.application[each.key].azuread_application.this[0]
+  id       = "/applications/${each.value.application}"
+}
+
+import {
+  for_each = { for key, ids in local.restored : key => ids if local.applications[key].createdFrom != "registration" }
+  to       = module.application[each.key].azuread_application.from_template[0]
+  id       = "/applications/${each.value.application}"
+}
+
+import {
+  for_each = local.restored
+  to       = module.application[each.key].azuread_service_principal.this
+  id       = "/servicePrincipals/${each.value.servicePrincipal}"
 }
 
 import {

@@ -90,6 +90,8 @@ def wanted(repo: Repository, environment: str) -> dict[str, dict]:
             "on": endpoint is not None,
             "endpoint": endpoint,
             "users": (app.get("provisioning") or {}).get("users", {}),
+            # Phase 9: restored from retired, so Entra brings its job back itself.
+            "restored": "restore" in app["environments"][environment],
         }
     return found
 
@@ -265,6 +267,10 @@ def changes(key: str, settings: dict, found: Found, environment: str) -> tuple[l
         return ([{**target, "provision": "pause", "jobs": jobs}] if jobs else []), []
     if found.enterprise is None:
         return [], [f"has no enterprise application to provision with yet in {environment}"]
+    if settings.get("restored") and not found.jobs:
+        # Entra restores a job, with its settings, from 40 minutes to a day after its
+        # application. Making a second one would leave two, so wait for it.
+        return [], []
     problems = settings_problems(found.settings, environment, key, settings["endpoint"])
     problems += mapping_problems(found.template or {}, settings["users"])
     if len(found.jobs) > 1:
@@ -320,6 +326,8 @@ def describe(key: str, settings: dict, found: Found) -> str:
         return f"{key}: provisioning is off here; " + (
             "its job is paused" if found.jobs else "it has no job"
         )
+    if not found.jobs:
+        return f"{key}: restored, and waiting for Entra to bring back its provisioning job"
     job = found.jobs[0]
     matched = sorted(
         a["targetAttributeName"]
