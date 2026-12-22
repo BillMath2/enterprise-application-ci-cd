@@ -1743,3 +1743,96 @@ def test_verify_needs_the_agent_job_to_have_done_its_part(result, changes, passe
     env |= {"POLICY_RESULT": "skipped", "POLICY_CHANGES": "false"}
     env |= {"AGENT_RESULT": result, "AGENT_CHANGES": changes}
     assert (pipeline.jobs_problem(env) is None) is passes
+
+
+# The test tool's role, which idac-consent gives the agent identity, from Phase 10
+
+TOOL_TARGET = grants.Target("s-tool", "c-tool", "a-tool")
+TOOL_STATE = grants.State(None, {"agent-tool": TOOL_TARGET}, {}, [])
+GIVE = [{"action": "grant", "key": "ai-agent", "role": "Tools.Use"}]
+TO_GIVE = agents.Grants({"ai-agent": "i1"}, "s-tool", "role", GIVE)
+GIVEN = replace(TO_GIVE, changes=[])
+# As the plan sees it when the agent job makes the agent identity in the same release.
+PLANNED_GIVE = replace(TO_GIVE, identities={"ai-agent": None})
+
+
+def granting(monkeypatch, *states):
+    """Job.agent_grants gives each state in turn, and the last one repeats. Returns what
+    agents.apply_grants was asked to change."""
+    answers, given = list(states), []
+    monkeypatch.setattr(
+        Job, "agent_grants", lambda self, state: answers.pop(0) if len(answers) > 1 else answers[0]
+    )
+    monkeypatch.setattr(Job, "graph", lambda self: "ask")
+
+    def apply_grants(ask, granted, record, now):
+        given.append(granted.changes)
+        record({**granted.changes[0], "status": "done"})
+
+    monkeypatch.setattr(pipeline.agents, "apply_grants", apply_grants)
+    return given
+
+
+def consent_env(planned=PLANNED_GIVE):
+    return {
+        "CONSENT_DIGEST": pipeline.consent_digest(TOOL_STATE, planned),
+        "CONSENT_TARGETS": json.dumps({**TOOL_STATE.bound(), **planned.bound()}),
+    }
+
+
+def test_plan_puts_the_agents_role_in_the_consent_approval(make, monkeypatch, tmp_path, capsys):
+    granting(monkeypatch, PLANNED_GIVE)
+    job, saved = make("read", changes=(), state=TOOL_STATE)
+    pipeline.plan(job)
+    result, record = output(tmp_path), saved.saved["plans/1-1/consent.json"]
+    assert result["consent_changes"] == "true"
+    assert json.loads(result["consent_targets"]) == {"agent:ai-agent": "/s-tool"}
+    assert result["consent_digest"] == record["digest"] != TOOL_STATE.digest
+    assert record["agentChanges"] == GIVE
+    assert "grant ai-agent: Tools.Use" in capsys.readouterr().out
+
+
+def test_without_the_agents_role_the_consent_digest_is_the_grants_alone():
+    assert pipeline.consent_digest(TOOL_STATE, GIVEN) == TOOL_STATE.digest
+    assert pipeline.consent_digest(TOOL_STATE, None) == TOOL_STATE.digest
+
+
+def test_consent_gives_the_agent_identity_the_job_before_it_made(make, monkeypatch, capsys):
+    given = granting(monkeypatch, TO_GIVE, GIVEN)
+    job, saved, _ = consent_job(make, monkeypatch, [TOOL_STATE], env=consent_env())
+    pipeline.consent(job)
+    assert given == [GIVE]
+    assert saved.saved[f"consents/{NEW}/1-1/journal.json"] == [{**GIVE[0], "status": "done"}]
+    assert f"consents/{NEW}/1-1/finished.json" in saved.saved
+    assert "grant ai-agent: Tools.Use" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("found", "env", "reason"),
+    [
+        # Another tool than the one the plan saw.
+        (replace(TO_GIVE, resource="s-other"), consent_env(), "changed after the plan"),
+        # The same, had the plan seen it too: the role goes only on the pipeline's own tool.
+        (
+            replace(TO_GIVE, resource="s-other"),
+            consent_env(replace(PLANNED_GIVE, resource="s-other")),
+            "agent-tool: idac-deploy must be the only owner",
+        ),
+    ],
+)
+def test_consent_refuses_the_agents_role_anywhere_else(make, monkeypatch, found, env, reason):
+    given = granting(monkeypatch, found)
+    job, saved, _ = consent_job(make, monkeypatch, [TOOL_STATE], env=env)
+    with pytest.raises(PipelineError, match=reason):
+        pipeline.consent(job)
+    assert given == []
+    assert not [n for n in saved.saved if n.startswith(f"consents/{NEW}")]
+
+
+def test_verify_fails_while_the_agent_lacks_its_role(make, monkeypatch):
+    graph(monkeypatch)
+    agent_answers(monkeypatch, AGENT_DONE)
+    granting(monkeypatch, TO_GIVE)
+    job, _ = make("read", changes=(), existing=ALL)
+    with pytest.raises(PipelineError, match="agents differ from the files: grant ai-agent"):
+        pipeline.verify(job)

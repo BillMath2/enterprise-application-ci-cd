@@ -1,0 +1,41 @@
+name: AI agent
+
+# Phase 10: runs the AI agent once, in one tenant, by hand. It signs in as the agent's own
+# identity, which only the <env>-run-ai-agent environment can use, so it holds no secret and
+# none of the pipeline's identities. It calls only the test tool, which decides what each call
+# may do. Until Phase 10's tenant work makes the agent and that environment, it cannot sign in.
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: The tenant to run the agent in
+        type: choice
+        options: [dev, test, prod]
+
+permissions: {}
+
+jobs:
+  run:
+    # The environment accepts only main, like every environment that can sign in.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: ${{ inputs.environment }}-run-ai-agent
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      # The agent uses Python's own library only.
+      - run: python samples/agent/agent.py
+        env:
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          BLUEPRINT_CLIENT_ID: ${{ vars.BLUEPRINT_CLIENT_ID }}
+          AGENT_CLIENT_ID: ${{ vars.AGENT_CLIENT_ID }}
+          TOOL_CLIENT_ID: ${{ vars.TOOL_CLIENT_ID }}
+          TOOL_URL: ${{ vars.TOOL_URL }}

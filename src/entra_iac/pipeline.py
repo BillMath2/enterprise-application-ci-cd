@@ -268,6 +268,25 @@ class Job:
         except synchronization.GraphError as error:
             raise PipelineError(f"could not read the agents: {error}") from None
 
+    def agent_grants(self, state: grants.State) -> agents.Grants | None:
+        """Phase 10: the test tool's role for each agent identity, read as this job's identity,
+        or None when no agent file lists the tenant. state gives the tool's enterprise
+        application, which is one of the applications the pipeline makes."""
+        if not agents.has_agent(self.repo, self.environment):
+            return None
+        tool = state.targets.get(self.repo.policies["agent-tools"]["application"])
+        try:
+            return agents.grant_state(
+                self.graph(),
+                self.repo,
+                self.environment,
+                self.manifest["clientIds"]["agent"],
+                tool.enterprise_id if tool else None,
+                self.now.date(),
+            )
+        except synchronization.GraphError as error:
+            raise PipelineError(f"could not read the agents' roles: {error}") from None
+
     def make_packages(self, state: packages.State, record) -> None:
         users = self.manifest.get("users", {})
         packages.apply(self.token(GRAPH), state, users, record, self.now)
@@ -501,6 +520,21 @@ def deploy_digest(
     return plan_rules.digest(parts)
 
 
+def consent_digest(
+    state: grants.State,
+    granted: agents.Grants | None,
+    bound: dict[str, str] | None = None,
+    planned: dict | None = None,
+) -> str:
+    """What an approval of the consent job covers: the Graph grants and the objects they go to,
+    and, from Phase 10, the agents' roles and theirs. Without the agents' roles, it is the digest
+    of the grants alone."""
+    graph = grants.digest(state.changes, state.bound() if bound is None else bound)
+    if not granted or not granted.changes:
+        return graph
+    return plan_rules.digest({"grants": graph, "agents": granted.digest(planned)})
+
+
 def refuse_provisioning(problems: list[str]) -> None:
     if problems:
         raise PipelineError("refused: " + "; ".join(problems))
@@ -555,6 +589,10 @@ def plan(job: Job) -> None:
     # Read after Terraform's plan, so that a grant can be planned for an application this
     # release makes: it is named by its key, and its grants are all new.
     state = job.grant_state()
+    # Phase 10: the test tool's role, for an agent identity that may be made in this release.
+    granted = job.agent_grants(state)
+    consent_targets = {**state.bound(), **(granted.bound() if granted else {})}
+    consent_changes = bool(state.changes or (granted and granted.changes))
     # Phase 9: what still depends on an application this release starts to retire.
     retiring, retiring_lines = lifecycle.dependencies(job, state)
     policy = replace(job, stack="policy")
@@ -579,9 +617,10 @@ def plan(job: Job) -> None:
         f"plans/{job.run}/consent.json",
         {
             **result,
-            "digest": state.digest,
-            "targets": state.bound(),
+            "digest": consent_digest(state, granted),
+            "targets": consent_targets,
             "changes": [described(job.repo, c) for c in state.changes],
+            "agentChanges": granted.changes if granted else [],
         },
     )
     job.evidence.add(
@@ -594,7 +633,9 @@ def plan(job: Job) -> None:
     )
     lines = deploy_lines(found, activations, provisioning, package_changes) or ["no changes"]
     report(job.env, f"Plan for {job.environment}", lines)
-    grant_lines = [grant_line(job.repo, c) for c in state.changes] or ["no changes"]
+    grant_lines = [grant_line(job.repo, c) for c in state.changes]
+    grant_lines += [agents.summary(c) for c in (granted.changes if granted else [])]
+    grant_lines = grant_lines or ["no changes"]
     report(job.env, f"Grants planned for {job.environment}", grant_lines)
     report(
         job.env, f"Policies planned for {job.environment}", policy_lines(policies) or ["no changes"]
@@ -621,10 +662,10 @@ def plan(job: Job) -> None:
                 "true" if found or activations or provisioning or package_changes else "false"
             ),
             "deploy_digest": result["digest"],
-            "consent_changes": "true" if state.changes else "false",
-            "consent_digest": state.digest,
+            "consent_changes": "true" if consent_changes else "false",
+            "consent_digest": consent_digest(state, granted),
             # The objects each grant goes to. The consent job holds the approval to these.
-            "consent_targets": json.dumps(state.bound(), sort_keys=True, separators=(",", ":")),
+            "consent_targets": json.dumps(consent_targets, sort_keys=True, separators=(",", ":")),
             "policy_changes": "true" if policies else "false",
             "policy_digest": plan_rules.digest(policies),
             "agent_changes": "true" if agented and agented.changes else "false",
@@ -720,7 +761,9 @@ def deploy(job: Job) -> None:
     report(job.env, f"Deployed to {job.environment}", lines)
 
 
-def refuse_unsafe_grants(job: Job, state: grants.State) -> None:
+def refuse_unsafe_grants(
+    job: Job, state: grants.State, granted: agents.Grants | None = None
+) -> None:
     """Checked again just before granting, so a grant CI should have refused is still refused.
 
     The allowlist is enforced by the identity that grants, so it cannot stop a compromised job;
@@ -748,29 +791,44 @@ def refuse_unsafe_grants(job: Job, state: grants.State) -> None:
         # taken over a key's note.
         if job.owners(target) != (deploy, deploy):
             problems.append(f"{key}: idac-deploy must be the only owner of both its objects")
+    # Phase 10: the agent identity was found through a blueprint idac-agent alone owns, and the
+    # tool's role goes only on the tool the pipeline made.
+    if granted and any(c["action"] == "grant" for c in granted.changes):
+        tool = job.repo.policies["agent-tools"]["application"]
+        target = state.targets.get(tool)
+        if target is None:
+            problems.append(f"{tool}: has no enterprise application to give the agents' role on")
+        elif target.enterprise_id != granted.resource or job.owners(target) != (deploy, deploy):
+            problems.append(f"{tool}: idac-deploy must be the only owner of both its objects")
     if problems:
         raise PipelineError("refused: " + "; ".join(problems))
 
 
-def refuse_other_targets(job: Job, state: grants.State) -> None:
+def refuse_other_targets(
+    job: Job, state: grants.State, granted: agents.Grants | None = None
+) -> None:
     """The approval covers each change and the objects it goes to, as the plan saw them.
 
     An application this release makes had no objects when the plan ran, so for it the plan
-    recorded none, and refuse_unsafe_grants checks who owns the one found now.
+    recorded none, and refuse_unsafe_grants checks who owns the one found now. The same goes for
+    an agent identity, from Phase 10, which the agent job makes before this job runs.
     """
     planned = json.loads(job.env.get("CONSENT_TARGETS") or "{}")
     bound = {key: "" if planned.get(key) == "" else ids for key, ids in state.bound().items()}
-    if grants.digest(state.changes, bound) != job.env["CONSENT_DIGEST"]:
+    if consent_digest(state, granted, bound, planned) != job.env["CONSENT_DIGEST"]:
         raise PipelineError(
             "the grants, the files, or the objects they go to changed after the plan. "
             "Run the plan again"
         )
 
 
-def unconfirmed(job: Job) -> list[dict]:
+def unconfirmed(job: Job) -> list[str]:
     """What is still to be granted or revoked, looking again for a while as Entra catches up."""
     for look in range(1, LOOKS + 1):
-        left = job.grant_state().changes
+        state = job.grant_state()
+        granted = job.agent_grants(state)
+        left = [grants.summary(c) for c in state.changes]
+        left += [agents.summary(c) for c in (granted.changes if granted else [])]
         if not left or look == LOOKS:
             return left
         sleep(LOOK_EVERY)
@@ -781,21 +839,26 @@ def consent(job: Job) -> None:
     refuse_old_plan(job)
     job.refuse_stale(job.evidence)
     state = job.grant_state()
-    refuse_other_targets(job, state)
-    refuse_unsafe_grants(job, state)
+    granted = job.agent_grants(state)
+    refuse_other_targets(job, state, granted)
+    refuse_unsafe_grants(job, state, granted)
     record = f"consents/{job.commit}/{job.run}"
     job.evidence.add(f"{record}/started.json", {"at": job.now.isoformat()})
     journal: list[dict] = []
     try:
         grants.apply(job.token(GRAPH), state, lambda e: journal.append(described(job.repo, e)))
+        if granted and granted.changes:
+            agents.apply_grants(job.graph(), granted, journal.append, job.now)
     finally:
         # Every request and Entra's answer, even when one is refused part way through.
         job.evidence.add(f"{record}/journal.json", journal)
     # Only reading the grants back proves them.
     if left := unconfirmed(job):
-        raise PipelineError("not confirmed: " + "; ".join(grants.summary(c) for c in left))
-    job.evidence.add(f"{record}/finished.json", {"digest": state.digest})
-    report(job.env, f"Granted in {job.environment}", [grants.summary(c) for c in state.changes])
+        raise PipelineError("not confirmed: " + "; ".join(left))
+    job.evidence.add(f"{record}/finished.json", {"digest": job.env["CONSENT_DIGEST"]})
+    lines = [grants.summary(c) for c in state.changes]
+    lines += [agents.summary(c) for c in (granted.changes if granted else [])]
+    report(job.env, f"Granted in {job.environment}", lines)
 
 
 def policy(job: Job) -> None:
@@ -1057,12 +1120,13 @@ def verify(job: Job) -> None:
         )
     for key, wanted in packages.wanted(job.repo, job.environment).items():
         lines.append(packages.describe(key, wanted))
-    # Phase 10: only reading the agents back proves them.
+    # Phase 10: only reading the agents back proves them, and their roles on the test tool.
     if agented := job.agent_state():
-        if agented.changes:
+        granted = job.agent_grants(job.grant_state())
+        left = agented.changes + (granted.changes if granted else [])
+        if left:
             problems.append(
-                "agents differ from the files: "
-                + "; ".join(agents.summary(c) for c in agented.changes)
+                "agents differ from the files: " + "; ".join(agents.summary(c) for c in left)
             )
         for key, want in agented.wanted.items():
             lines.append(agents.describe(key, want, agented.found[key]))

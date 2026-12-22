@@ -21,6 +21,10 @@ The blueprint keeps the sponsor it was made with. Changing a blueprint's sponsor
 Application.ReadWrite.All, which nothing here holds, so the agent identity's sponsor is the one
 the pipeline keeps in step with the file.
 
+The agent may call the test tool only with the tool's role, which idac-consent gives the agent
+identity in the release's consent job, after the agent job. A retiring or retired agent holds
+no role at all, so that every grant it holds is revoked.
+
 Logs are public, so every message here names keys and account names such as admin, never a
 person.
 """
@@ -33,7 +37,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
 
-from entra_iac import plan_rules, signin, synchronization
+from entra_iac import packages, plan_rules, signin, synchronization
 from entra_iac.repository import Repository
 
 GRAPH = "https://graph.microsoft.com/v1.0"
@@ -107,14 +111,13 @@ def optional(ask: synchronization.Ask, path: str) -> dict | None:
         raise
 
 
-def read(ask: synchronization.Ask, key: str, agent_client: str) -> Found:
-    """Everything one agent has in this tenant. A refused read stops the run, because it is not
-    an object that is missing."""
+def blueprint_of(ask: synchronization.Ask, key: str, agent_client: str) -> dict | None:
+    """The agent's blueprint, made by idac-agent alone, or None until it is made."""
     name = urllib.parse.quote(f"displayName eq '{key}'", safe="'")
     select = "id,appId,passwordCredentials,keyCredentials"
     named = listed(ask, f"{BLUEPRINTS}?$filter={name}&$select={select}")
     if not named:
-        return NOTHING
+        return None
     if len(named) > 1:
         raise AgentError(
             f"{key}: more than one blueprint has this name. An administrator must "
@@ -127,17 +130,12 @@ def read(ask: synchronization.Ask, key: str, agent_client: str) -> Found:
             f"{key}: a blueprint with this name is not owned by idac-agent alone. "
             "An administrator must delete it, or remove its other owners"
         )
-    if blueprint.get("passwordCredentials") or blueprint.get("keyCredentials"):
-        raise AgentError(
-            f"{key}: the blueprint has a secret or certificate. An administrator must remove it"
-        )
-    credentials = listed(ask, f"applications/{blueprint['id']}/federatedIdentityCredentials")
-    principal = optional(
-        ask,
-        f"servicePrincipals(appId='{blueprint['appId']}')/"
-        "microsoft.graph.agentIdentityBlueprintPrincipal?$select=id",
-    )
-    select = "id,accountEnabled,agentIdentityBlueprintId"
+    return blueprint
+
+
+def identity_of(ask: synchronization.Ask, key: str, blueprint: dict) -> dict | None:
+    """The one agent identity made from the blueprint, or None until it is made."""
+    select = "id,appId,accountEnabled,agentIdentityBlueprintId"
     made = [
         item
         for item in listed(ask, f"{IDENTITIES}?$select={select}")
@@ -148,17 +146,43 @@ def read(ask: synchronization.Ask, key: str, agent_client: str) -> Found:
             f"{key}: its blueprint has more than one agent identity. An "
             "administrator must delete the ones the pipeline did not make"
         )
+    return made[0] if made else None
+
+
+def read(ask: synchronization.Ask, key: str, agent_client: str) -> Found:
+    """Everything one agent has in this tenant. A refused read stops the run, because it is not
+    an object that is missing."""
+    blueprint = blueprint_of(ask, key, agent_client)
+    if blueprint is None:
+        return NOTHING
+    if blueprint.get("passwordCredentials") or blueprint.get("keyCredentials"):
+        raise AgentError(
+            f"{key}: the blueprint has a secret or certificate. An administrator must remove it"
+        )
+    credentials = listed(ask, f"applications/{blueprint['id']}/federatedIdentityCredentials")
+    principal = optional(
+        ask,
+        f"servicePrincipals(appId='{blueprint['appId']}')/"
+        "microsoft.graph.agentIdentityBlueprintPrincipal?$select=id",
+    )
+    identity = identity_of(ask, key, blueprint)
     sponsors: tuple[str, ...] = ()
-    if made:
+    if identity:
         path = (
-            f"servicePrincipals/{made[0]['id']}/microsoft.graph.agentIdentity/sponsors?$select=id"
+            f"servicePrincipals/{identity['id']}/microsoft.graph.agentIdentity/sponsors?$select=id"
         )
         sponsors = tuple(sorted(item["id"] for item in listed(ask, path)))
     return Found(
         {"id": blueprint["id"], "appId": blueprint["appId"]},
         principal["id"] if principal else None,
         tuple({k: c.get(k) for k in ("issuer", "subject", "audiences")} for c in credentials),
-        {"id": made[0]["id"], "on": made[0].get("accountEnabled") is True} if made else None,
+        {
+            "id": identity["id"],
+            "appId": identity.get("appId"),
+            "on": identity.get("accountEnabled") is True,
+        }
+        if identity
+        else None,
         sponsors,
     )
 
@@ -218,6 +242,8 @@ def summary(change: dict) -> str:
         return f"{action} {key}: {change['who']}"
     if action in ("enable", "disable"):
         return f"{action} {key}: {change['why']}"
+    if action in ("grant", "revoke"):
+        return f"{action} {key}: {change['role']}"
     return f"{action} {key}"
 
 
@@ -226,7 +252,9 @@ def describe(key: str, want: dict, found: Found) -> str:
     if found.identity is None:
         return f"{key}: not made ({want['why']})"
     state = "on" if found.identity["on"] else "off"
-    return f"{key}: {state} ({want['why']}), sponsor {want['sponsor']}"
+    # The IDs are what the agent signs in with, and what the setup script gives the test tool.
+    ids = f"blueprint {found.blueprint['appId']}, agent identity {found.identity['appId']}"
+    return f"{key}: {state} ({want['why']}), sponsor {want['sponsor']}, {ids}"
 
 
 @dataclass(frozen=True)
@@ -271,22 +299,12 @@ def read_state(
     return State(wanted_now, found, todo)
 
 
-def apply(
-    ask: synchronization.Ask, state: State, record: Callable[[dict], None], now: datetime
-) -> None:
-    """Make every change in the plan, recording each request and what Entra answered.
-
-    A refused request stops the run at once. Nothing is tried again, because a write that timed
-    out may still have happened; the next plan shows what remains.
-    """
-    made = {
-        key: {
-            "blueprint": (found.blueprint or {}).get("id"),
-            "app": (found.blueprint or {}).get("appId"),
-            "identity": (found.identity or {}).get("id"),
-        }
-        for key, found in state.found.items()
-    }
+def sender(
+    ask: synchronization.Ask, record: Callable[[dict], None], now: datetime
+) -> Callable[[dict, str, str, dict | None], dict]:
+    """Sends one planned change, recording the request and what Entra answered. A refused
+    request stops the run at once. Nothing is tried again, because a write that timed out may
+    still have happened; the next plan shows what remains."""
 
     def done(change: dict, method: str, path: str, body: dict | None) -> dict:
         entry = {**change, "at": now.isoformat()}
@@ -303,6 +321,23 @@ def apply(
             ) from None
         record({**entry, "status": "done"})
         return answer
+
+    return done
+
+
+def apply(
+    ask: synchronization.Ask, state: State, record: Callable[[dict], None], now: datetime
+) -> None:
+    """Make every change in the plan, as idac-agent."""
+    made = {
+        key: {
+            "blueprint": (found.blueprint or {}).get("id"),
+            "app": (found.blueprint or {}).get("appId"),
+            "identity": (found.identity or {}).get("id"),
+        }
+        for key, found in state.found.items()
+    }
+    done = sender(ask, record, now)
 
     for change in state.changes:
         action, ids = change["action"], made[change["key"]]
@@ -343,3 +378,100 @@ def apply(
             done(change, "DELETE", f"{identity}/sponsors/{change['id']}/$ref", None)
         else:  # enable or disable
             done(change, "PATCH", identity, {"accountEnabled": action == "enable"})
+
+
+# The test tool's role, which idac-consent gives each agent identity.
+
+
+@dataclass(frozen=True)
+class Grants:
+    """Each agent identity's roles on applications, as the consent job sees them."""
+
+    identities: dict[str, str | None]  # Each agent identity's object ID, or None until it is made
+    resource: str | None  # The tool's enterprise application, or None until it is made
+    role: str  # The ID of the tool's role
+    changes: list[dict]
+
+    def bound(self, planned: dict | None = None) -> dict[str, str]:
+        """The agent identity and the tool's enterprise application each agent's changes go to,
+        under "agent:<key>". One this release makes after the plan is written as "", and given
+        planned, what the plan recorded, the approval covers whichever object is found now."""
+        found = {}
+        for key in sorted({c["key"] for c in self.changes}):
+            ids = [self.identities.get(key) or "", self.resource or ""]
+            was = (planned or {}).get(f"agent:{key}", "").split("/")
+            if len(was) == len(ids):  # Anything else cannot match, and the digest differs.
+                ids = ["" if old == "" else new for old, new in zip(was, ids, strict=True)]
+            found[f"agent:{key}"] = "/".join(ids)
+        return found
+
+    def digest(self, planned: dict | None = None) -> str:
+        return plan_rules.digest({"changes": self.changes, "objects": self.bound(planned)})
+
+
+def grant_state(
+    ask: synchronization.Ask,
+    repo: Repository,
+    environment: str,
+    agent_client: str,
+    resource: str | None,
+    today: date,
+) -> Grants:
+    """What to give and take away, so that each active agent's identity holds the tool's role and
+    nothing else, and a retiring or retired one holds nothing. resource is the tool's enterprise
+    application, or None if this release makes it."""
+    catalogue = repo.policies["agent-tools"]
+    role = packages.role_id(catalogue["application"], catalogue["role"])
+    identities: dict[str, str | None] = {}
+    todo = []
+    for key, want in wanted(repo, environment, today).items():
+        blueprint = blueprint_of(ask, key, agent_client)
+        identity = identity_of(ask, key, blueprint) if blueprint else None
+        identities[key] = identity["id"] if identity else None
+        active = repo.agents[key]["lifecycle"] == "active"
+        held = []
+        if identity:
+            path = f"servicePrincipals/{identity['id']}/appRoleAssignments"
+            held = listed(ask, f"{path}?$select=id,resourceId,appRoleId")
+
+        def the_role(item: dict) -> bool:
+            return item["resourceId"] == resource and item["appRoleId"] == role
+
+        # A new agent identity is made by the agent job, which runs before the consent job.
+        if active and not any(the_role(h) for h in held) and (identity or want["on"]):
+            todo.append({"action": "grant", "key": key, "role": catalogue["role"]})
+        for item in held:
+            if not (active and the_role(item)):
+                name = catalogue["role"] if the_role(item) else "a role the pipeline did not give"
+                todo.append(
+                    {
+                        "action": "revoke",
+                        "key": key,
+                        "role": name,
+                        "assignment": item["id"],
+                        "resource": item["resourceId"],
+                    }
+                )
+    return Grants(identities, resource, role, todo)
+
+
+def apply_grants(
+    ask: synchronization.Ask, granted: Grants, record: Callable[[dict], None], now: datetime
+) -> None:
+    """Give and take away the planned roles, as idac-consent."""
+    done = sender(ask, record, now)
+    for change in granted.changes:
+        if change["action"] == "revoke":
+            path = (
+                f"servicePrincipals/{change['resource']}/appRoleAssignedTo/{change['assignment']}"
+            )
+            done(change, "DELETE", path, None)
+            continue
+        identity = granted.identities.get(change["key"])
+        if not identity or not granted.resource:
+            raise AgentError(
+                f"{change['key']}: the agent identity or the tool's enterprise application is not "
+                "there yet, so the role cannot be given"
+            )
+        body = {"principalId": identity, "resourceId": granted.resource, "appRoleId": granted.role}
+        done(change, "POST", f"servicePrincipals/{granted.resource}/appRoleAssignedTo", body)

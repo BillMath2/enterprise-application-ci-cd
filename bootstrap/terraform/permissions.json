@@ -10,6 +10,7 @@
   },
   "withAgent": {
     "read": ["AgentIdentityBlueprint.Read.All", "AgentIdentityBlueprintPrincipal.Read.All", "AgentIdentity.Read.All"],
+    "consent": ["AgentIdentityBlueprint.Read.All", "AgentIdentity.Read.All"],
     "agent": [
       "AgentIdentityBlueprint.Create",
       "AgentIdentityBlueprint.Read.All",

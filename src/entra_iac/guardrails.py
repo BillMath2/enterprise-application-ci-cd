@@ -648,7 +648,20 @@ def check_agents(repo: Repository) -> list[Problem]:
     only tools the test tool offers, for data no more sensitive than its own classification. A
     tenant has an agent only once its environment file records idac-agent, from Phase 10."""
     problems = []
-    tools = repo.policies.get("agent-tools", {}).get("tools", {})
+    catalogue = repo.policies.get("agent-tools", {})
+    tools = catalogue.get("tools", {})
+    # The tool's own application comes with Phase 10's tenant work, before any agent lists a
+    # tenant.
+    if any(agent["environments"] for agent in repo.agents.values()) and catalogue:
+        app = repo.applications.get(catalogue["application"])
+        if app is None or catalogue["role"] not in app.get("applicationRoles", []):
+            problems.append(
+                Problem(
+                    "policies/agent-tools.json",
+                    f"an agent lists a tenant, so {catalogue['application']} must be an "
+                    f"application file with {catalogue['role']} in its applicationRoles",
+                )
+            )
     for name, agent in sorted(repo.agents.items()):
         path = f"{AGENTS}/{name}.json"
         if agent["key"] != name:
