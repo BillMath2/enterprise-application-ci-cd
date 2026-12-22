@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The test tool's actions",
+  "description": "Every action the test tool offers an agent. The tool enforces these rules itself, so nothing an agent sends can change them.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "tools"
+  ],
+  "properties": {
+    "tools": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[a-z]+(?:\\.[a-z]+)+$": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "description",
+            "data",
+            "needsApproval"
+          ],
+          "properties": {
+            "description": {
+              "type": "string",
+              "minLength": 10
+            },
+            "data": {
+              "description": "The most sensitive data the action reads or changes.",
+              "enum": [
+                "public",
+                "internal",
+                "confidential"
+              ]
+            },
+            "needsApproval": {
+              "type": "boolean",
+              "description": "A person approves each call before the tool carries it out."
+            }
+          }
+        }
+      }
+    }
+  }
+}

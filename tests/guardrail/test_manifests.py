@@ -1088,3 +1088,59 @@ def test_leaving_retired_is_only_by_restoring_and_the_file_stays(sandbox, root, 
         "applications/service-desk-scim.json: a retired application's file stays as its record"
         in (compared())
     )
+
+
+# AI agents, from Phase 10
+
+AGENT = "agents/ai-agent.json"
+AGENT_CLIENT = "00000000-0000-0000-0000-0000000000a6"
+
+
+def add_agent(sandbox, **changed):
+    """The real agent file, in Dev, once Dev records idac-agent."""
+    sandbox.edit("environments/dev.json", lambda e: e["clientIds"].update(agent=AGENT_CLIENT))
+    sandbox.edit(AGENT, lambda a: a.update({"environments": ["dev"], **changed}))
+
+
+def test_an_agent_dev_records_everything_for_passes(sandbox):
+    add_agent(sandbox)
+    assert sandbox.problems() == []
+
+
+@pytest.mark.parametrize(
+    ("changed", "reason"),
+    [
+        ({"tools": ["tickets.read", "tickets.delete"]}, "tickets.delete is not a tool in"),
+        # accounts.read handles confidential data, and the agent is classified internal.
+        (
+            {"tools": ["accounts.read"]},
+            "accounts.read handles confidential data, more than internal",
+        ),
+        ({"reviewBy": "2027-05-01"}, "reviewBy must be on or before expires"),
+        ({"sponsor": "synced"}, "dev has no synced account in its environment file"),
+        ({"environments": ["dev", "test"]}, "test records no idac-agent in its environment file"),
+        ({"key": "other"}, 'key "other" must match the file name'),
+        ({"lifecycle": "retiring"}, "retiring is not applied until Phase 9's tenant work starts"),
+    ],
+)
+def test_agent_rules(sandbox, changed, reason):
+    add_agent(sandbox, **changed)
+    expect(sandbox, f"{AGENT}: {reason}")
+
+
+def test_an_agent_cannot_take_an_applications_key(sandbox):
+    agent = repository.load(sandbox.root)[0].agents["ai-agent"]
+    sandbox.add("agents/service-desk.json", {**agent, "key": "service-desk"})
+    expect(sandbox, "agents/service-desk.json: service-desk is an application's key, or reserved")
+
+
+@pytest.mark.parametrize("field", ["sponsor", "expires", "reviewBy", "tools", "dataClassification"])
+def test_an_agent_needs_a_sponsor_an_expiry_a_review_tools_and_a_classification(sandbox, field):
+    sandbox.edit(AGENT, lambda a: a.pop(field))
+    expect(sandbox, f"'{field}' is a required property")
+
+
+@pytest.mark.parametrize("value", ["2027-02-30", "30/04/2027", "2027-4-30", ""])
+def test_an_expiry_is_a_real_date(sandbox, value):
+    sandbox.edit(AGENT, lambda a: a.update(expires=value))
+    expect(sandbox, f"{AGENT}: expires:")

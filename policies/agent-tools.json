@@ -1,0 +1,24 @@
+{
+  "tools": {
+    "tickets.read": {
+      "description": "List the sample service desk's open tickets, and read one",
+      "data": "internal",
+      "needsApproval": false
+    },
+    "tickets.comment": {
+      "description": "Add a comment to a ticket",
+      "data": "internal",
+      "needsApproval": false
+    },
+    "tickets.close": {
+      "description": "Close a ticket",
+      "data": "internal",
+      "needsApproval": true
+    },
+    "accounts.read": {
+      "description": "List the accounts Entra provisioned into the sample app",
+      "data": "confidential",
+      "needsApproval": false
+    }
+  }
+}

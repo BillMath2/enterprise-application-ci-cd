@@ -11,7 +11,7 @@ Phase 9 retires an application in two ordinary releases, driven by the `lifecycl
 | 1 | [Decisions made with the engineer](#1-decisions-made-with-the-engineer) | Ongoing |
 | 2 | [Retiring](#2-retiring) | ✅ Merged on December 22, 2026. No application is retiring |
 | 3 | [Retired, and coming back](#3-retired-and-coming-back) | ✅ Merged on December 22, 2026. No application is retired |
-| 4 | [Access packages](#4-access-packages) | 🔧 In review in pull request 80. No tenant has a package yet |
+| 4 | [Access packages](#4-access-packages) | ✅ Merged on December 22, 2026. No tenant has a package yet |
 | 5 | [Still to do](#5-still-to-do) | ⏳ |
 | 6 | [Problems found, and how they were fixed](#6-problems-found-and-how-they-were-fixed) | None yet |
 | 7 | [Done when, and where it stands](#7-done-when-and-where-it-stands) | ⏳ |
@@ -118,7 +118,7 @@ These steps are checked against the admin center when Dev's restore is done.
 
 ## 4. Access packages
 
-🔧 **In review** in pull request 80. No tenant has a package yet.
+✅ **Merged on December 22, 2026** (pull request 80). No tenant has a package yet.
 
 **While an application is retiring,** each access package that grants one of its roles closes. In each tenant, the release:
 

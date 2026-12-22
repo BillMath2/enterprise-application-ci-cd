@@ -1,0 +1,16 @@
+{
+  "key": "ai-agent",
+  "purpose": "Reads the sample service desk's open tickets and comments on them. It closes one only when a person approves",
+  "sponsor": "admin",
+  "technicalOwner": "identity-team",
+  "dataClassification": "internal",
+  "tools": [
+    "tickets.read",
+    "tickets.comment",
+    "tickets.close"
+  ],
+  "reviewBy": "2027-03-31",
+  "expires": "2027-04-30",
+  "lifecycle": "active",
+  "environments": []
+}
