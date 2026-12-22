@@ -39,6 +39,8 @@ jobs:
       consent_targets: ${{ steps.plan.outputs.consent_targets }}
       policy_changes: ${{ steps.plan.outputs.policy_changes }}
       policy_digest: ${{ steps.plan.outputs.policy_digest }}
+      agent_changes: ${{ steps.plan.outputs.agent_changes }}
+      agent_digest: ${{ steps.plan.outputs.agent_digest }}
       planned_at: ${{ steps.plan.outputs.planned_at }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -132,9 +134,37 @@ jobs:
           POLICY_DIGEST: ${{ needs.plan.outputs.policy_digest }}
           PLANNED_AT: ${{ needs.plan.outputs.planned_at }}
 
+  # AI agents' identities in Agent ID, from Phase 10, after deploy. It runs only when the plan
+  # has changes for it, which it can have only in a tenant an agent file lists, and needs an
+  # approval in Prod.
+  agent:
+    needs: [plan, deploy]
+    if: >-
+      !cancelled() && needs.plan.outputs.agent_changes == 'true' &&
+      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: ${{ inputs.environment }}-agent
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # Needed to compare this commit with earlier releases.
+      - uses: ./.github/actions/setup
+      - run: python -m entra_iac pipeline agent "$TARGET"
+        env:
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          STATE_STORAGE_ACCOUNT: ${{ vars.STATE_STORAGE_ACCOUNT }}
+          AGENT_DIGEST: ${{ needs.plan.outputs.agent_digest }}
+          PLANNED_AT: ${{ needs.plan.outputs.planned_at }}
+
   # Always runs, because GitHub counts a skipped job as a success.
   verify:
-    needs: [plan, deploy, consent, policy]
+    needs: [plan, deploy, consent, policy, agent]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -163,6 +193,8 @@ jobs:
           CONSENT_CHANGES: ${{ needs.plan.outputs.consent_changes }}
           POLICY_RESULT: ${{ needs.policy.result }}
           POLICY_CHANGES: ${{ needs.plan.outputs.policy_changes }}
+          AGENT_RESULT: ${{ needs.agent.result }}
+          AGENT_CHANGES: ${{ needs.plan.outputs.agent_changes }}
 
   # Each application's own checks. No GitHub environment and no id-token permission, so
   # nothing here can sign in to any tenant: a check reaches its application from outside.

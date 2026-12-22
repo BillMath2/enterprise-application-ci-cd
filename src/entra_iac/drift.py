@@ -17,7 +17,16 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-from entra_iac import grants, packages, plan_rules, repository, saml, signin, synchronization
+from entra_iac import (
+    agents,
+    grants,
+    packages,
+    plan_rules,
+    repository,
+    saml,
+    signin,
+    synchronization,
+)
 from entra_iac.pipeline import (
     GRAPH,
     Job,
@@ -255,6 +264,23 @@ def packaged(job: Job) -> list[Finding]:
     ]
 
 
+def agented(job: Job) -> list[Finding]:
+    """Phase 10: each AI agent's objects. An identity that is on when its file says it should be
+    off, because it expired or is retiring, is critical."""
+    state = job.agent_state()
+    return [
+        Finding(
+            "agents",
+            c["key"],
+            agents.summary(c),
+            CRITICAL if c["action"] == "disable" else HIGH,
+            job.repo.agents[c["key"]]["technicalOwner"],
+            c,
+        )
+        for c in (state.changes if state else [])
+    ]
+
+
 # What the pipeline does not manage. Terraform cannot report it: it sees only what it made.
 
 GITHUB = "https://token.actions.githubusercontent.com"
@@ -294,6 +320,9 @@ def short_name(job: Job, object_id: str | None) -> str:
 def outside_applications(job: Job) -> list[Finding]:
     managed = {plan_rules.KEY_PREFIX + key for key in job.repo.applications}
     own = set(job.manifest["clientIds"].values())
+    # Phase 10: an agent's blueprint is an application, which the agents part checks.
+    if state := job.agent_state():
+        own |= {f.blueprint["appId"] for f in state.found.values() if f.blueprint}
     expected = known(job, "application")
     return [
         Finding(
@@ -402,6 +431,8 @@ def graph_grants(job: Job) -> list[Finding]:
         wanted = set(given["identities"].get(name, []))
         if "catalogId" in job.manifest:
             wanted |= set(given["withCatalog"].get(name, []))
+        if "agent" in job.manifest["clientIds"]:
+            wanted |= set(given["withAgent"].get(name, []))
         enterprise = ask("GET", f"servicePrincipals(appId='{client}')?$select=id")
         identities[enterprise["id"]] = (f"idac-{name}", wanted)
     names = {role: name for name, role in graph.roles.items()}
@@ -493,6 +524,7 @@ PARTS: dict[str, Callable[[Job], list[Finding]]] = {
     "provisioning": provisioning,
     "grants": granted,
     "packages": packaged,
+    "agents": agented,
     "outside-applications": outside_applications,
     "outside-policies": outside_policies,
     "pipeline-identities": pipeline_identities,

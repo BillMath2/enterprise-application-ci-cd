@@ -7,7 +7,12 @@ locals {
   permissions = jsondecode(file("${path.module}/permissions.json"))
 
   # Add an identity or permission only when a phase needs it.
-  identities = {
+  identities = merge(
+    local.always,
+    { for name, identity in local.with_agent : name => identity if var.has_agent },
+  )
+
+  always = {
     read = {
       purpose            = "Plans, verification, and drift. Cannot change anything."
       github_environment = "${var.environment}-read"
@@ -16,9 +21,12 @@ locals {
       # Policy.Read.All, from Phase 6, reads Conditional Access policies and asks What If.
       # EntitlementManagement.Read.All, from Phase 7, reads the access packages, but only once the
       # tenant records the catalog an administrator made for them.
+      # The Agent ID read permissions, from Phase 10, read the agent's objects, but only once the
+      # tenant has an agent.
       graph_permissions = concat(
         local.permissions.identities.read,
-        var.has_catalog ? local.permissions.withCatalog.read : []
+        var.has_catalog ? local.permissions.withCatalog.read : [],
+        var.has_agent ? local.permissions.withAgent.read : []
       )
       containers = {
         state-deploy = "Storage Blob Data Reader"
@@ -56,6 +64,23 @@ locals {
         # The applications' IDs, for policies that name an application.
         state-deploy = "Storage Blob Data Reader"
         evidence     = "Storage Blob Data Contributor"
+      }
+    }
+  }
+
+  # From Phase 10, only in a tenant with an AI agent. It makes the agent's blueprint, the
+  # blueprint's principal and federated credential, and the agent identity, and it changes the
+  # agent identity's sponsor and turns it on or off. Entra makes it the owner of what it creates.
+  # AgentIdentity.ReadWrite.All is the only permission Graph lists for changing a sponsor. It
+  # cannot delete a blueprint: an administrator does that. Its environment needs an approval in
+  # Prod.
+  with_agent = {
+    agent = {
+      purpose            = "AI agents' identities in Microsoft Entra Agent ID."
+      github_environment = "${var.environment}-agent"
+      graph_permissions  = local.permissions.withAgent.agent
+      containers = {
+        evidence = "Storage Blob Data Contributor"
       }
     }
   }

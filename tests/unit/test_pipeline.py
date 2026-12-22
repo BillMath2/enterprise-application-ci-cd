@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from entra_iac import grants, packages, pipeline, plan_rules, repository, synchronization
+from entra_iac import agents, grants, packages, pipeline, plan_rules, repository, synchronization
 from entra_iac.bootstrap import Result, Shell
 from entra_iac.pipeline import Job, PipelineError
 
@@ -36,6 +36,7 @@ CREATE = {
 
 
 EMERGENCY = "00000000-0000-0000-0000-0000000000e1"
+AGENT_CLIENT = "00000000-0000-0000-0000-0000000000a6"
 REPORT_ONLY = "enabledForReportingButNotEnforced"
 
 
@@ -111,6 +112,8 @@ def make(root, tmp_path, monkeypatch):
     dev = repo.environments["dev"]
     # Until the bootstrap records it, give the consent identity a stand-in client ID.
     dev["clientIds"].setdefault("consent", "00000000-0000-0000-0000-00000000c0c0")
+    # And idac-agent, from Phase 10, which the bootstrap makes only once a tenant has an agent.
+    dev["clientIds"].setdefault("agent", AGENT_CLIENT)
     dev.setdefault("groups", {"emergency": EMERGENCY})
     # The tests' own SAML certificate, whatever saml-demo's file lists today, so that a rollover
     # or an undo of that file does not break them.
@@ -182,6 +185,8 @@ def make(root, tmp_path, monkeypatch):
             ),
             "POLICY_RESULT": "skipped",
             "POLICY_CHANGES": "false",
+            "AGENT_RESULT": "skipped",
+            "AGENT_CHANGES": "false",
             **(env or {}),
         }
         job = Job(root, repo, "dev", identity, values, FakeShell(list(changes), **shell), NOW)
@@ -191,7 +196,12 @@ def make(root, tmp_path, monkeypatch):
     return build
 
 
-NO_POLICIES = {"POLICY_RESULT": "skipped", "POLICY_CHANGES": "false"}
+NO_POLICIES = {
+    "POLICY_RESULT": "skipped",
+    "POLICY_CHANGES": "false",
+    "AGENT_RESULT": "skipped",
+    "AGENT_CHANGES": "false",
+}
 
 
 def output(tmp_path):
@@ -1316,6 +1326,7 @@ def test_verify_needs_the_policy_job_to_have_done_its_part(result, changes, pass
     env = {"PLAN_RESULT": "success", "DEPLOY_RESULT": "skipped", "DEPLOY_CHANGES": "false"}
     env |= {"CONSENT_RESULT": "skipped", "CONSENT_CHANGES": "false"}
     env |= {"POLICY_RESULT": result, "POLICY_CHANGES": changes}
+    env |= {"AGENT_RESULT": "skipped", "AGENT_CHANGES": "false"}
     assert (pipeline.jobs_problem(env) is None) is passes
 
 
@@ -1602,3 +1613,133 @@ def test_a_tenant_with_a_catalog_reads_it_once_its_package_files_have_gone(make,
     job.manifest["catalogId"] = "catalog"
     assert job.package_state() is PACKAGES_DONE
     assert seen[0][-1] == {"service-desk-scim": "s3", "service-desk": "s1"}
+
+
+# AI agents, from Phase 10
+
+WANT = {"sponsor": "admin", "on": True, "why": "active"}
+MAKE_BLUEPRINT = [{"action": "create-blueprint", "key": "ai-agent", "sponsor": "admin", "id": "u"}]
+AGENT_TODO = agents.State({"ai-agent": WANT}, {"ai-agent": agents.NOTHING}, MAKE_BLUEPRINT)
+AGENT_DONE = agents.State({"ai-agent": WANT}, {"ai-agent": agents.NOTHING}, [])
+
+
+def agent_answers(monkeypatch, *states):
+    """Job.agent_state gives each state in turn, and the last one repeats. Returns what
+    agents.apply was asked to change."""
+    answers, made = list(states), []
+    monkeypatch.setattr(
+        Job, "agent_state", lambda self: answers.pop(0) if len(answers) > 1 else answers[0]
+    )
+    monkeypatch.setattr(Job, "graph", lambda self: "ask")
+
+    def apply(ask, state, record, now):
+        made.append(state.changes)
+        record({**state.changes[0], "status": "done"})
+
+    monkeypatch.setattr(pipeline.agents, "apply", apply)
+    return made
+
+
+def test_a_tenant_no_agent_lists_never_reads_agent_id(make, monkeypatch, tmp_path):
+    monkeypatch.setattr(pipeline.signin, "github_token", lambda env: pytest.fail("signed in"))
+    job, saved = make("read")
+    assert job.agent_state() is None
+    pipeline.plan(job)
+    result = output(tmp_path)
+    assert (result["agent_changes"], result["agent_digest"]) == ("false", "")
+    assert "plans/1-1/agent.json" not in saved.saved
+
+
+def test_agents_are_read_with_this_repositorys_github_name_and_idac_agent(make, monkeypatch):
+    claims = base64.urlsafe_b64encode(
+        json.dumps({"sub": "repo:o@1/r@2:environment:dev-read"}).encode()
+    )
+    monkeypatch.setattr(pipeline.signin, "github_token", lambda env: f"h.{claims.decode()}.s")
+    seen = []
+    monkeypatch.setattr(pipeline.agents, "read_state", lambda *a: seen.append(a) or AGENT_DONE)
+    job, _ = make("read")
+    job.repo.agents["ai-agent"]["environments"] = ["dev"]
+    assert job.agent_state() is AGENT_DONE
+    assert seen[0][2:] == ("dev", "repo:o@1/r@2", AGENT_CLIENT, NOW.date())
+
+
+def test_plan_covers_agents_in_their_own_approval(make, monkeypatch, tmp_path, capsys):
+    agent_answers(monkeypatch, AGENT_TODO)
+    job, saved = make("read", changes=())
+    pipeline.plan(job)
+    result, record = output(tmp_path), saved.saved["plans/1-1/agent.json"]
+    assert result["agent_changes"] == "true"
+    assert result["agent_digest"] == record["digest"] == AGENT_TODO.digest
+    assert record["changes"] == MAKE_BLUEPRINT
+    assert record["objects"] == {"ai-agent": {"blueprint": "", "identity": ""}}
+    assert "create-blueprint ai-agent, sponsor admin" in capsys.readouterr().out
+
+
+def test_the_agent_job_makes_the_changes_and_confirms_them(make, monkeypatch, capsys):
+    made = agent_answers(monkeypatch, AGENT_TODO, AGENT_DONE)
+    job, saved = make("agent", env={"AGENT_DIGEST": AGENT_TODO.digest})
+    pipeline.agent(job)
+    assert made == [MAKE_BLUEPRINT]
+    record = f"agents/{NEW}/1-1"
+    assert saved.saved[f"{record}/started.json"]["changes"] == 1
+    assert saved.saved[f"{record}/journal.json"] == [{**MAKE_BLUEPRINT[0], "status": "done"}]
+    assert f"{record}/finished.json" in saved.saved
+    assert "create-blueprint ai-agent" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("states", "env"),
+    [
+        ((replace(AGENT_TODO, changes=[{**MAKE_BLUEPRINT[0], "sponsor": "test1"}]),), {}),
+        ((AGENT_TODO,), {"AGENT_DIGEST": "other"}),
+        ((None,), {}),
+    ],
+)
+def test_the_agent_job_refuses_what_changed_after_the_plan(make, monkeypatch, states, env):
+    made = agent_answers(monkeypatch, *states)
+    job, saved = make("agent", env={"AGENT_DIGEST": AGENT_TODO.digest, **env})
+    with pytest.raises(PipelineError, match="changed after the plan"):
+        pipeline.agent(job)
+    assert made == []
+    assert saved.saved == {}
+
+
+def test_agent_changes_that_cannot_be_read_back_fail(make, monkeypatch, waits):
+    agent_answers(monkeypatch, AGENT_TODO)
+    job, saved = make("agent", env={"AGENT_DIGEST": AGENT_TODO.digest})
+    with pytest.raises(PipelineError, match="not confirmed: create-blueprint ai-agent"):
+        pipeline.agent(job)
+    assert len(waits) == pipeline.LOOKS - 1
+    assert f"agents/{NEW}/1-1/journal.json" in saved.saved
+    assert f"agents/{NEW}/1-1/finished.json" not in saved.saved
+
+
+def test_an_older_agent_run_cannot_follow_a_newer_one(make, monkeypatch):
+    agent_answers(monkeypatch, AGENT_TODO)
+    evidence = FakeEvidence(f"agents/{OLD}/1-1/started.json")
+    job, _ = make(
+        "agent", env={"AGENT_DIGEST": AGENT_TODO.digest}, evidence=evidence, ancestor=False
+    )
+    with pytest.raises(PipelineError, match="newer or unrelated"):
+        pipeline.agent(job)
+
+
+def test_verify_fails_while_agents_differ_from_the_files(make, monkeypatch, tmp_path):
+    graph(monkeypatch)
+    agent_answers(monkeypatch, AGENT_TODO)
+    job, _ = make("read", changes=(), existing=ALL)
+    with pytest.raises(PipelineError, match="agents differ from the files: create-blueprint"):
+        pipeline.verify(job)
+    assert output(tmp_path) == {}
+
+
+@pytest.mark.parametrize(
+    ("result", "changes", "passes"),
+    [("success", "true", True), ("skipped", "false", True), ("skipped", "true", False)],
+)
+def test_verify_needs_the_agent_job_to_have_done_its_part(result, changes, passes):
+    env = {"PLAN_RESULT": "success", "DEPLOY_RESULT": "skipped", "DEPLOY_CHANGES": "false"}
+    env |= {"CONSENT_RESULT": "skipped", "CONSENT_CHANGES": "false"}
+    env |= {"POLICY_RESULT": "skipped", "POLICY_CHANGES": "false"}
+    env |= {"AGENT_RESULT": result, "AGENT_CHANGES": changes}
+    assert (pipeline.jobs_problem(env) is None) is passes

@@ -2,7 +2,7 @@
 
 An administrator runs this once for each tenant, starting with Dev. The pipeline never runs it.
 
-It creates what the pipeline needs: private storage, four identities, the GitHub environments that are allowed to use them, and the sample app that Phase 3's checks call. The steps are the same for every tenant.
+It creates what the pipeline needs: private storage, four identities, the GitHub environments that are allowed to use them, and the sample app that Phase 3's checks call. From Phase 10, a tenant with an AI agent gets a fifth identity, `idac-agent`. The steps are the same for every tenant.
 
 ## Before you start
 
@@ -43,8 +43,13 @@ Finally, run the **Sign-in test** workflow on GitHub. It signs in as `idac-read`
 | `idac-deploy` | `Application.ReadWrite.OwnedBy`. From Phase 7, also the *Access package manager* role on the pipeline's catalog, given by hand | Changes deployment state; adds evidence |
 | `idac-consent` | `AppRoleAssignment.ReadWrite.All`, `DelegatedPermissionGrant.ReadWrite.All`, and `Application.Read.All` | Adds evidence |
 | `idac-policy` | `Policy.Read.All` and `Policy.ReadWrite.ConditionalAccess` | Changes policy state; reads deployment state; adds evidence |
+| `idac-agent`, from Phase 10 | `AgentIdentityBlueprint.Create`, `AgentIdentityBlueprintPrincipal.Create`, `AgentIdentity.ReadWrite.All`, `AgentIdentityBlueprint.Read.All`, and `AgentIdentityBlueprintPrincipal.Read.All`. Only in a tenant with an agent, where `idac-read` also gets `AgentIdentityBlueprint.Read.All`, `AgentIdentityBlueprintPrincipal.Read.All`, and `AgentIdentity.Read.All` | Adds evidence |
 
 None of them can open the bootstrap state. `idac-consent` can grant any permission, even to itself, so it is equivalent to a Global Administrator: its environment needs an approval in Test and Prod. `idac-policy` can change every Conditional Access policy and security defaults, so its environment needs an approval in Test and Prod too. Later phases add permissions here only when they need them. Each identity's Graph permissions are listed in `terraform/permissions.json`, which Phase 8's drift scan reads too, to report any other permission an identity holds.
+
+## The AI agent (Phase 10)
+
+A tenant gets `idac-agent` once `agents/ai-agent.json` lists it, or its environment file already records that identity. On a branch, add the tenant to the agent's file, then run `entra-iac bootstrap <env> identities` and `entra-iac bootstrap <env> github`, each as a preview and then with `--apply`. The first makes `idac-agent`, gives `idac-read` the three read permissions, and records `clientIds.agent`. The second makes the `<env>-agent` environment, which needs an approval in Prod. Commit both files in one pull request: CI accepts an agent in a tenant only once its environment file records `idac-agent`. The [Phase 10 guide](../docs/phases/phase-10-guide.md#3-the-agents-identity) has the rest.
 
 ## The catalog for access packages (Phase 7)
 

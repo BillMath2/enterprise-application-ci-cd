@@ -5,16 +5,22 @@ mock_provider "azuread" {
     defaults = {
       object_id = "00000000-0000-0000-0000-0000000000aa"
       app_role_ids = {
-        "Application.Read.All"                   = "00000000-0000-0000-0000-000000000001"
-        "Application.ReadWrite.OwnedBy"          = "00000000-0000-0000-0000-000000000002"
-        "Application.ReadWrite.All"              = "00000000-0000-0000-0000-000000000003"
-        "Directory.Read.All"                     = "00000000-0000-0000-0000-000000000004"
-        "AppRoleAssignment.ReadWrite.All"        = "00000000-0000-0000-0000-000000000005"
-        "DelegatedPermissionGrant.ReadWrite.All" = "00000000-0000-0000-0000-000000000006"
-        "Synchronization.Read.All"               = "00000000-0000-0000-0000-000000000007"
-        "Policy.Read.All"                        = "00000000-0000-0000-0000-000000000008"
-        "Policy.ReadWrite.ConditionalAccess"     = "00000000-0000-0000-0000-000000000009"
-        "EntitlementManagement.Read.All"         = "00000000-0000-0000-0000-00000000000a"
+        "Application.Read.All"                     = "00000000-0000-0000-0000-000000000001"
+        "Application.ReadWrite.OwnedBy"            = "00000000-0000-0000-0000-000000000002"
+        "Application.ReadWrite.All"                = "00000000-0000-0000-0000-000000000003"
+        "Directory.Read.All"                       = "00000000-0000-0000-0000-000000000004"
+        "AppRoleAssignment.ReadWrite.All"          = "00000000-0000-0000-0000-000000000005"
+        "DelegatedPermissionGrant.ReadWrite.All"   = "00000000-0000-0000-0000-000000000006"
+        "Synchronization.Read.All"                 = "00000000-0000-0000-0000-000000000007"
+        "Policy.Read.All"                          = "00000000-0000-0000-0000-000000000008"
+        "Policy.ReadWrite.ConditionalAccess"       = "00000000-0000-0000-0000-000000000009"
+        "EntitlementManagement.Read.All"           = "00000000-0000-0000-0000-00000000000a"
+        "AgentIdentityBlueprint.Create"            = "00000000-0000-0000-0000-0000000000b1"
+        "AgentIdentityBlueprint.Read.All"          = "00000000-0000-0000-0000-0000000000b2"
+        "AgentIdentityBlueprintPrincipal.Create"   = "00000000-0000-0000-0000-0000000000b3"
+        "AgentIdentityBlueprintPrincipal.Read.All" = "00000000-0000-0000-0000-0000000000b4"
+        "AgentIdentity.Read.All"                   = "00000000-0000-0000-0000-0000000000b5"
+        "AgentIdentity.ReadWrite.All"              = "00000000-0000-0000-0000-0000000000b6"
       }
     }
   }
@@ -98,6 +104,58 @@ run "a_catalog_lets_the_read_identity_read_access_packages" {
   assert {
     condition     = length(azuread_app_role_assignment.graph) == 11 && length(one(azuread_application.pipeline["read"].required_resource_access).resource_access) == 5
     error_message = "A catalog should change only what the read identity holds and asks for."
+  }
+}
+
+run "an_agent_adds_idac_agent_and_lets_the_read_identity_read_it" {
+  command = plan
+
+  variables {
+    has_agent = true
+  }
+
+  assert {
+    condition     = azuread_application_federated_identity_credential.github["agent"].subject == "repo:example@1/repository@2:environment:dev-agent"
+    error_message = "idac-agent should trust only the dev-agent environment."
+  }
+
+  assert {
+    condition = [for k in keys(azuread_app_role_assignment.graph) : k if startswith(k, "agent/")] == [
+      "agent/AgentIdentity.ReadWrite.All",
+      "agent/AgentIdentityBlueprint.Create",
+      "agent/AgentIdentityBlueprint.Read.All",
+      "agent/AgentIdentityBlueprintPrincipal.Create",
+      "agent/AgentIdentityBlueprintPrincipal.Read.All",
+    ]
+    error_message = "idac-agent has a permission it should not have."
+  }
+
+  assert {
+    condition = [for k in keys(azuread_app_role_assignment.graph) : k if startswith(k, "read/Agent")] == [
+      "read/AgentIdentity.Read.All",
+      "read/AgentIdentityBlueprint.Read.All",
+      "read/AgentIdentityBlueprintPrincipal.Read.All",
+    ]
+    error_message = "With an agent, the read identity should gain only the Agent ID read permissions."
+  }
+
+  assert {
+    condition     = [for k in keys(azurerm_role_assignment.storage) : k if startswith(k, "agent/")] == ["agent/evidence"]
+    error_message = "idac-agent should only add evidence."
+  }
+
+  assert {
+    condition     = length(azuread_app_role_assignment.graph) == 18 && azuread_application.pipeline["agent"].owners == null
+    error_message = "An agent should add only idac-agent's five permissions and idac-read's three, and no owner."
+  }
+}
+
+run "without_an_agent_there_is_no_idac_agent" {
+  command = plan
+
+  assert {
+    condition     = !contains(keys(azuread_application.pipeline), "agent") && length([for k in keys(azuread_app_role_assignment.graph) : k if strcontains(k, "Agent")]) == 0
+    error_message = "A tenant without an agent should have no idac-agent and no Agent ID permission."
   }
 }
 
