@@ -59,10 +59,15 @@ def action(change: dict) -> str:
     return change["actions"][0]
 
 
+def changed_fields(change: dict) -> list[str]:
+    """The names of the fields a change sets to something else, never their values."""
+    before, after = change["before"] or {}, change["after"] or {}
+    return sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+
+
 def summary(change: dict) -> str:
     """Safe for a public log: the resource, the action, and field names, but never values."""
-    before, after = change["before"] or {}, change["after"] or {}
-    fields = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+    fields = changed_fields(change)
     detail = f" ({', '.join(fields)})" if action(change) in ("update", "adopt") and fields else ""
     return f"{action(change)} {change['address']}{detail}"
 

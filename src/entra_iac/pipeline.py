@@ -831,22 +831,9 @@ def visible_applications(job: Job, keys: set[str]) -> list[dict]:
     return found
 
 
-def verify(job: Job) -> None:
-    if problem := jobs_problem(job.env):
-        raise PipelineError(problem)
-    if left := job.make_plan():
-        raise PipelineError("changes remain: " + "; ".join(plan_rules.summary(c) for c in left))
-    policies = replace(job, stack="policy")
-    if left := policies.make_plan():
-        raise PipelineError("changes remain: " + "; ".join(policy_lines(left)))
-    if pending := job.sign_on_changes():
-        raise PipelineError("changes remain: " + "; ".join(saml.summary(c) for c in pending))
-    provisioning, wrong, provisioned = job.provisioning()
-    refuse_provisioning(wrong)
-    if provisioning:
-        raise PipelineError(
-            "changes remain: " + "; ".join(synchronization.summary(c) for c in provisioning)
-        )
+def check_applications(job: Job) -> tuple[list[tuple[str, str]], list[str], dict[str, dict]]:
+    """Each active application as verify and the drift scan expect it: every problem, as its key
+    and the reason; the lines to report; and the IDs of each application found as it should be."""
     signing = saml.wanted(job.repo)
     outputs = job.outputs() if signing else {}
     expected = {key for key, app in job.repo.applications.items() if app["lifecycle"] == "active"}
@@ -860,7 +847,7 @@ def verify(job: Job) -> None:
     for key in sorted(expected):
         matches = [a for a in found if a.get("notes") == plan_rules.KEY_PREFIX + key]
         if len(matches) != 1:
-            problems.append(f"{key}: expected one application, found {len(matches)}")
+            problems.append((key, f"expected one application, found {len(matches)}"))
             continue
         item = matches[0]["id"]
         settings = job.repo.applications[key]["environments"][job.environment]
@@ -892,7 +879,7 @@ def verify(job: Job) -> None:
                 warnings, expired = saml.expiry(signing[key], job.now.date())
                 wrong += expired
                 lines += [f"{key}: warning: {w}" for w in warnings]
-        problems += [f"{key}: {reason}" for reason in wrong]
+        problems += [(key, reason) for reason in wrong]
         if not wrong:
             lines.append(
                 f"{key}: exists once, with no secrets and only the pipeline as owner; "
@@ -910,6 +897,28 @@ def verify(job: Job) -> None:
             # The same application has different IDs in each tenant. These are not secret.
             lines.append(f"{key}: application {item}, client {client}, enterprise {sp['id']}")
             ids[key] = {"application": item, "client": client, "enterprise": sp["id"]}
+    return problems, lines, ids
+
+
+def verify(job: Job) -> None:
+    if problem := jobs_problem(job.env):
+        raise PipelineError(problem)
+    if left := job.make_plan():
+        raise PipelineError("changes remain: " + "; ".join(plan_rules.summary(c) for c in left))
+    policies = replace(job, stack="policy")
+    if left := policies.make_plan():
+        raise PipelineError("changes remain: " + "; ".join(policy_lines(left)))
+    if pending := job.sign_on_changes():
+        raise PipelineError("changes remain: " + "; ".join(saml.summary(c) for c in pending))
+    provisioning, wrong, provisioned = job.provisioning()
+    refuse_provisioning(wrong)
+    if provisioning:
+        raise PipelineError(
+            "changes remain: " + "; ".join(synchronization.summary(c) for c in provisioning)
+        )
+    wrong_applications, lines, ids = check_applications(job)
+    problems = [f"{key}: {reason}" for key, reason in wrong_applications]
+    expected = {key for key, app in job.repo.applications.items() if app["lifecycle"] == "active"}
     # Only reading the grants back proves them, including that a revoked one is gone.
     state = job.grant_state()
     if state.changes:
