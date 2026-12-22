@@ -9,7 +9,12 @@ holds, plans the changes, and makes them.
 every call made here. It cannot add an application to the catalog: an administrator does that.
 
 The deploy job calls it, and plan and verify read with it, only in a tenant that a package file
-lists. No file lists one until Phase 7's tenant work starts.
+lists, or whose environment file records a catalog. No file lists one until Phase 7's tenant work
+starts.
+
+From Phase 9, a package that grants a role on a retiring application closes: nobody can ask for
+it, each pending request is cancelled, and each assignment ends. A package that no file gives the
+tenant any more, such as one for a retired application, is deleted once it is empty.
 
 Logs are public, so every message here names keys, roles, and account names such as test1, never
 an object ID or a person.
@@ -59,8 +64,13 @@ REQUESTOR_SETTINGS = {
     "enableOnBehalfRequestorsToRemoveAccess": False,
     "onBehalfRequestors": [],
 }
+# A closed package's policy, from Phase 9: nobody can ask for it any more.
+CLOSED_SETTINGS = {**REQUESTOR_SETTINGS, "enableTargetsToSelfAddAccess": False}
+# A request in one of these states is still waiting, and can be cancelled.
+PENDING = ("submitted", "pendingApproval", "scheduled")
 # The order changes are made in: a package exists before its roles and policy, and both
-# packages exist before either can exclude the other.
+# packages exist before either can exclude the other. A package closes before its requests are
+# cancelled and its assignments end, and it is deleted last, after its policy.
 ORDER = (
     "create",
     "update",
@@ -68,8 +78,12 @@ ORDER = (
     "remove-role",
     "create-policy",
     "update-policy",
+    "cancel-request",
+    "end-assignment",
     "add-incompatible",
     "remove-incompatible",
+    "delete-policy",
+    "delete",
 )
 # An account that a file does not name, or anything else the pipeline does not write.
 OTHER = "?"
@@ -150,6 +164,11 @@ def wanted(repo: Repository, environment: str) -> dict[str, dict]:
                 },
             },
             "incompatibleWith": sorted(package.get("incompatibleWith", [])),
+            # Phase 9: it closes while an application it grants a role on is retiring.
+            "closing": any(
+                repo.applications.get(r["application"], {}).get("lifecycle") == "retiring"
+                for r in package["roles"]
+            ),
         }
     return result
 
@@ -263,11 +282,29 @@ def settings_of(policy: dict, names: dict[str, str]) -> dict:
 
 
 def plan(
-    wanted_now: dict[str, dict], found: dict[str, Package], names: dict[str, str]
+    wanted_now: dict[str, dict],
+    found: dict[str, Package],
+    names: dict[str, str],
+    access: dict[str, tuple[list[dict], list[dict]]] | None = None,
 ) -> list[dict]:
-    """The changes to make, in the order they must be made, so that two equal plans match."""
+    """The changes to make, in the order they must be made, so that two equal plans match.
+    `access` holds, for each package that closes or goes, who holds it and who asked for it."""
     changes: list[dict] = []
     keys = {p.id: key for key, p in found.items()}
+    access = access or {}
+    for key in sorted(set(found) - set(wanted_now)):
+        held, asked = access.get(key, ([], []))
+        if held or asked:
+            raise PackageError(
+                f"{key}: no file gives this tenant the package, but {len(held)} hold it and "
+                f"{len(asked)} request(s) are waiting. It is deleted only once it is empty, so "
+                "it closes first, while its application is retiring"
+            )
+        for other in sorted(keys.get(i, OTHER) for i in found[key].incompatible):
+            changes.append({"key": key, "action": "remove-incompatible", "other": other})
+        for policy in found[key].policies:
+            changes.append({"key": key, "action": "delete-policy", "policy": policy["id"]})
+        changes.append({"key": key, "action": "delete"})
     for key, want in wanted_now.items():
         have = found.get(key)
         named = {"displayName": want["displayName"], "description": want["description"]}
@@ -282,9 +319,14 @@ def plan(
             changes.append({"key": key, "action": "add-role", "application": app, "role": role})
         for app, role in sorted(present - set(want["roles"])):
             changes.append({"key": key, "action": "remove-role", "application": app, "role": role})
-        policy = {**want["policy"], "requestorSettings": REQUESTOR_SETTINGS}
+        closing = want.get("closing", False)
+        settings = {**want["policy"], "closed": True} if closing else want["policy"]
+        policy = {
+            **want["policy"],
+            "requestorSettings": CLOSED_SETTINGS if closing else REQUESTOR_SETTINGS,
+        }
         if have is None or not have.policies:
-            changes.append({"key": key, "action": "create-policy", "settings": want["policy"]})
+            changes.append({"key": key, "action": "create-policy", "settings": settings})
         elif len(have.policies) > 1:
             raise PackageError(f"{key}: has more than one policy, and an administrator must decide")
         elif (current := settings_of(have.policies[0], names)) != policy:
@@ -294,9 +336,14 @@ def plan(
                     "key": key,
                     "action": "update-policy",
                     "fields": fields,
-                    "settings": want["policy"],
+                    "settings": settings,
                 }
             )
+        held, asked = access.get(key, ([], [])) if closing else ([], [])
+        for request in asked:
+            changes.append({"key": key, "action": "cancel-request", **request})
+        for assignment in held:
+            changes.append({"key": key, "action": "end-assignment", **assignment})
         excluded = {keys.get(i, OTHER) for i in have.incompatible} if have else set()
         if OTHER in excluded:
             raise PackageError(f"{key}: excludes a package the pipeline does not manage")
@@ -318,6 +365,8 @@ def describe(key: str, want: dict) -> str:
     )
     if want["incompatibleWith"]:
         line += f"; nobody may also hold {', '.join(want['incompatibleWith'])}"
+    if want.get("closing"):
+        line += "; closed, with nobody holding it, because an application in it is retiring"
     return line
 
 
@@ -327,6 +376,8 @@ def summary(change: dict) -> str:
         return f"{action} {key}: {change['application']} {change['role']}"
     if action in ("add-incompatible", "remove-incompatible"):
         return f"{action} {key}: {change['other']}"
+    if action in ("cancel-request", "end-assignment"):
+        return f"{action} {key}: {change['who']}"
     if "fields" in change:
         return f"{action} {key}: {', '.join(change['fields'])}"
     return f"{action} {key}"
@@ -368,8 +419,9 @@ def read_state(
     wanted_now = wanted(repo, environment)
     resources = read_catalog(token, catalog, enterprise)
     found = read_packages(token, catalog, repo, enterprise)
-    for key in sorted(set(found) - set(wanted_now)):
-        raise PackageError(f"{key}: no file gives this tenant the package, so it must be retired")
+    going = set(found) - set(wanted_now)
+    closing = {key for key, want in wanted_now.items() if want["closing"] and key in found}
+    access = {key: read_access(token, found[key].id, key, names) for key in sorted(going | closing)}
     for key, want in wanted_now.items():
         for app, role in want["roles"]:
             if app not in resources:
@@ -379,7 +431,28 @@ def read_state(
                     f"{key}: the catalog does not have {app}'s {role} role yet. A role must be "
                     "released before a package can grant it"
                 )
-    return State(catalog, resources, found, plan(wanted_now, found, names))
+    return State(catalog, resources, found, plan(wanted_now, found, names, access))
+
+
+def read_access(
+    token: str, package: str, key: str, names: dict[str, str]
+) -> tuple[list[dict], list[dict]]:
+    """Who holds a package now, and whose requests for it are still waiting, each by account
+    name. Read only for a package that closes or goes, from Phase 9."""
+    where = query(f"accessPackage/id eq '{package}'")
+    path = f"{EM}/assignments?$filter={where}&$expand=target"
+    held = [
+        {"assignment": a["id"], "who": names.get((a.get("target") or {}).get("objectId"), OTHER)}
+        for a in read_all(token, path, f"who holds {key}")
+        if a.get("state") == "delivered"
+    ]
+    path = f"{EM}/assignmentRequests?$filter={where}&$expand=requestor"
+    asked = [
+        {"request": r["id"], "who": names.get((r.get("requestor") or {}).get("objectId"), OTHER)}
+        for r in read_all(token, path, f"the requests for {key}")
+        if r.get("state") in PENDING and r.get("requestType") != "adminRemove"
+    ]
+    return held, asked
 
 
 def holders(token: str, state: State) -> set[tuple[str, str, str]]:
@@ -426,7 +499,7 @@ def policy_body(key: str, settings: dict, package: str, users: dict[str, str], s
         "allowedTargetScope": "specificDirectoryUsers",
         "specificAllowedTargets": single(settings["requestors"]),
         "expiration": {"type": "afterDuration", "duration": settings["expiresAfter"]},
-        "requestorSettings": REQUESTOR_SETTINGS,
+        "requestorSettings": CLOSED_SETTINGS if settings.get("closed") else REQUESTOR_SETTINGS,
         "requestApprovalSettings": {
             "isApprovalRequiredForAdd": True,
             "isApprovalRequiredForUpdate": False,
@@ -562,3 +635,13 @@ def apply(
             other = ids[change["other"]]
             path = f"{EM}/accessPackages/{ids[key]}/incompatibleAccessPackages/{other}/$ref"
             done(change, "DELETE", path, None, 204)
+        elif action == "cancel-request":
+            path = f"{EM}/assignmentRequests/{change['request']}/cancel"
+            done(change, "POST", path, None, 200)
+        elif action == "end-assignment":
+            body = {"requestType": "adminRemove", "assignment": {"id": change["assignment"]}}
+            done(change, "POST", f"{EM}/assignmentRequests", body, 201)
+        elif action == "delete-policy":
+            done(change, "DELETE", f"{EM}/assignmentPolicies/{change['policy']}", None, 204)
+        elif action == "delete":
+            done(change, "DELETE", f"{EM}/accessPackages/{ids[key]}", None, 204)

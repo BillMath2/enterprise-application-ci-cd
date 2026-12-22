@@ -150,8 +150,9 @@ def deleted(changes: list[dict]) -> dict[str, dict[str, str]]:
 def retirement_problems(job: Job, changes: list[dict], found: dict) -> list[str]:
     """Every reason not to delete what the plan deletes, checked as idac-read before anyone
     approves: only retired applications, one retirement at a time, the quarantine passed, the
-    pipeline the only owner, and nothing left that depends on it. Pending requests for its access
-    packages are checked with the packages, from the third piece of Phase 9."""
+    pipeline the only owner, and nothing left that depends on it. Its access packages, whose
+    files go with it, are deleted only once nobody holds them and no request is waiting: the
+    package code checks that in the same plan."""
     from entra_iac import guardrails  # guardrails is loaded first; this avoids a loop.
 
     going = deleted(changes)
