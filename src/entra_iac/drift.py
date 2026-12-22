@@ -15,7 +15,7 @@ import re
 import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from entra_iac import grants, packages, plan_rules, saml, signin, synchronization
@@ -81,6 +81,8 @@ class Finding:
     severity: str
     owner: str  # A team, never a person.
     detail: object = field(default=None, compare=False)  # Private: evidence only.
+    # The directory object it is about, so that the audit log can say who changed it last.
+    target: str | None = field(default=None, compare=False)
 
     def id(self, environment: str) -> str:
         """The same difference has the same ID in every scan, so its issue can be found again."""
@@ -146,6 +148,14 @@ def reason_severity(reason: str) -> str:
 # Each part of the scan. A part reads only, and returns what differs from the files.
 
 
+ENTERPRISE = "service_principal_object_id"
+
+
+def made(job: Job, key: str, which: str = ENTERPRISE) -> str | None:
+    """An application's object ID, or its enterprise application's, as the deploy stack made it."""
+    return (job.outputs().get(key) or {}).get(which)
+
+
 def deployed(job: Job) -> list[Finding]:
     return [
         Finding(
@@ -155,6 +165,7 @@ def deployed(job: Job) -> list[Finding]:
             terraform_severity(c),
             owner_of(job.repo, key_of(c)),
             c,
+            target=(c["before"] or {}).get("object_id"),
         )
         for c in job.make_plan()
     ]
@@ -163,7 +174,9 @@ def deployed(job: Job) -> list[Finding]:
 def policies(job: Job) -> list[Finding]:
     found = replace(job, stack="policy").make_plan()
     return [
-        Finding("policies", key_of(c), line, CRITICAL, PIPELINE_OWNER, c)
+        Finding(
+            "policies", key_of(c), line, CRITICAL, PIPELINE_OWNER, c, (c["before"] or {}).get("id")
+        )
         for c, line in zip(found, policy_lines(found), strict=True)
     ]
 
@@ -171,14 +184,29 @@ def policies(job: Job) -> list[Finding]:
 def applications(job: Job) -> list[Finding]:
     problems, _, _ = check_applications(job)
     return [
-        Finding("applications", key, f"{key}: {why}", reason_severity(why), owner_of(job.repo, key))
+        Finding(
+            "applications",
+            key,
+            f"{key}: {why}",
+            reason_severity(why),
+            owner_of(job.repo, key),
+            target=made(job, key, ENTERPRISE if "enterprise" in why else "object_id"),
+        )
         for key, why in problems
     ]
 
 
 def sign_on(job: Job) -> list[Finding]:
     return [
-        Finding("sign-on", c["key"], saml.summary(c), HIGH, owner_of(job.repo, c["key"]), c)
+        Finding(
+            "sign-on",
+            c["key"],
+            saml.summary(c),
+            HIGH,
+            owner_of(job.repo, c["key"]),
+            c,
+            made(job, c["key"]),
+        )
         for c in job.sign_on_changes()
     ]
 
@@ -193,12 +221,17 @@ def provisioning(job: Job) -> list[Finding]:
             HIGH,
             owner_of(job.repo, c["key"]),
             c,
+            made(job, c["key"]),
         )
         for c in todo
     ]
     for problem in problems:  # Each is "<key>: <reason>".
         key = problem.split(":", 1)[0]
-        found.append(Finding("provisioning", key, problem, HIGH, owner_of(job.repo, key)))
+        found.append(
+            Finding(
+                "provisioning", key, problem, HIGH, owner_of(job.repo, key), target=made(job, key)
+            )
+        )
     return found
 
 
@@ -213,6 +246,7 @@ def granted(job: Job) -> list[Finding]:
             CRITICAL if c["action"] == "revoke" else LOW,
             owner_of(job.repo, c["key"]),
             c,
+            made(job, c["key"]),
         )
         for c in job.grant_state().changes
     ]
@@ -281,6 +315,7 @@ def outside_applications(job: Job) -> list[Finding]:
             HIGH,
             PIPELINE_OWNER,
             app,
+            app["id"],
         )
         for app in job.applications()
         if app.get("notes") not in managed and app["appId"] not in own and app["id"] not in expected
@@ -304,10 +339,10 @@ def outside_policies(job: Job) -> list[Finding]:
             line = f"known policy {ref} is {policy['state']}, not {item['state']}"
         else:
             continue
-        found.append(Finding("outside-policies", ref, line, HIGH, PIPELINE_OWNER, policy))
+        found.append(Finding("outside-policies", ref, line, HIGH, PIPELINE_OWNER, policy, ref))
     for ref in sorted(set(expected) - seen):
         line = f"known policy {ref} no longer exists"
-        found.append(Finding("outside-policies", ref, line, LOW, PIPELINE_OWNER))
+        found.append(Finding("outside-policies", ref, line, LOW, PIPELINE_OWNER, target=ref))
     return found
 
 
@@ -321,7 +356,9 @@ def pipeline_identities(job: Job) -> list[Finding]:
     for name, client in sorted(job.manifest["clientIds"].items()):
         label = f"idac-{name}"
 
-        def finding(line: str, severity: str, detail: object = None, label: str = label) -> None:
+        def finding(
+            line: str, severity: str, detail: object, target: str, label: str = label
+        ) -> None:
             found.append(
                 Finding(
                     "pipeline-identities",
@@ -330,6 +367,7 @@ def pipeline_identities(job: Job) -> list[Finding]:
                     severity,
                     PIPELINE_OWNER,
                     detail,
+                    target,
                 )
             )
 
@@ -340,9 +378,9 @@ def pipeline_identities(job: Job) -> list[Finding]:
             ("enterprise application", enterprise, "servicePrincipals"),
         ):
             if item.get("passwordCredentials") or item.get("keyCredentials"):
-                finding(f"its {what} has a secret or certificate", CRITICAL, item)
-            if listed(ask, f"{kind}/{item['id']}/owners?$select=id"):
-                finding(f"its {what} has an owner", CRITICAL)
+                finding(f"its {what} has a secret or certificate", CRITICAL, item, item["id"])
+            if owners := listed(ask, f"{kind}/{item['id']}/owners?$select=id"):
+                finding(f"its {what} has an owner", CRITICAL, owners, item["id"])
         wanted = {
             "issuer": GITHUB,
             "subject": f"{prefix}:environment:{github_environment(name, job.environment)}",
@@ -351,9 +389,10 @@ def pipeline_identities(job: Job) -> list[Finding]:
         path = f"applications/{app['id']}/federatedIdentityCredentials"
         trusts = [{key: t.get(key) for key in wanted} for t in listed(ask, path)]
         if any(t != wanted for t in trusts):
-            finding("trusts something other than its own GitHub environment", CRITICAL, trusts)
+            line = "trusts something other than its own GitHub environment"
+            finding(line, CRITICAL, trusts, app["id"])
         if wanted not in trusts:
-            finding("does not trust its own GitHub environment", HIGH)
+            finding("does not trust its own GitHub environment", HIGH, trusts, app["id"])
     return found
 
 
@@ -387,7 +426,11 @@ def graph_grants(job: Job) -> list[Finding]:
 
     def finding(holder: str, line: str, severity: str) -> None:
         label = identities[holder][0] if holder in identities else holder
-        found.append(Finding("graph-grants", label, f"{label}: {line}", severity, PIPELINE_OWNER))
+        found.append(
+            Finding(
+                "graph-grants", label, f"{label}: {line}", severity, PIPELINE_OWNER, None, holder
+            )
+        )
 
     for holder, roles in sorted(held.items()):
         if holder in managed or holder in expected:
@@ -448,7 +491,8 @@ def access(job: Job) -> list[Finding]:
                 continue
             who = f"{item['principalType'].lower()} {short_name(job, item['principalId'])}"
             line = f"{key}: {who} holds {role} without an access package"
-            found.append(Finding("access", key, line, HIGH, owner_of(job.repo, key), item))
+            owner = owner_of(job.repo, key)
+            found.append(Finding("access", key, line, HIGH, owner, item, enterprise))
     return found
 
 
@@ -517,6 +561,77 @@ def scan(job: Job) -> Report:
     return result
 
 
+# Who made each change, from the directory audit log.
+
+AUDIT_PERMISSION = "AuditLog.Read.All"
+AUDIT_DAYS = 30  # The longest a tenant keeps its audit log, with P1 or P2. Free keeps 7.
+
+
+def reads_audit_log(job: Job) -> bool:
+    """Only once bootstrap/terraform/permissions.json gives idac-read the permission to."""
+    given = json.loads((job.root / PERMISSIONS).read_text(encoding="utf-8"))
+    return AUDIT_PERMISSION in given["identities"].get("read", [])
+
+
+def who_changed(job: Job, targets: set[str]) -> dict[str, str]:
+    """The last change the audit log records to each target: who made it, what, and when. It
+    reads every entry of the last AUDIT_DAYS, filtered only by date, which Graph documents,
+    and finds each target in them. A refusal leaves who unknown, and the scan still counts."""
+    if not targets:
+        return {}
+    if not reads_audit_log(job):
+        return dict.fromkeys(targets, f"not known: idac-read does not hold {AUDIT_PERMISSION} yet")
+    since = (job.now - timedelta(days=AUDIT_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    where = urllib.parse.quote(f"activityDateTime ge {since}")
+    try:
+        entries = listed(job.graph(), f"auditLogs/directoryAudits?$filter={where}")
+    except (PipelineError, RuntimeError, OSError) as error:
+        return dict.fromkeys(targets, f"not known: {error}")
+    latest: dict[str, dict] = {}
+    for entry in entries:
+        for resource in entry.get("targetResources") or []:
+            ref = resource.get("id")
+            if ref in targets and entry["activityDateTime"] > latest.get(ref, {}).get(
+                "activityDateTime", ""
+            ):
+                latest[ref] = entry
+    clients = {client: f"idac-{name}" for name, client in job.manifest["clientIds"].items()}
+
+    def who(entry: dict) -> str:
+        by = entry.get("initiatedBy") or {}
+        if user := (by.get("user") or {}).get("id"):
+            return short_name(job, user)
+        app = (by.get("app") or {}).get("appId")
+        return clients.get(app, f"application {app or '?'}")
+
+    return {
+        ref: (
+            f"{who(latest[ref])}: {latest[ref].get('activityDisplayName') or 'a change'}, "
+            f"on {latest[ref]['activityDateTime'][:10]}"
+            if ref in latest
+            else f"not found in the last {AUDIT_DAYS} days of the audit log"
+        )
+        for ref in targets
+    }
+
+
+# A scheduled scan that finds the one before it too long ago reports the gap.
+
+STAMP = "%Y%m%dT%H%M%SZ"
+MAX_GAP = timedelta(hours=26)  # A daily schedule, with time to spare.
+
+
+def missed_since(job: Job, prefix: str) -> str:
+    """On a scheduled run only: when the scan before this one ran, if that was too long ago."""
+    if job.env.get("GITHUB_EVENT_NAME") != "schedule":
+        return ""
+    stamps = sorted(name[len(prefix) :][:16] for name in job.evidence.names(prefix))
+    if not stamps:
+        return ""
+    last = datetime.strptime(stamps[-1], STAMP).replace(tzinfo=UTC)
+    return last.isoformat() if job.now - last > MAX_GAP else ""
+
+
 def lines(result: Report) -> list[str]:
     """Safe for a public log."""
     found = [
@@ -533,13 +648,25 @@ def lines(result: Report) -> list[str]:
 
 
 def run(root: Path, repo: Repository, environment: str, env=os.environ) -> int:
+    """Scan, save the report, and pass the findings on. This succeeds whenever the report was
+    saved, even for an incomplete scan: the issue job, which reports that, fails for it."""
     try:
         job = Job(root, repo, environment, "read", env)
         result = scan(job)
-        public = [f.public(environment) for f in result.findings]
+        prefix = f"drift/{environment}/"
+        missed = missed_since(job, prefix)
+        evidence = f"{prefix}{job.now.strftime(STAMP)}-{job.run}.json"
+        changed = who_changed(job, {f.target for f in result.findings if f.target})
+        public = [
+            {
+                **f.public(environment),
+                "changedBy": changed.get(f.target or "", "not known: it names no object"),
+            }
+            for f in result.findings
+        ]
         excepted = [{**f.public(environment), "until": until} for f, until in result.excepted]
         job.evidence.add(
-            f"drift/{job.run}/{environment}.json",
+            evidence,
             {
                 "environment": environment,
                 "commit": job.commit,
@@ -552,19 +679,29 @@ def run(root: Path, repo: Repository, environment: str, env=os.environ) -> int:
                 ],
                 "excepted": excepted,
                 "notes": result.notes,
+                "missedSince": missed,
             },
         )
     except (PipelineError, RuntimeError, OSError) as error:
         print(f"STOPPED  incomplete: {error}")
         return 1
+    if missed:
+        result.notes.append(f"the scan before this one ran at {missed}")
     report(env, f"Drift in {environment}: {result.result}", lines(result))
+
+    def packed(value: object) -> str:
+        return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
     write_output(
         env,
         {
             "result": result.result,
-            "scanned": json.dumps(result.scanned, separators=(",", ":")),
-            "findings": json.dumps(public, sort_keys=True, separators=(",", ":")),
-            "excepted": json.dumps(excepted, sort_keys=True, separators=(",", ":")),
+            "scanned": packed(result.scanned),
+            "incomplete": packed(result.incomplete),
+            "findings": packed(public),
+            "excepted": packed(excepted),
+            "evidence": evidence,
+            "missed": missed,
         },
     )
-    return 1 if result.incomplete else 0
+    return 0

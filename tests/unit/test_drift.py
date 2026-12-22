@@ -1,5 +1,7 @@
 import json
+import urllib.parse
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 
@@ -90,11 +92,12 @@ def scan(root, tmp_path, monkeypatch):
         for name in OUTSIDE:
             monkeypatch.setitem(drift.PARTS, name, part(name, []))
         monkeypatch.setitem(drift.PARTS, "access", part("access", []))
+        monkeypatch.setattr(Job, "outputs", lambda self: {})
         monkeypatch.setattr(Job, "evidence", property(lambda self: evidence))
         monkeypatch.setattr(drift, "Job", lambda *a: Job(*a, Shell(), NOW))
         code = drift.run(root, repo, "dev", environment_values(repo.environments["dev"], tmp_path))
         output = dict(x.split("=", 1) for x in (tmp_path / "output").read_text().splitlines())
-        return code, output, evidence.saved["drift/7-1/dev.json"], called
+        return code, output, evidence.saved[output["evidence"]], called
 
     return build
 
@@ -103,6 +106,7 @@ def test_a_tenant_as_the_files_say_is_clean(scan, capsys):
     code, output, saved, _ = scan()
     assert code == 0
     assert output["result"] == "clean"
+    assert output["evidence"] == "drift/dev/20261222T060000Z-7-1.json"
     assert json.loads(output["findings"]) == []
     assert json.loads(output["scanned"]) == list(drift.PARTS)
     assert saved["result"] == "clean"
@@ -146,8 +150,10 @@ def test_each_difference_is_a_finding_with_its_severity_and_owner(scan, capsys):
 
 def test_a_part_that_cannot_be_read_makes_the_scan_incomplete(scan, capsys):
     code, output, saved, called = scan(fail="grants")
-    assert code == 1
+    # The scan's job succeeds when it saved its report. The issue job fails for this one.
+    assert code == 0
     assert output["result"] == saved["result"] == "incomplete"
+    assert json.loads(output["incomplete"]) == saved["incomplete"]
     assert "grants" not in json.loads(output["scanned"])
     assert saved["incomplete"] == {"grants": "could not read from Microsoft Graph (HTTP 403)"}
     # The rest is still read.
@@ -158,7 +164,7 @@ def test_a_part_that_cannot_be_read_makes_the_scan_incomplete(scan, capsys):
 def test_without_the_deploy_stack_nothing_that_needs_it_is_read(scan):
     code, output, saved, called = scan(fail="deploy")
     needs = {"applications", "sign-on", "provisioning", "packages", "graph-grants", "access"}
-    assert code == 1
+    assert code == 0
     assert set(saved["incomplete"]) == {"terraform", *needs}
     assert not set(called) & needs
     assert json.loads(output["scanned"]) == [
@@ -445,3 +451,61 @@ def test_access_given_other_than_by_a_package_is_reported(tenant, monkeypatch):
     assert lines(drift.access(job)) == [
         ("high", "service-desk: user test2 holds default access without an access package")
     ]
+
+
+# Who made each change, and how long before a scheduled scan the last one ran.
+
+
+def test_who_made_a_change_comes_from_the_audit_log_once_idac_read_may_read_it(
+    tenant, root, monkeypatch
+):
+    dev, _ = repository.load(root)
+    deploy = dev.environments["dev"]["clientIds"]["deploy"]
+    test1 = dev.environments["dev"]["users"]["test1"]
+    path = "auditLogs/directoryAudits?$filter="
+    path += urllib.parse.quote("activityDateTime ge 2026-11-22T06:00:00Z")
+    secrets = "Update application - Certificates and secrets management"
+    entries = [
+        {
+            "activityDateTime": "2026-12-20T10:00:00Z",
+            "activityDisplayName": "Update application",
+            "initiatedBy": {"app": {"appId": deploy}},
+            "targetResources": [{"id": "o1"}],
+        },
+        {
+            "activityDateTime": "2026-12-21T09:30:00.123Z",
+            "activityDisplayName": secrets,
+            "initiatedBy": {"user": {"id": test1, "userPrincipalName": "never.shown@example"}},
+            "targetResources": [{"id": "o1"}],
+        },
+        {
+            "activityDateTime": "2026-12-21T11:00:00Z",
+            "activityDisplayName": "Add owner to service principal",
+            "initiatedBy": {"app": {"appId": "c9"}},
+            "targetResources": [{"id": "o2"}, {"id": "o3"}],
+        },
+    ]
+    job = tenant({path: {"value": entries}})
+    # Until bootstrap/terraform/permissions.json gives idac-read the permission, nothing is read.
+    assert drift.who_changed(job, {"o1"}) == {
+        "o1": "not known: idac-read does not hold AuditLog.Read.All yet"
+    }
+    monkeypatch.setattr(drift, "reads_audit_log", lambda job: True)
+    assert drift.who_changed(job, {"o1", "o2", "o9"}) == {
+        "o1": f"test1: {secrets}, on 2026-12-21",
+        "o2": "application c9: Add owner to service principal, on 2026-12-21",
+        "o9": "not found in the last 30 days of the audit log",
+    }
+
+
+def test_only_a_scheduled_scan_reports_a_gap_since_the_one_before(tenant, monkeypatch):
+    job = tenant({})
+    names = ["drift/dev/20261220T061700Z-5-1.json", "drift/dev/20261221T030000Z-6-1.json"]
+    saved = SimpleNamespace(names=lambda prefix: [n for n in names if n.startswith(prefix)])
+    monkeypatch.setattr(Job, "evidence", property(lambda self: saved))
+    # Started by hand, as every scan is until Phase 8's tenant work starts.
+    assert drift.missed_since(job, "drift/dev/") == ""
+    job.env["GITHUB_EVENT_NAME"] = "schedule"
+    assert drift.missed_since(job, "drift/dev/") == "2026-12-21T03:00:00+00:00"
+    names.append("drift/dev/20261221T061700Z-7-1.json")
+    assert drift.missed_since(job, "drift/dev/") == ""

@@ -200,6 +200,7 @@ Everything the pipeline and its administrators hold. The same set exists in each
 | `idac-policy` | Storage Blob Data Contributor | `state-policy` | Writes policy state | Versions are kept, and deletes can be recovered for 30 days |
 | `idac-policy` | Storage Blob Data Reader | `state-deploy` | Looks up the IDs of the applications a policy names | Read only |
 | `idac-policy` | Storage Blob Data Contributor | `evidence` | Adds records of its changes | The same 90-day retention policy |
+| The drift scan's issue job, from Phase 8 | GitHub `issues: write` and `actions: write` | This repository | Opens and closes one issue for each drift finding, and keeps the scan's schedule turned on | Its token lasts one run. It cannot sign in to a tenant, and runs only on `main` |
 | Sample app's managed identity | Sign-in as `service-desk` | `service-desk` | Calls Graph with `service-desk`'s grants, to show what they allow | Trusted only by `service-desk`. No Azure role |
 | Everyday administrator | Global Administrator | The tenant | Setup and repairs, the tenant's rule against secrets, the catalog for access packages, and preparing an application for the pipeline to take over. Never used by the pipeline | Passkey and MFA |
 | Everyday administrator | Owner | The tenant's subscription | Creates the storage and grants the roles above | |

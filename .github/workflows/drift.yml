@@ -1,0 +1,63 @@
+name: Drift scan
+
+# Phase 8: finds where each tenant differs from the files, and opens an issue for each difference.
+# It changes nothing in a tenant.
+#
+# Until Phase 8's tenant work starts, it runs only when someone starts it on main. Then these
+# triggers are added, so that it runs every day and after each release:
+#
+#   schedule:
+#     - cron: "17 6 * * *"
+#   workflow_run:
+#     workflows: [Release]
+#     types: [completed]
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  dev:
+    uses: ./.github/workflows/drift-environment.yml
+    with:
+      environment: dev
+    # A called workflow cannot have more access than its caller gives it.
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+      actions: write
+    # The release's own queue for this tenant, so that a scan never runs while a release
+    # changes it, and a release waits for a scan to finish.
+    concurrency:
+      group: entra-dev
+      cancel-in-progress: false
+      queue: max
+
+  test:
+    uses: ./.github/workflows/drift-environment.yml
+    with:
+      environment: test
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+      actions: write
+    concurrency:
+      group: entra-test
+      cancel-in-progress: false
+      queue: max
+
+  prod:
+    uses: ./.github/workflows/drift-environment.yml
+    with:
+      environment: prod
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+      actions: write
+    concurrency:
+      group: entra-prod
+      cancel-in-progress: false
+      queue: max

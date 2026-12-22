@@ -1,0 +1,80 @@
+name: Scan one environment for drift
+
+# Called by drift.yml, once for each tenant.
+on:
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: true
+
+permissions: {}
+
+env:
+  PYTHONPATH: src
+  TARGET: ${{ inputs.environment }}
+
+jobs:
+  # Signs in as idac-read, which can change nothing. It succeeds whenever it saved its report,
+  # even an incomplete one: the next job reports that, and fails for it.
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: ${{ inputs.environment }}-read
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      result: ${{ steps.scan.outputs.result }}
+      scanned: ${{ steps.scan.outputs.scanned }}
+      incomplete: ${{ steps.scan.outputs.incomplete }}
+      findings: ${{ steps.scan.outputs.findings }}
+      excepted: ${{ steps.scan.outputs.excepted }}
+      evidence: ${{ steps.scan.outputs.evidence }}
+      missed: ${{ steps.scan.outputs.missed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - id: scan
+        run: python -m entra_iac drift scan "$TARGET"
+        env:
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          STATE_STORAGE_ACCOUNT: ${{ vars.STATE_STORAGE_ACCOUNT }}
+
+  # Opens and closes the issues. It cannot sign in to a tenant. It runs even when the scan
+  # stopped, so that a scan that stopped is reported too, but not when a person cancelled the
+  # run, and never for another branch.
+  issues:
+    needs: scan
+    if: "!cancelled() && github.ref == 'refs/heads/main'"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      # GitHub turns off a schedule after 60 days without activity in a public repository.
+      # Turning the workflow on again, as each scheduled run does, keeps it from that.
+      - if: github.event_name == 'schedule'
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/drift.yml/enable"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: python -m entra_iac drift issues "$TARGET"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.scan.outputs.result }}
+          SCANNED: ${{ needs.scan.outputs.scanned }}
+          INCOMPLETE: ${{ needs.scan.outputs.incomplete }}
+          FINDINGS: ${{ needs.scan.outputs.findings }}
+          EXCEPTED: ${{ needs.scan.outputs.excepted }}
+          EVIDENCE: ${{ needs.scan.outputs.evidence }}
+          MISSED: ${{ needs.scan.outputs.missed }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
