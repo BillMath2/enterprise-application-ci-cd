@@ -116,6 +116,7 @@ The sample app in each tenant serves both protocols, from one container on Azure
 | --- | --- | --- | --- |
 | `service-desk` | OIDC: the authorization code flow with PKCE, through MSAL. Its credential is the app's managed identity, so it has no secret | `/login`, then `/me`, `/agent` and `/admin`, by role | People given a role on its enterprise application |
 | `saml-demo` | SAML, signed with the certificate its file marks active. The page accepts only certificates it trusts, by thumbprint | `/saml/login`, then `/saml/me` | People given access to its enterprise application |
+| The test tool, from Phase 10 | The AI agent's version 2 access token, checked against Entra's signing keys. The tool's own rules decide each call | `/tool` for the agent. `/admin/approvals` and `/admin/agent-log` for people with `service-desk`'s Administrator role | Only the agent identity given the tool's role. The tool is closed until the setup script gives the app its settings |
 
 Each application's own check runs after every release, in each tenant, without signing anyone in. Signing in as a person is tested by hand, because automating it would mean weakening MFA. The [Phase 4 guide](phases/phase-4-guide.md) shows each sign-in step by step, and the [rollover runbook](runbooks/rotate-a-saml-certificate.md) shows how `saml-demo`'s certificate is replaced without a failed sign-in.
 

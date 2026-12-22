@@ -98,6 +98,16 @@
         }
       }
     },
+    "applicationRoles": {
+      "type": "array",
+      "description": "From Phase 10: roles that another application or an AI agent can be given, for a registered application whose API they call. Each is a role value, as tokens carry it. Nobody signs in with them, and an access package cannot grant them.",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z][A-Za-z0-9._-]{0,99}$"
+      }
+    },
     "roles": {
       "type": "array",
       "description": "The application's roles, for a registered application. Each is a role value, as tokens carry it.",

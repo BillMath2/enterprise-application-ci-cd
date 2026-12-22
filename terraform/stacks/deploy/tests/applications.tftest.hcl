@@ -295,6 +295,47 @@ run "a_registered_application_gets_exactly_its_files_roles" {
   }
 }
 
+run "an_api_offers_its_application_roles_to_applications_and_takes_version_2_tokens" {
+  command = apply
+
+  module {
+    source = "../../modules/application"
+  }
+
+  variables {
+    owner_object_id = "00000000-0000-0000-0000-0000000000dd"
+    manifest = {
+      key              = "example-tool"
+      purpose          = "Example API"
+      createdFrom      = "registration"
+      applicationRoles = ["Tools.Use"]
+      environments     = { dev = {} }
+    }
+  }
+
+  assert {
+    condition = toset([for r in azuread_application.this[0].app_role : r.value]) == toset(["Tools.Use"]) && alltrue([
+      for r in azuread_application.this[0].app_role : r.enabled && r.allowed_member_types == toset(["Application"])
+    ])
+    error_message = "An API must offer exactly its application roles, to applications only."
+  }
+
+  assert {
+    condition     = one(azuread_application.this[0].app_role).id == uuidv5("url", "https://idac.invalid/example-tool/roles/Tools.Use")
+    error_message = "An application role's ID must come from its application's key and its name."
+  }
+
+  assert {
+    condition     = one(azuread_application.this[0].api).requested_access_token_version == 2
+    error_message = "An API that applications call must take version 2 tokens."
+  }
+
+  assert {
+    condition     = azuread_service_principal.this.app_role_assignment_required
+    error_message = "Only an identity given the role may get a token for the API."
+  }
+}
+
 run "a_saml_application_gets_its_services_addresses_and_its_certificates" {
   command = apply
 

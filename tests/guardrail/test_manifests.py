@@ -1144,3 +1144,38 @@ def test_an_agent_needs_a_sponsor_an_expiry_a_review_tools_and_a_classification(
 def test_an_expiry_is_a_real_date(sandbox, value):
     sandbox.edit(AGENT, lambda a: a.update(expires=value))
     expect(sandbox, f"{AGENT}: expires:")
+
+
+# Roles for applications and agents, from Phase 10
+
+
+def test_a_registered_api_may_offer_roles_to_applications(sandbox):
+    sandbox.edit(APP, lambda a: a.update(applicationRoles=["Tools.Use"]))
+    assert sandbox.problems() == []
+
+
+@pytest.mark.parametrize(
+    ("path", "change", "reason"),
+    [
+        (
+            "applications/saml-demo.json",
+            {"applicationRoles": ["Tools.Use"]},
+            "applicationRoles is only for a registered application",
+        ),
+        (
+            APP,
+            {"applicationRoles": ["Agent"]},
+            "Agent cannot be in both roles and applicationRoles",
+        ),
+        (APP, {"applicationRoles": []}, "applicationRoles: [] should be non-empty"),
+    ],
+)
+def test_application_role_rules(sandbox, path, change, reason):
+    sandbox.edit(path, lambda a: a.update(change))
+    expect(sandbox, f"{path}: {reason}")
+
+
+def test_an_access_package_cannot_grant_a_role_for_applications(sandbox):
+    sandbox.edit(APP, lambda a: a.update(applicationRoles=["Tools.Use"]))
+    add_package(sandbox, roles=[{"application": "service-desk", "role": "Tools.Use"}])
+    expect(sandbox, "service-desk has no Tools.Use role in its file")
