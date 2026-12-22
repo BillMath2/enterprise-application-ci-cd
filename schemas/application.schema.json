@@ -31,6 +31,11 @@
       "pattern": "^[a-z][a-z0-9-]+$",
       "description": "A team, never a person or an email address. This repository is public."
     },
+    "retireWith": {
+      "type": "string",
+      "description": "Phase 9: another application this one is retired and restored with, such as the one it provisions accounts for. Both always have the same lifecycle",
+      "pattern": "^[a-z][a-z0-9-]{1,62}$"
+    },
     "lifecycle": {
       "enum": [
         "active",

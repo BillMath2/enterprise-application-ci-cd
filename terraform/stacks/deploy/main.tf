@@ -46,9 +46,10 @@ locals {
     trimsuffix(file, ".json") => jsondecode(file("${var.manifests}/${file}"))
   }
 
+  # A retiring application stays until it is retired, with sign-in off (Phase 9).
   applications = {
     for key, manifest in local.manifests : key => manifest
-    if manifest.lifecycle == "active"
+    if contains(["active", "retiring"], manifest.lifecycle)
   }
 
   # An application left behind by an interrupted run is taken over instead of created again.

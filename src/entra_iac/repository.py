@@ -21,6 +21,9 @@ GRAPH_PERMISSIONS = "terraform/modules/application/graph-permissions.json"
 CONDITIONAL_ACCESS = "policies/conditional-access"
 # The template ID of each directory role a policy may name. Terraform reads it too.
 DIRECTORY_ROLES = "terraform/modules/conditional-access/directory-roles.json"
+# Each pipeline identity's Graph permissions. The bootstrap's Terraform, the drift scan, and the
+# dependency report for a retiring application read it.
+IDENTITY_PERMISSIONS = "bootstrap/terraform/permissions.json"
 # One file for each access package, from Phase 7. The jobs that deploy today's changes do not
 # read them yet.
 ACCESS_PACKAGES = "governance/access-packages"
@@ -52,6 +55,15 @@ class Repository:
     access_packages: dict[str, dict] = field(default_factory=dict)
     # The folder it was read from, so that scripts the manifests name can be found.
     root: Path | None = None
+
+
+def identity_permissions(root: Path) -> dict:
+    return json.loads((root / IDENTITY_PERMISSIONS).read_text(encoding="utf-8"))
+
+
+def reads_audit_log(root: Path) -> bool:
+    """Only once the permissions file gives idac-read AuditLog.Read.All, from Phase 8."""
+    return "AuditLog.Read.All" in identity_permissions(root)["identities"].get("read", [])
 
 
 def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:

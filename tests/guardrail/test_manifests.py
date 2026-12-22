@@ -2,6 +2,8 @@
 
 import pytest
 
+from entra_iac import guardrails
+
 APP = "applications/service-desk.json"
 ALLOWLIST = "policies/permission-allowlist.json"
 REMOVALS = "policies/approved-removals.json"
@@ -1000,3 +1002,35 @@ def test_drift_schema(sandbox, known, exception):
 
     sandbox.edit(DRIFT, change)
     expect(sandbox, f"{DRIFT}: {'known/prod/0' if known else 'exceptions/0'}:")
+
+
+# Phase 9: retiring an application
+
+SCIM = "applications/service-desk-scim.json"
+
+
+def test_a_lifecycle_other_than_active_waits_for_phase_9(sandbox):
+    sandbox.edit(APP, lambda a: a.update(lifecycle="retiring"))
+    expect(sandbox, f"{APP}: retiring is not applied until Phase 9's tenant work starts")
+
+
+@pytest.fixture
+def started(monkeypatch):
+    monkeypatch.setattr(guardrails, "RETIREMENT_STARTED", True)
+
+
+def test_linked_applications_share_a_lifecycle(sandbox, started):
+    sandbox.edit(SCIM, lambda a: a.update(retireWith="service-desk", lifecycle="retiring"))
+    expect(sandbox, f"{SCIM}: retires with service-desk, so its lifecycle must match")
+    sandbox.edit(SCIM, lambda a: a.update(retireWith="service-desk-scim"))
+    expect(sandbox, f"{SCIM}: retireWith must name another application")
+
+
+def test_only_one_retirement_is_under_way_at_a_time(sandbox, started):
+    for path in (APP, SCIM, "applications/saml-demo.json"):
+        sandbox.edit(path, lambda a: a.update(lifecycle="retiring"))
+    expect(sandbox, "applications: only one retirement at a time")
+    # Linked applications count as one.
+    sandbox.edit("applications/saml-demo.json", lambda a: a.update(lifecycle="active"))
+    sandbox.edit(SCIM, lambda a: a.update(retireWith="service-desk"))
+    assert not [p for p in sandbox.problems() if "one retirement" in p]

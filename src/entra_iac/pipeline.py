@@ -19,6 +19,7 @@ from pathlib import Path
 from entra_iac import (
     grants,
     guardrails,
+    lifecycle,
     packages,
     plan_rules,
     saml,
@@ -504,6 +505,8 @@ def plan(job: Job) -> None:
     # Read after Terraform's plan, so that a grant can be planned for an application this
     # release makes: it is named by its key, and its grants are all new.
     state = job.grant_state()
+    # Phase 9: what still depends on an application this release starts to retire.
+    retiring, retiring_lines = lifecycle.dependencies(job, state)
     policy = replace(job, stack="policy")
     policies = policy.make_plan()
     refuse_unsafe_policies(policy, policies)
@@ -544,6 +547,9 @@ def plan(job: Job) -> None:
     report(
         job.env, f"Policies planned for {job.environment}", policy_lines(policies) or ["no changes"]
     )
+    if retiring:
+        job.evidence.add(f"plans/{job.run}/dependencies.json", retiring)
+        report(job.env, f"What depends on what is retiring in {job.environment}", retiring_lines)
     write_output(
         job.env,
         {
@@ -832,11 +838,16 @@ def visible_applications(job: Job, keys: set[str]) -> list[dict]:
 
 
 def check_applications(job: Job) -> tuple[list[tuple[str, str]], list[str], dict[str, dict]]:
-    """Each active application as verify and the drift scan expect it: every problem, as its key
-    and the reason; the lines to report; and the IDs of each application found as it should be."""
+    """Each active or retiring application as verify and the drift scan expect it: every
+    problem, as its key and the reason; the lines to report; and the IDs of each application
+    found as it should be. A retiring one, from Phase 9, is checked the same way until it goes."""
     signing = saml.wanted(job.repo)
     outputs = job.outputs() if signing else {}
-    expected = {key for key, app in job.repo.applications.items() if app["lifecycle"] == "active"}
+    expected = {
+        key
+        for key, app in job.repo.applications.items()
+        if app["lifecycle"] in ("active", "retiring")
+    }
     found = visible_applications(job, expected)
     token, lines, problems = job.token(GRAPH), [], []
 
@@ -948,6 +959,9 @@ def verify(job: Job) -> None:
     problems += wrong
     if problems:
         raise PipelineError("; ".join(problems))
+    # Phase 9: each retiring application's quarantine starts, or ends, only once verify passes.
+    if guardrails.RETIREMENT_STARTED:
+        lines += lifecycle.record(job, job.evidence)
     report(job.env, f"Verified {job.environment}", ["no changes remain", *lines])
     # The applications' own checks run next, in a job that cannot sign in, so they get the IDs.
     applications = json.dumps(ids, sort_keys=True, separators=(",", ":"))

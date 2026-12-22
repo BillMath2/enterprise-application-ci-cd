@@ -22,10 +22,11 @@ WARN_DAYS = (60, 30, 7)
 
 
 def wanted(repo: Repository) -> dict[str, dict]:
-    """Each active SAML application's certificates, by name, and which one is active."""
+    """Each SAML application's certificates, by name, and which one is active. A retiring one,
+    from Phase 9, keeps them until it is retired."""
     found = {}
     for key, app in sorted(repo.applications.items()):
-        if app["lifecycle"] != "active" or (app.get("signOn") or {}).get("mode") != "saml":
+        if app["lifecycle"] == "retired" or (app.get("signOn") or {}).get("mode") != "saml":
             continue
         certificates = app.get("signingCertificates", [])
         found[key] = {

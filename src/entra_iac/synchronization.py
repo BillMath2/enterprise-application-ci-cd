@@ -64,6 +64,17 @@ class GraphError(ProvisioningError):
 
 # Sends one request to Microsoft Graph, at a path under /v1.0/, and returns the answer.
 Ask = Callable[[str, str, dict | None], dict]
+NEXT_FROM = "https://graph.microsoft.com/v1.0/"
+
+
+def listed(ask: Ask, path: str) -> list[dict]:
+    """Every page of a list. A refusal stops the reader, because it is not an empty list."""
+    found, page = [], ask("GET", path)
+    while True:
+        found += page.get("value", [])
+        if not (link := page.get("@odata.nextLink")):
+            return found
+        page = ask("GET", link.removeprefix(NEXT_FROM))
 
 
 def wanted(repo: Repository, environment: str) -> dict[str, dict]:
