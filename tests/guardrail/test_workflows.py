@@ -49,7 +49,8 @@ def test_releases_wait_their_turn_and_verify_always_runs(root):
 def test_grants_follow_deploy_and_run_only_when_planned(root):
     jobs = workflows(root)["deploy-environment.yml"]["jobs"]
     consent = jobs["consent"]
-    assert consent["needs"] == ["plan", "deploy"]
+    # From Phase 10, after the agent job too, which can make the agent identity it gives a role.
+    assert consent["needs"] == ["plan", "deploy", "agent"]
     assert "needs.plan.outputs.consent_changes == 'true'" in consent["if"]
     assert "!contains(needs.*.result, 'failure')" in consent["if"]
     verify = jobs["verify"]["steps"][-1]["env"]

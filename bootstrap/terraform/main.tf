@@ -48,7 +48,12 @@ locals {
     consent = {
       purpose            = "Graph permissions granted to the applications the pipeline manages."
       github_environment = "${var.environment}-consent"
-      graph_permissions  = local.permissions.identities.consent
+      # From Phase 10, in a tenant with an AI agent, it also reads the agent's blueprint and
+      # agent identity, to give the agent identity the test tool's role.
+      graph_permissions = concat(
+        local.permissions.identities.consent,
+        var.has_agent ? local.permissions.withAgent.consent : []
+      )
       containers = {
         evidence = "Storage Blob Data Contributor"
       }

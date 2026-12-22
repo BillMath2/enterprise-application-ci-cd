@@ -401,3 +401,35 @@ def test_an_app_in_another_environment_stops_the_run(folder, azure, capsys):
     capsys.readouterr()
     assert sample_app.run(folder, MANIFEST, "dev", apply=True) == 1
     assert "runs in another environment" in capsys.readouterr().out
+
+
+# The test tool's settings, from Phase 10
+
+
+def test_the_test_tool_gets_its_rules_from_the_files_and_opens_only_with_an_agent(
+    sandbox, monkeypatch
+):
+    shell = Shell()
+    found = {"blueprint": "ba", "identity": "ia"}
+    monkeypatch.setattr(sample_app, "agent_ids", lambda shell, key, client: found)
+    monkeypatch.setattr(sample_app, "application_client_id", lambda shell, key: f"{key}-client")
+    manifest = {"clientIds": {"agent": "a"}}
+    assert sample_app.tool_settings(shell, sandbox.root, "dev", manifest) is None
+    sandbox.edit("agents/ai-agent.json", lambda a: a.update(environments=["dev"]))
+    settings = json.loads(sample_app.tool_settings(shell, sandbox.root, "dev", manifest))
+    assert settings["client"] == "agent-tool-client"
+    assert settings["role"] == "Tools.Use"
+    assert settings["tools"]["tickets.close"] == {"needsApproval": True}
+    assert settings["agents"] == {
+        "ia": {
+            "key": "ai-agent",
+            "tools": ["tickets.read", "tickets.comment", "tickets.close"],
+            "reviewBy": "2027-03-31",
+            "expires": "2027-04-30",
+        }
+    }
+    # An agent no release has made yet gets nothing.
+    monkeypatch.setattr(sample_app, "agent_ids", lambda shell, key, client: None)
+    assert (
+        json.loads(sample_app.tool_settings(shell, sandbox.root, "dev", manifest))["agents"] == {}
+    )

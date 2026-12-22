@@ -1,4 +1,6 @@
 {
+  "application": "agent-tool",
+  "role": "Tools.Use",
   "tools": {
     "tickets.read": {
       "description": "List the sample service desk's open tickets, and read one",

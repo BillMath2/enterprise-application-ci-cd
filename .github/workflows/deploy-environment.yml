@@ -77,11 +77,12 @@ jobs:
           DEPLOY_DIGEST: ${{ needs.plan.outputs.deploy_digest }}
           PLANNED_AT: ${{ needs.plan.outputs.planned_at }}
 
-  # Grants and revokes Graph permissions, after deploy so that a new application exists. It runs
-  # when the plan has grants for it even if deploy had nothing to do, and needs an approval in
-  # Test and Prod: this identity is equivalent to a Global Administrator.
+  # Grants and revokes Graph permissions, after deploy so that a new application exists, and,
+  # from Phase 10, after the agent job so that a new agent identity exists to give the test
+  # tool's role. It runs when the plan has grants for it even if deploy had nothing to do, and
+  # needs an approval in Test and Prod: this identity is equivalent to a Global Administrator.
   consent:
-    needs: [plan, deploy]
+    needs: [plan, deploy, agent]
     if: >-
       !cancelled() && needs.plan.outputs.consent_changes == 'true' &&
       !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')

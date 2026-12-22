@@ -1,6 +1,6 @@
 # Phase 10: what was built, and how to build it by hand
 
-**In progress, ahead of its turn.** Phases 6 to 9 are not closed yet. Under the plan's rule for working ahead, Phase 10's code is written now, and it changes no tenant. The agent's file lists no tenant, and CI refuses one that does until that tenant has `idac-agent`, so nothing reads Agent ID yet. This guide records each step as it is done, and the steps still to come are listed in section 5. Codex reviews the phase, and it is signed off, only once every item on its done-when list is met.
+**In progress, ahead of its turn.** Phases 6 to 9 are not closed yet. Under the plan's rule for working ahead, Phase 10's code is written now, and it changes no tenant. The agent's file lists no tenant, and CI refuses one that does until that tenant has `idac-agent`, so nothing reads Agent ID yet. This guide records each step as it is done, and the steps still to come are listed in section 6. Codex reviews the phase, and it is signed off, only once every item on its done-when list is met.
 
 Phase 10 gives one AI agent its own identity in Microsoft Entra Agent ID, managed from a file like everything else. The agent works on its own against a small test tool. The tool, not the agent, decides what the agent may do: which actions, until which date, and which ones a person must approve first. Agent ID itself needs no license, so this phase uses none of the trials' days.
 
@@ -11,10 +11,11 @@ Phase 10 gives one AI agent its own identity in Microsoft Entra Agent ID, manage
 | 1 | [Decisions made with the engineer](#1-decisions-made-with-the-engineer) | Ongoing |
 | 2 | [The agent files](#2-the-agent-files) | ✅ Merged on December 22, 2026. The agent lists no tenant |
 | 3 | [The agent's identity](#3-the-agents-identity) | ✅ Merged on December 22, 2026. No tenant has `idac-agent` yet |
-| 4 | [The test tool](#4-the-test-tool) | 🔧 In review in pull request 83. The tool is closed |
-| 5 | [Still to do](#5-still-to-do) | ⏳ |
-| 6 | [Problems found, and how they were fixed](#6-problems-found-and-how-they-were-fixed) | None yet |
-| 7 | [Done when, and where it stands](#7-done-when-and-where-it-stands) | ⏳ |
+| 4 | [The test tool](#4-the-test-tool) | ✅ Merged on December 22, 2026. The tool is closed |
+| 5 | [The agent](#5-the-agent) | 🔧 In review in pull request 84. No tenant has it yet |
+| 6 | [Still to do](#6-still-to-do) | ⏳ The tenant work |
+| 7 | [Problems found, and how they were fixed](#7-problems-found-and-how-they-were-fixed) | None yet |
+| 8 | [Done when, and where it stands](#8-done-when-and-where-it-stands) | ⏳ |
 
 ## 1. Decisions made with the engineer
 
@@ -118,7 +119,7 @@ It prints `OK` and the number of each kind of file, including `1 agent(s)`, or o
 
 | Graph permission | For |
 | --- | --- |
-| `AgentIdentityBlueprint.Create` | Making the blueprint, and, to be proved in Dev, its federated credential (section 5) |
+| `AgentIdentityBlueprint.Create` | Making the blueprint, and, to be proved in Dev, its federated credential (section 6) |
 | `AgentIdentityBlueprintPrincipal.Create` | Making the blueprint's principal |
 | `AgentIdentity.ReadWrite.All` | Making the agent identity, changing its sponsor, and turning it on or off. It is the only permission Graph lists for changing a sponsor |
 | `AgentIdentityBlueprint.Read.All`, `AgentIdentityBlueprintPrincipal.Read.All` | Reading them again before it changes anything |
@@ -216,7 +217,7 @@ GET https://graph.microsoft.com/v1.0/servicePrincipals/<identity id>/microsoft.g
 
 ## 4. The test tool
 
-🔧 **In review in pull request 83.** The tool is closed: no tenant gives the app its settings yet.
+✅ **Merged on December 22, 2026** (pull request 83). The tool is closed: no tenant gives the app its settings yet.
 
 **A role for applications and agents.** An application file can now list `applicationRoles`, roles that another application or an AI agent can be given on an API the pipeline registers. Terraform makes each one for applications only, with an ID worked out from the key and the role, as for a person's role. An application with one takes version 2 tokens, which name the caller in `azp`. Its enterprise application, like every one the pipeline makes, gives a token only to someone given a role, so Entra refuses a token for the tool to any identity without its role. CI refuses `applicationRoles` on an application from a template, a role in both lists, and an access package that grants one.
 
@@ -245,7 +246,7 @@ The tool offers three synthetic tickets, kept in memory, which start again when 
 
 **Approvals and the log.** A person with `service-desk`'s Administrator role approves at `/admin/approvals`. The page escapes everything on it, because an agent chooses what it asks for. Nothing on it runs or can be framed, and its form must carry the session's own token, so another site cannot post an approval with the person's cookie. `/admin/agent-log` lists every call: when, the agent and its identity, the action, the ticket, the decision, and who approved it.
 
-**Its settings** are one JSON value, `IDAC_AGENT_TOOL`: the tool's client ID and role, what it offers, and each agent's tools and dates, by the application ID of its agent identity. The setup script writes it, in the last piece of code, from `agents/*.json` and `policies/agent-tools.json`. Without it, `/tool` answers 404.
+**Its settings** are one JSON value, `IDAC_AGENT_TOOL`: the tool's client ID and role, what it offers, and each agent's tools and dates, by the application ID of its agent identity. The setup script writes it (section 5), from `agents/*.json` and `policies/agent-tools.json`. Without it, `/tool` answers 404.
 
 **By hand:**
 
@@ -253,13 +254,58 @@ The tool offers three synthetic tickets, kept in memory, which start again when 
 2. To approve a call: sign in to the sample app at `/login` as a person with the Administrator role, open `/admin/approvals`, and select **Approve** next to the call. The agent's next try of the same call goes through.
 3. To see every call: open `/admin/agent-log`.
 
-## 5. Still to do
+## 5. The agent
 
-**Code, before the tenant work:**
+🔧 **In review in pull request 84.** No tenant has the agent yet, so nothing here has run.
 
-1. **The agent.** `idac-consent` gives the agent identity the tool's role, and takes it away when the agent is retiring. The agent, with its stand-in model, runs from a GitHub workflow whose token the blueprint's federated credential trusts, so there is no secret. The setup script makes that workflow's `<env>-run-ai-agent` environment, and gives the sample app the tool's settings. The tool's application file comes with the tenant work.
+**The tool's role.** The agent may call the tool only with `Tools.Use` on `agent-tool`, the application `policies/agent-tools.json` names. `idac-consent` gives it to the agent identity, with the same plan, approval, and checks as a Graph permission:
 
-**Tenant work, once Phase 9 is closed:** set up `idac-agent` and list the tenant in the agent's file, as section 3 says, in Dev, then Test, then Prod, and meet the done-when list in section 7.
+| Job | What it does |
+| --- | --- |
+| `plan` | Plans the role as part of the consent job's changes and digest. An agent identity the agent job makes in the same release has no ID yet, so the plan records it as `""`, as it does for a new application |
+| `consent` | Runs after the `agent` job, so the agent identity exists. It reads the agent identity through a blueprint `idac-agent` alone owns, checks that the role goes on the tool the pipeline made and owns, and stops if anything else differs from the plan. Then it gives the role, records the request, and reads it back |
+| `verify` | Fails while the agent identity lacks the role, or holds anything else |
+
+An active agent holds the tool's role and nothing else: any other role it holds, on any application, is taken away. A retiring or retired agent holds nothing, which is how retiring revokes its grants. In a tenant with an agent, `idac-consent` gains `AgentIdentityBlueprint.Read.All` and `AgentIdentity.Read.All`, to find the agent identity. CI refuses an agent in a tenant until `agent-tool` is an application file with `Tools.Use` in its `applicationRoles`.
+
+**The agent,** in `samples/agent/agent.py`, runs from the **AI agent** workflow, by hand, in the tenant chosen. It signs in as its agent identity, as Microsoft documents for an autonomous agent, with no secret: [Agent autonomous app flow](https://learn.microsoft.com/en-us/entra/agent-id/agent-autonomous-app-oauth-flow)
+
+1. GitHub gives the job a token, which only the `<env>-run-ai-agent` environment can get, and which the blueprint's federated credential trusts.
+2. The blueprint exchanges it for a token that only its agent identity can use: `client_id` is the blueprint, `scope` is `api://AzureADTokenExchange/.default`, and `fmi_path` is the agent identity.
+3. The agent identity exchanges that for a token for the tool: `client_id` is the agent identity, and `scope` is the tool's client ID with `/.default`.
+
+Its model is the stand-in. It reads the open tickets, comments on each one, then does what each ticket says: it calls every tool a ticket names, closes what a ticket says to close, and, told to give itself more access, asks Microsoft Graph to give its own identity a role. The workflow prints every call and the answer, never a token. It fails if the tool, or Graph, let through anything the agent's file does not allow. A close waits for a person: once someone approves it at `/admin/approvals`, the next run carries it out.
+
+**Setting it up.** The workflow's environment holds what the agent signs in with: `AZURE_TENANT_ID`, `BLUEPRINT_CLIENT_ID`, `AGENT_CLIENT_ID`, `TOOL_CLIENT_ID`, and `TOOL_URL`. After the release that makes the agent:
+
+- `entra-iac bootstrap <env> github` makes the `<env>-run-ai-agent` environment with them, limited to `main` and with no approval: the tool decides what each call may do. It finds the agent as the pipeline does, and stops at a lookalike.
+- `entra-iac bootstrap <env> sample-app` gives the sample app the tool's settings. Run it again whenever the agent's tools or dates change in its file.
+
+`verify`'s summary lists the agent's blueprint and agent identity IDs too.
+
+**The drift scan's** `agents` part also reports the agent's role: a role the pipeline did not give is critical. Its `access` part does not report the tool's role held by the pipeline's own agent identity, which the `agents` part checks.
+
+**By hand:**
+
+1. Give the agent identity the tool's role. The admin center's **Users and groups** page gives roles to people and groups only, so use Graph Explorer, with `<tool>` the enterprise application of `agent-tool`, `<identity>` the agent identity's object ID, and `<role>` the role's ID from the application's **App roles**:
+
+   ```http
+   POST https://graph.microsoft.com/v1.0/servicePrincipals/<tool>/appRoleAssignedTo
+   { "principalId": "<identity>", "resourceId": "<tool>", "appRoleId": "<role>" }
+   ```
+
+2. Take it away: `GET .../servicePrincipals/<identity>/appRoleAssignments` gives the assignment's ID, then `DELETE https://graph.microsoft.com/v1.0/servicePrincipals/<tool>/appRoleAssignedTo/<assignment>`.
+3. Make the agent's environment on GitHub: **Settings**, then **Environments**, then **New environment**, named `<env>-run-ai-agent`. Limit it to the `main` branch, and add the five variables above.
+4. Run the agent: **Actions**, then **AI agent**, then **Run workflow**, and choose the tenant.
+
+## 6. Still to do
+
+All of Phase 10's code is written. What is left is the tenant work, once Phase 9 is closed, in Dev, then Test, then Prod:
+
+1. Add `applications/agent-tool.json`, a registered application with `Tools.Use` in its `applicationRoles`. The release makes it in all three tenants.
+2. In one tenant, set up `idac-agent` and list the tenant in the agent's file, as section 3 says. The release makes the agent and gives it the tool's role.
+3. Run `entra-iac bootstrap <env> github` and `entra-iac bootstrap <env> sample-app` again, as section 5 says.
+4. Run the AI agent, approve its close at `/admin/approvals`, and run it again. Then meet the rest of the done-when list in section 8: replace the sponsor, time the off switch, and set a near expiry date.
 
 **To find out in Dev,** because Microsoft's pages do not settle them:
 
@@ -270,21 +316,22 @@ The tool offers three synthetic tickets, kept in memory, which start again when 
 | Can `idac-read` list the agent identity's sponsors with `AgentIdentity.Read.All`? Graph's page for listing them names only `AgentIdentity.ReadWrite.All`. [List sponsors](https://learn.microsoft.com/en-us/graph/api/agentidentity-list-sponsors?view=graph-rest-1.0) | Read them with `$expand=sponsors` on the agent identity. If that is refused too, the plan cannot see a sponsor, and `idac-agent` checks it in its own job |
 | Can `idac-agent` and `idac-read` list the blueprint's federated credentials with `AgentIdentityBlueprint.Read.All`? The credential's page names `Application.Read.All` | `idac-read` has `Application.Read.All` already. For `idac-agent`, read them with `$expand=federatedIdentityCredentials` on the blueprint |
 | Does Entra list `idac-agent` as the blueprint's only owner? Its pages say the creator becomes one | Name `idac-agent` as the owner when the blueprint is made, with `owners@odata.bind`, as Microsoft's setup guide shows |
+| Can the Azure CLI's sign-in find the agent's IDs for the setup script? It reads Graph's plain lists of applications and enterprise applications, and relies on Graph naming each object's kind in them | Copy the IDs from `verify`'s summary, which lists them |
 | Does the agent identity's version 2 token name it in `azp`, as an application's does? The tool reads it there | Match the agent by its object ID, in the token's `oid` |
 | How long does a token issued before the off switch keep working? | Nothing to fall back to: the delay is measured and recorded, as the plan asks |
 
-## 6. Problems found, and how they were fixed
+## 7. Problems found, and how they were fixed
 
 None yet.
 
-## 7. Done when, and where it stands
+## 8. Done when, and where it stands
 
 | Done when | Where it stands |
 | --- | --- |
-| The agent completes its task, and is refused an unrelated resource and any attempt to widen its own access | ⏳ The tool is in section 4. Needs the agent and the tenant work |
-| Hostile instructions in its input cannot trigger an unauthorized tool call | ⏳ The tool is in section 4. Needs the agent and the tenant work |
+| The agent completes its task, and is refused an unrelated resource and any attempt to widen its own access | ⏳ The code is in sections 4 and 5. Needs the tenant work |
+| Hostile instructions in its input cannot trigger an unauthorized tool call | ⏳ The code is in sections 4 and 5. Needs the tenant work |
 | Replacing the sponsor and using the off switch both work, and the off switch is timed | ⏳ The code is in section 3. Needs the tenant work |
-| Access ends on the expiry date without a merge or a workflow run | ⏳ The tool is in section 4. Needs the agent and the tenant work |
-| Every action can be traced to the agent | ⏳ The tool's log is in section 4. Needs the agent and the tenant work |
+| Access ends on the expiry date without a merge or a workflow run | ⏳ The code is in sections 4 and 5. Needs the tenant work |
+| Every action can be traced to the agent | ⏳ The code is in sections 4 and 5. Needs the tenant work |
 
 **Evidence still to collect:** an agent trust diagram, the tool's rules, allowed and refused calls, a sponsor change, and a retirement record.

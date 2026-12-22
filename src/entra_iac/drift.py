@@ -265,19 +265,23 @@ def packaged(job: Job) -> list[Finding]:
 
 
 def agented(job: Job) -> list[Finding]:
-    """Phase 10: each AI agent's objects. An identity that is on when its file says it should be
-    off, because it expired or is retiring, is critical."""
+    """Phase 10: each AI agent's objects, and its role on the test tool. An identity that is on
+    when its file says it should be off, because it expired or is retiring, is critical, and so
+    is a role the pipeline did not give it."""
     state = job.agent_state()
+    if state is None:
+        return []
+    granted = job.agent_grants(job.grant_state())
     return [
         Finding(
             "agents",
             c["key"],
             agents.summary(c),
-            CRITICAL if c["action"] == "disable" else HIGH,
+            CRITICAL if c["action"] in ("disable", "revoke") else HIGH,
             job.repo.agents[c["key"]]["technicalOwner"],
             c,
         )
-        for c in (state.changes if state else [])
+        for c in state.changes + (granted.changes if granted else [])
     ]
 
 
@@ -498,6 +502,19 @@ def access(job: Job) -> list[Finding]:
         for role in app.get("roles", [])
     }
     roles[DEFAULT_ACCESS] = "default access"
+    # Phase 10: a role for applications, held by the pipeline's own agent identity, is the test
+    # tool's role, which the agents part checks.
+    for_applications = {
+        packages.role_id(key, role)
+        for key, app in job.repo.applications.items()
+        for role in app.get("applicationRoles", [])
+    }
+    agented = job.agent_state() if for_applications else None
+    identities = {
+        agent.identity["id"]
+        for agent in (agented.found.values() if agented else [])
+        if agent.identity
+    }
     found = []
     for key, made in sorted(job.outputs().items()):
         if not (enterprise := made.get("service_principal_object_id")):
@@ -507,6 +524,8 @@ def access(job: Job) -> list[Finding]:
         for item in listed(ask, path):
             role = roles.get(item["appRoleId"], item["appRoleId"])
             if (item["principalId"], key, role) in held:
+                continue
+            if item["appRoleId"] in for_applications and item["principalId"] in identities:
                 continue
             who = f"{item['principalType'].lower()} {short_name(job, item['principalId'])}"
             line = f"{key}: {who} holds {role} without an access package"

@@ -5,9 +5,21 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
+    "application",
+    "role",
     "tools"
   ],
   "properties": {
+    "application": {
+      "type": "string",
+      "description": "The tool's own application, which the pipeline makes. An agent may call the tool only once it holds the role below on it.",
+      "pattern": "^[a-z][a-z0-9-]{1,62}$"
+    },
+    "role": {
+      "type": "string",
+      "description": "The role, in that application's applicationRoles, that idac-consent gives each agent.",
+      "pattern": "^[A-Za-z][A-Za-z0-9._-]{0,99}$"
+    },
     "tools": {
       "type": "object",
       "minProperties": 1,

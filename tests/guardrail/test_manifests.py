@@ -1096,10 +1096,25 @@ AGENT = "agents/ai-agent.json"
 AGENT_CLIENT = "00000000-0000-0000-0000-0000000000a6"
 
 
-def add_agent(sandbox, **changed):
-    """The real agent file, in Dev, once Dev records idac-agent."""
+TOOL_APP = {
+    "key": "agent-tool",
+    "purpose": "The test tool the AI agent calls",
+    "businessOwner": "identity-team",
+    "technicalOwner": "identity-team",
+    "lifecycle": "active",
+    "createdFrom": "registration",
+    "applicationRoles": ["Tools.Use"],
+    "environments": {"dev": {}, "test": {}, "prod": {}},
+}
+
+
+def add_agent(sandbox, tool=TOOL_APP, **changed):
+    """The real agent file, in Dev, once Dev records idac-agent and the tool's application
+    exists."""
     sandbox.edit("environments/dev.json", lambda e: e["clientIds"].update(agent=AGENT_CLIENT))
     sandbox.edit(AGENT, lambda a: a.update({"environments": ["dev"], **changed}))
+    if tool:
+        sandbox.add("applications/agent-tool.json", tool)
 
 
 def test_an_agent_dev_records_everything_for_passes(sandbox):
@@ -1126,6 +1141,14 @@ def test_an_agent_dev_records_everything_for_passes(sandbox):
 def test_agent_rules(sandbox, changed, reason):
     add_agent(sandbox, **changed)
     expect(sandbox, f"{AGENT}: {reason}")
+
+
+@pytest.mark.parametrize(
+    "tool", [None, {k: v for k, v in TOOL_APP.items() if k != "applicationRoles"}]
+)
+def test_an_agent_in_a_tenant_needs_the_tools_application_and_role(sandbox, tool):
+    add_agent(sandbox, tool=tool)
+    expect(sandbox, "agent-tool must be an application file with Tools.Use in its applicationRoles")
 
 
 def test_an_agent_cannot_take_an_applications_key(sandbox):

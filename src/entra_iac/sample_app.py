@@ -33,8 +33,11 @@ from entra_iac.bootstrap import (
     Target,
     account_command,
     account_safe,
+    agent_ids,
+    application_client_id,
     find_target,
 )
+from entra_iac.repository import load
 from entra_iac.saml import identifier
 
 KEY = "service-desk"
@@ -83,11 +86,7 @@ class Step:
 
 def client_id(shell: Shell, key: str = KEY) -> str:
     """An application's client ID in this tenant, found by its key, never by its name alone."""
-    found = shell.az("ad", "app", "list", "--display-name", key, "--query", "[].{c:appId,n:notes}")
-    matches = [a["c"] for a in found if a["n"] == f"idac:{key}"]
-    if len(matches) != 1:
-        raise BootstrapError(f"expected one {key} application in this tenant, found {len(matches)}")
-    return matches[0]
+    return application_client_id(shell, key)
 
 
 def saml_thumbprints(shell: Shell) -> str:
@@ -98,6 +97,33 @@ def saml_thumbprints(shell: Shell) -> str:
     # Each certificate also has a signing key with the same thumbprint. Count each one once.
     thumbprints = {identifier(c) for c in found or [] if c.get("usage") == "Verify"} - {""}
     return ",".join(sorted(thumbprints)) or "(none yet)"
+
+
+def tool_settings(shell: Shell, root: Path, environment: str, manifest: dict) -> str | None:
+    """The test tool's settings, from Phase 10, or None in a tenant with no agent: the tool's
+    client ID and role, what it offers, and each agent's tools and dates, by the application ID
+    of its agent identity. Run this again after the agent's file changes them."""
+    repo, _ = load(root)
+    here = {k: a for k, a in sorted(repo.agents.items()) if environment in a["environments"]}
+    if not here:
+        return None
+    catalogue = repo.policies["agent-tools"]
+    found = {}
+    for key, agent in here.items():
+        if ids := agent_ids(shell, key, manifest["clientIds"]["agent"]):
+            found[ids["identity"]] = {
+                "key": key,
+                "tools": agent["tools"],
+                "reviewBy": agent["reviewBy"],
+                "expires": agent["expires"],
+            }
+    settings = {
+        "client": application_client_id(shell, catalogue["application"]),
+        "role": catalogue["role"],
+        "tools": {n: {"needsApproval": t["needsApproval"]} for n, t in catalogue["tools"].items()},
+        "agents": found,
+    }
+    return json.dumps(settings, sort_keys=True, separators=(",", ":"))
 
 
 def image(shell: Shell, root: Path) -> str:
@@ -219,7 +245,12 @@ def refuse(message: str) -> tuple[str, ...]:
 
 
 def sample_steps(
-    host: Host, root: Path, client: str, wanted_image: str, saml_trusted: str
+    host: Host,
+    root: Path,
+    client: str,
+    wanted_image: str,
+    saml_trusted: str,
+    agent_tool: str | None = None,
 ) -> list[Step]:
     n, sub, place = host.n, host.sub, host.place
     app = ("--name", n.app, *place)
@@ -232,6 +263,8 @@ def sample_steps(
             "IDAC_IDENTITY_CLIENT_ID": found["clientId"] if found else "(not created yet)",
             "IDAC_SAML_THUMBPRINTS": saml_trusted,
             "IDAC_SCIM_TABLE": f"https://{n.account}.table.core.windows.net/{TABLE}",
+            # Phase 10: the test tool opens only in a tenant with an agent.
+            **({"IDAC_AGENT_TOOL": agent_tool} if agent_tool else {}),
         }
 
     def settings_ready() -> bool:
@@ -413,7 +446,12 @@ def run(root: Path, manifest: dict, environment: str, apply: bool) -> int:
         print(f"{environment}: {manifest['customDomain']} ({target.tenant_id})")
         host = Host(shell, target)
         steps = sample_steps(
-            host, root, client_id(shell), image(shell, root), saml_thumbprints(shell)
+            host,
+            root,
+            client_id(shell),
+            image(shell, root),
+            saml_thumbprints(shell),
+            tool_settings(shell, root, environment, manifest),
         )
         make(host, steps, apply)
         if address := host.address():

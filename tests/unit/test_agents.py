@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime
 
 import pytest
 
-from entra_iac import agents, repository
+from entra_iac import agents, packages, repository
 from entra_iac.agents import AgentError
 from entra_iac.synchronization import GraphError
 
@@ -22,6 +22,7 @@ class Tenant:
         self.blueprints: list[dict] = []
         self.principals: dict[str, str] = {}  # The blueprint's app ID -> the principal's ID
         self.identities: list[dict] = []
+        self.assignments: list[dict] = []  # Roles given to any principal, on any resource
         self.calls: list[tuple] = []
         self.refuse: set[str] = set()  # Writes to refuse, by method
         self.count = 0
@@ -47,6 +48,7 @@ class Tenant:
     def identity(self, blueprint: dict, **changed) -> dict:
         item = {
             "id": self.new("identity"),
+            "appId": self.new("agent-app"),
             "accountEnabled": True,
             "agentIdentityBlueprintId": blueprint["appId"],
             "sponsors": ["u-admin"],
@@ -95,6 +97,14 @@ class Tenant:
                 sponsor = body["sponsors@odata.bind"][0].rsplit("/", 1)[1]
                 return {"id": self.identity(blueprint, sponsors=[sponsor])["id"]}
             return {"value": self.identities}
+        if parts[-1] == "appRoleAssignments":
+            return {"value": [a for a in self.assignments if a["principalId"] == parts[1]]}
+        if "appRoleAssignedTo" in parts:
+            if method == "DELETE":
+                self.assignments = [a for a in self.assignments if a["id"] != parts[-1]]
+                return {}
+            self.assignments.append({"id": self.new("assignment"), **body})
+            return self.assignments[-1]
         identity = self.find(self.identities, parts[1])
         if method == "PATCH":
             identity["accountEnabled"] = body["accountEnabled"]
@@ -154,8 +164,11 @@ def test_a_new_agent_is_made_in_order_and_then_matches_its_file(repo):
     assert trust["name"] == "github-dev-run-ai-agent"
     after = plan(tenant, repo)
     assert after.changes == []
+    # verify names the IDs the agent signs in with, for the setup script and by hand.
+    made = tenant.identities[0]["appId"]
     assert agents.describe("ai-agent", after.wanted["ai-agent"], after.found["ai-agent"]) == (
-        "ai-agent: on (active), sponsor admin"
+        f"ai-agent: on (active), sponsor admin, blueprint {blueprint['appId']}, "
+        f"agent identity {made}"
     )
 
 
@@ -290,3 +303,84 @@ def test_the_digest_covers_the_objects_the_changes_go_to(repo):
     # The same change to another agent identity is another approval.
     tenant.identities[0]["id"] = "identity-other"
     assert plan(tenant, repo).digest != first.digest
+
+
+# The test tool's role, which idac-consent gives the agent identity
+
+TOOL = "tool-enterprise"
+ROLE = packages.role_id("agent-tool", "Tools.Use")
+
+
+def grants(tenant, repo, resource=TOOL):
+    return agents.grant_state(tenant, repo, "dev", AGENT_CLIENT, resource, TODAY)
+
+
+def made(repo):
+    tenant = Tenant()
+    apply(tenant, plan(tenant, repo))
+    return tenant, tenant.identities[0]["id"]
+
+
+def test_an_active_agent_is_given_the_tools_role_once(repo):
+    tenant, identity = made(repo)
+    state = grants(tenant, repo)
+    assert [agents.summary(c) for c in state.changes] == ["grant ai-agent: Tools.Use"]
+    journal = []
+    agents.apply_grants(tenant, state, journal.append, datetime(2027, 1, 10, tzinfo=UTC))
+    assert tenant.writes()[-1] == ("POST", f"servicePrincipals/{TOOL}/appRoleAssignedTo")
+    assert tenant.assignments == [
+        {
+            "id": tenant.assignments[0]["id"],
+            "principalId": identity,
+            "resourceId": TOOL,
+            "appRoleId": ROLE,
+        }
+    ]
+    assert journal[0]["status"] == "done"
+    assert grants(tenant, repo).changes == []
+
+
+def test_a_retiring_agent_loses_every_role_it_holds(repo):
+    tenant, identity = made(repo)
+    agents.apply_grants(tenant, grants(tenant, repo), [].append, datetime.now(UTC))
+    tenant.assignments.append(
+        {"id": "by-hand", "principalId": identity, "resourceId": "graph", "appRoleId": "r"}
+    )
+    # An active one keeps the tool's role, and loses one the pipeline did not give.
+    assert [agents.summary(c) for c in grants(tenant, repo).changes] == [
+        "revoke ai-agent: a role the pipeline did not give"
+    ]
+    repo.agents["ai-agent"]["lifecycle"] = "retiring"
+    state = grants(tenant, repo)
+    assert [agents.summary(c) for c in state.changes] == [
+        "revoke ai-agent: Tools.Use",
+        "revoke ai-agent: a role the pipeline did not give",
+    ]
+    agents.apply_grants(tenant, state, [].append, datetime.now(UTC))
+    assert tenant.assignments == []
+    assert ("DELETE", "servicePrincipals/graph/appRoleAssignedTo/by-hand") in tenant.writes()
+
+
+def test_an_agent_identity_this_release_makes_is_given_the_role_once_it_is_there(repo):
+    tenant = Tenant()
+    planned = grants(tenant, repo)
+    # The plan sees no agent identity: the agent job makes it, before the consent job runs.
+    assert [c["action"] for c in planned.changes] == ["grant"]
+    assert planned.bound() == {"agent:ai-agent": f"/{TOOL}"}
+    with pytest.raises(AgentError, match="not there yet"):
+        agents.apply_grants(tenant, planned, [].append, datetime.now(UTC))
+    apply(tenant, plan(tenant, repo))
+    now = grants(tenant, repo)
+    # The approval covers the agent identity found now, as it does a new application.
+    assert now.digest(planned.bound()) == planned.digest()
+    assert now.digest() != planned.digest()
+    # But not another tool.
+    other = grants(tenant, repo, resource="another")
+    assert other.digest(planned.bound()) != planned.digest()
+
+
+def test_an_agent_that_expired_before_it_was_made_is_given_nothing(repo):
+    assert (
+        agents.grant_state(Tenant(), repo, "dev", AGENT_CLIENT, TOOL, date(2027, 5, 1)).changes
+        == []
+    )

@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -471,17 +472,95 @@ def record(root: Path, environment: str, ids: dict) -> None:
     print(f"  recorded the new IDs in environments/{environment}.json")
 
 
+# Phase 10: what the AI agent signs in with, and the test tool it calls
+
+GRAPH_URL = "https://graph.microsoft.com/v1.0"
+
+
+def application_client_id(shell: Shell, key: str) -> str:
+    """An application's client ID in this tenant, found by its key, never by its name alone."""
+    found = shell.az("ad", "app", "list", "--display-name", key, "--query", "[].{c:appId,n:notes}")
+    matches = [a["c"] for a in found if a["n"] == f"idac:{key}"]
+    if len(matches) != 1:
+        raise BootstrapError(f"expected one {key} application in this tenant, found {len(matches)}")
+    return matches[0]
+
+
+def agent_ids(shell: Shell, key: str, agent_client: str) -> dict | None:
+    """The application IDs of an agent's blueprint and agent identity, or None until a release
+    has made both. They are found as the pipeline finds them: the blueprint by its name, owned
+    by idac-agent alone, and the one agent identity made from it."""
+
+    def get(path: str) -> dict:
+        return shell.az("rest", "--method", "get", "--url", f"{GRAPH_URL}/{path}")
+
+    name = urllib.parse.quote(f"displayName eq '{key}'", safe="'")
+    blueprints = [
+        a
+        for a in get(f"applications?$filter={name}&$select=id,appId")["value"]
+        if a.get("@odata.type") == "#microsoft.graph.agentIdentityBlueprint"
+    ]
+    if not blueprints:
+        return None
+    owners = [o.get("appId") for o in get(f"applications/{blueprints[0]['id']}/owners")["value"]]
+    if len(blueprints) > 1 or owners != [agent_client]:
+        raise BootstrapError(f"{key}: expected one blueprint, owned by idac-agent alone")
+    blueprint = blueprints[0]["appId"]
+    identities = [
+        s
+        for s in get(f"servicePrincipals?$filter={name}&$select=id,appId")["value"]
+        if s.get("@odata.type") == "#microsoft.graph.agentIdentity"
+    ]
+    if not identities:
+        return None
+    path = f"servicePrincipals/{identities[0]['id']}/microsoft.graph.agentIdentity"
+    made_from = get(f"{path}?$select=agentIdentityBlueprintId").get("agentIdentityBlueprintId")
+    if len(identities) > 1 or made_from != blueprint:
+        raise BootstrapError(f"{key}: expected one agent identity, made from its blueprint")
+    return {"blueprint": blueprint, "identity": identities[0]["appId"]}
+
+
+def agent_runs(shell: Shell, target: Target, manifest: dict, root: Path) -> dict[str, dict]:
+    """The variables of each agent's own GitHub environment, <env>-run-<key>, for each agent a
+    release has made in this tenant. The agent's runs need no approval: the test tool decides
+    what each call may do."""
+    repo, _ = load(root)
+    here = sorted(k for k, a in repo.agents.items() if target.environment in a["environments"])
+    if not here:
+        return {}
+    catalogue = repo.policies["agent-tools"]
+    tool = application_client_id(shell, catalogue["application"])
+    addresses = root / "checks" / "service-desk" / "addresses.json"
+    address = json.loads(addresses.read_text(encoding="utf-8")).get(target.environment, "")
+    runs = {}
+    for key in here:
+        ids = agent_ids(shell, key, manifest["clientIds"]["agent"])
+        if ids is None:
+            print(f"  {key} is not made yet. Run this again after the release that makes it.")
+            continue
+        runs[f"{target.environment}-run-{key}"] = {
+            "AZURE_TENANT_ID": target.tenant_id,
+            "BLUEPRINT_CLIENT_ID": ids["blueprint"],
+            "AGENT_CLIENT_ID": ids["identity"],
+            "TOOL_CLIENT_ID": tool,
+            "TOOL_URL": address,
+        }
+    return runs
+
+
 # GitHub
 
 
 IDENTITIES = ("read", "deploy", "consent", "policy")
 
 
-def github_environments(target: Target, client_ids: dict, owner_id: int) -> dict[str, dict]:
+def github_environments(
+    target: Target, client_ids: dict, owner_id: int, runs: dict[str, dict] | None = None
+) -> dict[str, dict]:
     """The settings each GitHub environment must have. idac-agent's, from Phase 10, exists only
-    once the tenant records that identity."""
+    once the tenant records that identity, and each agent's own, in runs, once it is made."""
     agent = [(f"{target.environment}-agent", "agent", target.environment == "prod")]
-    return {
+    pipeline = {
         name: {
             "reviewers": [{"type": "User", "id": owner_id}] if approval else [],
             "variables": {
@@ -502,16 +581,28 @@ def github_environments(target: Target, client_ids: dict, owner_id: int) -> dict
             *(agent if "agent" in client_ids else []),
         )
     }
+    return {
+        **pipeline,
+        **{name: {"reviewers": [], "variables": v} for name, v in (runs or {}).items()},
+    }
 
 
-def github(shell: Shell, target: Target, manifest: dict, repository: str, apply: bool) -> None:
+def github(
+    shell: Shell,
+    target: Target,
+    manifest: dict,
+    repository: str,
+    apply: bool,
+    root: Path | None = None,
+) -> None:
     client_ids = manifest.get("clientIds") or {}
     if missing := [i for i in IDENTITIES if i not in client_ids]:
         if apply:
             raise BootstrapError(f"run the identities step first: no {', '.join(missing)}")
         client_ids = {i: client_ids.get(i, "(not created yet)") for i in IDENTITIES}
     owner_id = json.loads(shell.ok("gh", "api", f"repos/{repository}"))["owner"]["id"]
-    for name, wanted in github_environments(target, client_ids, owner_id).items():
+    runs = agent_runs(shell, target, manifest, root) if root and "agent" in client_ids else {}
+    for name, wanted in github_environments(target, client_ids, owner_id, runs).items():
         approval = "needs your approval, with no bypass" if wanted["reviewers"] else "no approval"
         verb = "setting" if apply else "would set"
         print(f"  {verb} environment {name}: main branch only, {approval}")
@@ -692,7 +783,7 @@ def run(root: Path, manifest: dict, environment: str, step: str, apply: bool) ->
         elif step == "app-policy":
             app_policy(shell, apply)
         else:
-            github(shell, target, manifest, repository["nameWithOwner"], apply)
+            github(shell, target, manifest, repository["nameWithOwner"], apply, root)
     except BootstrapError as error:
         print(f"STOPPED  {error}")
         return 1

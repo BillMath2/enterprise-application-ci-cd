@@ -41,7 +41,7 @@ Finally, run the **Sign-in test** workflow on GitHub. It signs in as `idac-read`
 | --- | --- | --- |
 | `idac-read` | `Application.Read.All`, `Directory.Read.All`, `Synchronization.Read.All`, and `Policy.Read.All`. Also `EntitlementManagement.Read.All`, once the tenant records its catalog | Reads deployment and policy state; adds evidence |
 | `idac-deploy` | `Application.ReadWrite.OwnedBy`. From Phase 7, also the *Access package manager* role on the pipeline's catalog, given by hand | Changes deployment state; adds evidence |
-| `idac-consent` | `AppRoleAssignment.ReadWrite.All`, `DelegatedPermissionGrant.ReadWrite.All`, and `Application.Read.All` | Adds evidence |
+| `idac-consent` | `AppRoleAssignment.ReadWrite.All`, `DelegatedPermissionGrant.ReadWrite.All`, and `Application.Read.All`. Also `AgentIdentityBlueprint.Read.All` and `AgentIdentity.Read.All` in a tenant with an agent, from Phase 10 | Adds evidence |
 | `idac-policy` | `Policy.Read.All` and `Policy.ReadWrite.ConditionalAccess` | Changes policy state; reads deployment state; adds evidence |
 | `idac-agent`, from Phase 10 | `AgentIdentityBlueprint.Create`, `AgentIdentityBlueprintPrincipal.Create`, `AgentIdentity.ReadWrite.All`, `AgentIdentityBlueprint.Read.All`, and `AgentIdentityBlueprintPrincipal.Read.All`. Only in a tenant with an agent, where `idac-read` also gets `AgentIdentityBlueprint.Read.All`, `AgentIdentityBlueprintPrincipal.Read.All`, and `AgentIdentity.Read.All` | Adds evidence |
 
@@ -49,7 +49,7 @@ None of them can open the bootstrap state. `idac-consent` can grant any permissi
 
 ## The AI agent (Phase 10)
 
-A tenant gets `idac-agent` once `agents/ai-agent.json` lists it, or its environment file already records that identity. On a branch, add the tenant to the agent's file, then run `entra-iac bootstrap <env> identities` and `entra-iac bootstrap <env> github`, each as a preview and then with `--apply`. The first makes `idac-agent`, gives `idac-read` the three read permissions, and records `clientIds.agent`. The second makes the `<env>-agent` environment, which needs an approval in Prod. Commit both files in one pull request: CI accepts an agent in a tenant only once its environment file records `idac-agent`. The [Phase 10 guide](../docs/phases/phase-10-guide.md#3-the-agents-identity) has the rest.
+A tenant gets `idac-agent` once `agents/ai-agent.json` lists it, or its environment file already records that identity. On a branch, add the tenant to the agent's file, then run `entra-iac bootstrap <env> identities` and `entra-iac bootstrap <env> github`, each as a preview and then with `--apply`. The first makes `idac-agent`, gives `idac-read` the three read permissions, and records `clientIds.agent`. The second makes the `<env>-agent` environment, which needs an approval in Prod. Commit both files in one pull request: CI accepts an agent in a tenant only once its environment file records `idac-agent`. After the release that makes the agent, run `entra-iac bootstrap <env> github` again, which makes the agent's own `<env>-run-ai-agent` environment, and `entra-iac bootstrap <env> sample-app`, which gives the test tool its settings. The [Phase 10 guide](../docs/phases/phase-10-guide.md#5-the-agent) has the rest.
 
 ## The catalog for access packages (Phase 7)
 

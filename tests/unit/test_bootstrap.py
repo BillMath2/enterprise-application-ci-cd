@@ -413,3 +413,77 @@ def test_a_changed_setting_in_microsofts_rule_is_an_error(settings):
     shell, _ = tenant_policy(changed_microsoft_rule(**settings))
     with pytest.raises(BootstrapError, match="identifier URIs changed"):
         bootstrap.app_policy(shell, apply=True)
+
+
+# What the AI agent signs in with, from Phase 10
+
+AGENT = "00000000-0000-0000-0000-0000000000a6"  # idac-agent's client ID
+BLUEPRINT = {"@odata.type": "#microsoft.graph.agentIdentityBlueprint", "id": "b1", "appId": "ba"}
+IDENTITY = {"@odata.type": "#microsoft.graph.agentIdentity", "id": "i1", "appId": "ia"}
+PRINCIPAL = {"@odata.type": "#microsoft.graph.agentIdentityBlueprintPrincipal", "id": "p1"}
+
+
+def agent_tenant(
+    applications=(BLUEPRINT,), owners=(AGENT,), principals=(PRINCIPAL, IDENTITY), made_from="ba"
+):
+    """Graph's answers to the setup script, through az rest."""
+
+    def answer(tool, args):
+        url = args[args.index("--url") + 1] if "--url" in args else ""
+        if url.endswith("/owners"):
+            return {"value": [{"appId": o} for o in owners]}
+        if "/applications?" in url:
+            return {"value": [{"appId": "other"}, *applications]}
+        if "/servicePrincipals?" in url:
+            return {"value": list(principals)}
+        if "microsoft.graph.agentIdentity?" in url:
+            return {"agentIdentityBlueprintId": made_from}
+        if args[:3] == ("ad", "app", "list"):
+            return [{"c": "tool-client", "n": "idac:agent-tool"}]
+        return {}
+
+    return FakeShell(answer)
+
+
+def test_the_agent_is_found_as_the_pipeline_finds_it():
+    assert bootstrap.agent_ids(agent_tenant(), "ai-agent", AGENT) == {
+        "blueprint": "ba",
+        "identity": "ia",
+    }
+    # Not made yet.
+    assert bootstrap.agent_ids(agent_tenant(applications=()), "ai-agent", AGENT) is None
+    assert bootstrap.agent_ids(agent_tenant(principals=(PRINCIPAL,)), "ai-agent", AGENT) is None
+
+
+@pytest.mark.parametrize(
+    ("changed", "reason"),
+    [
+        ({"owners": ("someone-else",)}, "one blueprint, owned by idac-agent alone"),
+        ({"applications": (BLUEPRINT, {**BLUEPRINT, "id": "b2"})}, "one blueprint"),
+        ({"made_from": "another-blueprint"}, "one agent identity, made from its blueprint"),
+        ({"principals": (IDENTITY, {**IDENTITY, "id": "i2"})}, "one agent identity"),
+    ],
+)
+def test_a_lookalike_agent_stops_the_setup(changed, reason):
+    with pytest.raises(BootstrapError, match=reason):
+        bootstrap.agent_ids(agent_tenant(**changed), "ai-agent", AGENT)
+
+
+def test_the_agents_own_environment_has_what_it_signs_in_with_and_no_approval(root, sandbox):
+    sandbox.edit("agents/ai-agent.json", lambda a: a.update(environments=["dev"]))
+    runs = bootstrap.agent_runs(agent_tenant(), DEV, {"clientIds": {"agent": AGENT}}, sandbox.root)
+    address = json.loads((root / "checks/service-desk/addresses.json").read_text())["dev"]
+    assert runs == {
+        "dev-run-ai-agent": {
+            "AZURE_TENANT_ID": TENANT,
+            "BLUEPRINT_CLIENT_ID": "ba",
+            "AGENT_CLIENT_ID": "ia",
+            "TOOL_CLIENT_ID": "tool-client",
+            "TOOL_URL": address,
+        }
+    }
+    ids = {"read": "r", "deploy": "d", "consent": "c", "policy": "p", "agent": "a"}
+    found = bootstrap.github_environments(DEV, ids, 7, runs)
+    assert found["dev-run-ai-agent"] == {"reviewers": [], "variables": runs["dev-run-ai-agent"]}
+    # A tenant with no agent gets none.
+    assert bootstrap.agent_runs(agent_tenant(), DEV, {"clientIds": {"agent": AGENT}}, root) == {}

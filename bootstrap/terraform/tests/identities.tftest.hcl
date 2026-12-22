@@ -140,13 +140,21 @@ run "an_agent_adds_idac_agent_and_lets_the_read_identity_read_it" {
   }
 
   assert {
+    condition = [for k in keys(azuread_app_role_assignment.graph) : k if startswith(k, "consent/Agent")] == [
+      "consent/AgentIdentity.Read.All",
+      "consent/AgentIdentityBlueprint.Read.All",
+    ]
+    error_message = "With an agent, the consent identity should gain only what finds the agent identity."
+  }
+
+  assert {
     condition     = [for k in keys(azurerm_role_assignment.storage) : k if startswith(k, "agent/")] == ["agent/evidence"]
     error_message = "idac-agent should only add evidence."
   }
 
   assert {
-    condition     = length(azuread_app_role_assignment.graph) == 18 && azuread_application.pipeline["agent"].owners == null
-    error_message = "An agent should add only idac-agent's five permissions and idac-read's three, and no owner."
+    condition     = length(azuread_app_role_assignment.graph) == 20 && azuread_application.pipeline["agent"].owners == null
+    error_message = "An agent should add only idac-agent's five permissions, idac-read's three, and idac-consent's two, and no owner."
   }
 }
 
