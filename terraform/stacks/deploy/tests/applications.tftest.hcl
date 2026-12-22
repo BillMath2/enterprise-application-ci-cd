@@ -30,11 +30,11 @@ variables {
   manifests = "tests/manifests"
 }
 
-run "every_active_manifest_becomes_one_application" {
+run "every_active_or_retiring_manifest_becomes_one_application" {
   command = plan
 
   assert {
-    condition     = keys(module.application) == ["sample-app", "sample-custom", "sample-gallery"]
+    condition     = keys(module.application) == ["retiring-app", "sample-app", "sample-custom", "sample-gallery"]
     error_message = "The applications do not match the manifests."
   }
 }
@@ -348,5 +348,55 @@ run "a_saml_application_gets_its_services_addresses_and_its_certificates" {
       second = ["CN=example-second", "2027-11-30T00:00:00Z"]
     }
     error_message = "Each signing certificate must have its name and the end date its file gives."
+  }
+}
+
+# Phase 9: a retiring application lets nobody sign in, unless it provisions accounts here.
+run "a_retiring_application_lets_nobody_sign_in" {
+  command = apply
+
+  module {
+    source = "../../modules/application"
+  }
+
+  variables {
+    owner_object_id = "00000000-0000-0000-0000-0000000000dd"
+    manifest = {
+      key          = "example"
+      purpose      = "Example application"
+      createdFrom  = "registration"
+      lifecycle    = "retiring"
+      environments = { dev = {} }
+    }
+  }
+
+  assert {
+    condition     = azuread_service_principal.this.account_enabled == false
+    error_message = "A retiring application must let nobody sign in."
+  }
+}
+
+run "a_retiring_application_that_provisions_here_keeps_running_until_its_accounts_are_disabled" {
+  command = apply
+
+  module {
+    source = "../../modules/application"
+  }
+
+  variables {
+    owner_object_id = "00000000-0000-0000-0000-0000000000dd"
+    manifest = {
+      key          = "example"
+      purpose      = "Example application"
+      createdFrom  = "registration"
+      lifecycle    = "retiring"
+      provisioning = { users = { userName = "[userPrincipalName]" } }
+      environments = { dev = { provisioning = "https://scim.example.com/scim" } }
+    }
+  }
+
+  assert {
+    condition     = azuread_service_principal.this.account_enabled == true
+    error_message = "Provisioning must keep running while the accounts are disabled."
   }
 }

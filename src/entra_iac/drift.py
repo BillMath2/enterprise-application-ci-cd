@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-from entra_iac import grants, packages, plan_rules, saml, signin, synchronization
+from entra_iac import grants, packages, plan_rules, repository, saml, signin, synchronization
 from entra_iac.pipeline import (
     GRAPH,
     Job,
@@ -263,18 +263,11 @@ def packaged(job: Job) -> list[Finding]:
 # What the pipeline does not manage. Terraform cannot report it: it sees only what it made.
 
 GITHUB = "https://token.actions.githubusercontent.com"
-PERMISSIONS = "bootstrap/terraform/permissions.json"
+PERMISSIONS = repository.IDENTITY_PERMISSIONS
 DEFAULT_ACCESS = "00000000-0000-0000-0000-000000000000"  # An assignment that grants no role.
 
 
-def listed(ask: synchronization.Ask, path: str) -> list[dict]:
-    """Every page of a list. A refusal stops the part, because it is not an empty list."""
-    found, page = [], ask("GET", path)
-    while True:
-        found += page.get("value", [])
-        if not (link := page.get("@odata.nextLink")):
-            return found
-        page = ask("GET", link.removeprefix(f"{GRAPH}/v1.0/"))
+listed = synchronization.listed  # A refusal stops the part, because it is not an empty list.
 
 
 def known(job: Job, kind: str) -> dict[str, dict]:
@@ -408,7 +401,7 @@ def graph_grants(job: Job) -> list[Finding]:
         if made.get("service_principal_object_id")
     }
     expected = known(job, "servicePrincipal")
-    given = json.loads((job.root / PERMISSIONS).read_text(encoding="utf-8"))
+    given = repository.identity_permissions(job.root)
     identities: dict[str, tuple[str, set[str]]] = {}
     for name, client in sorted(job.manifest["clientIds"].items()):
         wanted = set(given["identities"].get(name, []))
@@ -569,8 +562,7 @@ AUDIT_DAYS = 30  # The longest a tenant keeps its audit log, with P1 or P2. Free
 
 def reads_audit_log(job: Job) -> bool:
     """Only once bootstrap/terraform/permissions.json gives idac-read the permission to."""
-    given = json.loads((job.root / PERMISSIONS).read_text(encoding="utf-8"))
-    return AUDIT_PERMISSION in given["identities"].get("read", [])
+    return repository.reads_audit_log(job.root)
 
 
 def who_changed(job: Job, targets: set[str]) -> dict[str, str]:

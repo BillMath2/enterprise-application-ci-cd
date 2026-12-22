@@ -1,0 +1,13 @@
+{
+  "key": "retiring-app",
+  "purpose": "Sample for the Terraform test",
+  "businessOwner": "identity-team",
+  "technicalOwner": "identity-team",
+  "lifecycle": "retiring",
+  "createdFrom": "registration",
+  "environments": {
+    "dev": {},
+    "test": {},
+    "prod": {}
+  }
+}

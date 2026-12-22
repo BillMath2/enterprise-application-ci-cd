@@ -146,6 +146,10 @@ RESERVED_KEYS = ("idac-", "drill-")
 # The schema already describes these, but nothing applies them yet. Refuse them until a phase
 # does, so that a file never promises what the tenant will not have.
 NOT_APPLIED_YET: dict[str, str] = {}
+# Phase 9: a lifecycle other than active does something only once Phase 9's tenant work starts,
+# which sets this to True. Until then CI refuses one, and the release never looks for a
+# retirement.
+RETIREMENT_STARTED = False
 # Entra refuses a SAML signing certificate that lasts longer than the tenant's rule allows.
 LONGEST_CERTIFICATE = timedelta(days=365)
 
@@ -423,6 +427,43 @@ def check_protected(repo: Repository) -> list[Problem]:
     return problems
 
 
+def retirement_groups(repo: Repository, lifecycle: str) -> list[list[str]]:
+    """The applications with this lifecycle, grouped with those they retire with."""
+    keys = sorted(k for k, app in repo.applications.items() if app["lifecycle"] == lifecycle)
+    group = {key: {key} for key in keys}
+    for key in keys:
+        other = repo.applications[key].get("retireWith")
+        if other in group and group[other] is not group[key]:
+            merged = group[key] | group[other]
+            for member in merged:
+                group[member] = merged
+    return sorted({tuple(sorted(g)) for g in group.values()})
+
+
+def check_lifecycle(repo: Repository) -> list[Problem]:
+    """Linked applications share a lifecycle, and only one retirement is under way at a time."""
+    problems = []
+    for name, app in sorted(repo.applications.items()):
+        path = f"applications/{name}.json"
+        if app["lifecycle"] != "active" and not RETIREMENT_STARTED:
+            problems.append(
+                Problem(
+                    path, f"{app['lifecycle']} is not applied until Phase 9's tenant work starts"
+                )
+            )
+        other = app.get("retireWith")
+        if other is None:
+            continue
+        if other == name or other not in repo.applications:
+            problems.append(Problem(path, "retireWith must name another application"))
+        elif repo.applications[other]["lifecycle"] != app["lifecycle"]:
+            problems.append(Problem(path, f"retires with {other}, so its lifecycle must match"))
+    if len(groups := retirement_groups(repo, "retiring")) > 1:
+        named = "; ".join(", ".join(g) for g in groups)
+        problems.append(Problem("applications", f"only one retirement at a time, not {named}"))
+    return problems
+
+
 def check_drift(repo: Repository) -> list[Problem]:
     """Each object is known once in a tenant, and each finding is excepted once. An expired
     exception is not refused here: the scan reports its finding again."""
@@ -562,6 +603,7 @@ ALL = (
     check_removals,
     check_adopted,
     check_protected,
+    check_lifecycle,
     check_drift,
     check_conditional_access,
     check_what_if,

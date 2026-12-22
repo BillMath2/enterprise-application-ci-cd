@@ -135,11 +135,14 @@ def read_found(token: str, target: Target, graph: Graph) -> Found:
 
 
 def wanted(repo: Repository) -> dict[str, set[tuple[str, str]]]:
-    """What each active application's file asks for, as (type, permission) pairs."""
+    """What each active application's file asks for, as (type, permission) pairs. A retiring
+    one, from Phase 9, wants none, so that each grant it holds is revoked."""
     return {
         key: {(p["type"], p["value"]) for p in app.get("graphPermissions", [])}
-        for key, app in repo.applications.items()
         if app["lifecycle"] == "active"
+        else set()
+        for key, app in repo.applications.items()
+        if app["lifecycle"] in ("active", "retiring")
     }
 
 

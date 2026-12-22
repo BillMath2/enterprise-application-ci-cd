@@ -74,6 +74,11 @@ locals {
   # application being taken over may already have one. Either way it is taken over, not made.
   enterprise_exists = local.template_id != null || can(var.manifest.environments[var.environment].adoptObjectId)
 
+  # Phase 9: a retiring application's enterprise application lets nobody sign in, unless it
+  # provisions accounts in this tenant. Then it keeps running until they are disabled.
+  provisions = can(var.manifest.provisioning) && try(var.manifest.environments[var.environment].provisioning, null) != null
+  signs_in   = try(var.manifest.lifecycle, "active") != "retiring" || local.provisions
+
   # Exactly one of the two application resources below exists.
   client_id      = one(concat(azuread_application.this[*].client_id, azuread_application.from_template[*].client_id))
   object_id      = one(concat(azuread_application.this[*].object_id, azuread_application.from_template[*].object_id))
@@ -188,6 +193,7 @@ resource "azuread_service_principal" "this" {
   client_id                    = local.client_id
   owners                       = [var.owner_object_id]
   app_role_assignment_required = true
+  account_enabled              = local.signs_in
   notes                        = "idac:${var.manifest.key}"
   use_existing                 = local.enterprise_exists
 
