@@ -20,6 +20,10 @@ It runs with a user-assigned managed identity that service-desk trusts, so it ne
   application in Entra, with its own access, so a SAML sign-in opens only the /saml pages.
 - /scim is where Entra provisions the app's accounts, as service-desk-scim. scim.py describes it.
   No sign-in opens it, and its tokens open nothing else.
+- /tool is the test tool an AI agent calls, from Phase 10, with its agent identity's token.
+  agent_tool.py describes what it refuses. An Administrator approves the calls that need it at
+  /admin/approvals, and reads every call at /admin/agent-log. Until the setup script gives the
+  app the tool's settings, the tool is closed.
 """
 
 from __future__ import annotations
@@ -36,6 +40,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import agent_tool
 import msal
 import saml_page
 import scim
@@ -173,6 +178,12 @@ def accounts() -> scim.Endpoint:
 
 
 ACCOUNTS = accounts()
+# The test tool for the AI agent. It gives the agent counts of the accounts, never who.
+TOOL = agent_tool.from_settings(
+    TENANT, os.environ.get("IDAC_AGENT_TOOL", ""), lambda: ACCOUNTS.summary().get("accounts", {})
+)
+ADMINISTRATOR = "Administrator"
+TOOL_PAGES = ("/admin/approvals", "/admin/agent-log")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -215,6 +226,8 @@ class Handler(BaseHTTPRequestHandler):
             self.end_session()
             back = urllib.parse.quote(f"{self.base()}/", safe="")
             return self.redirect(f"{AUTHORITY}/oauth2/v2.0/logout?post_logout_redirect_uri={back}")
+        if url.path in TOOL_PAGES:
+            return self.tool_page(url.path, session or {})
         if url.path in ("/me", *PAGES):
             user = (session or {}).get("user")
             if user is None:
@@ -230,13 +243,20 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # Entra posts its answer to a sign-in here.
         path = urllib.parse.urlsplit(self.path).path
         provisioning = path.startswith("/scim")
-        if path not in ("/signin-oidc", "/saml/acs") and not provisioning:
+        posted = ("/signin-oidc", "/saml/acs", "/tool", "/admin/approvals")
+        if path not in posted and not provisioning:
             return self.reply(404, {"error": "not found"})
         if (body := self.body()) is None:
             return self.reply(413, {"refused": "the form is too large"})
         if provisioning:
             return self.scim(body)
+        if path == "/tool":
+            if TOOL is None:
+                return self.reply(404, {"error": "not found"})
+            return self.reply(*TOOL.call(self.headers.get("Authorization", ""), body))
         answer = dict(urllib.parse.parse_qsl(body.decode("utf-8", "replace")))
+        if path == "/admin/approvals":
+            return self.approve(self.session() or {}, answer)
         if path == "/saml/acs":
             return self.saml_signed_in(self.session() or {}, answer)
         self.signed_in(self.session() or {}, answer)
@@ -248,6 +268,45 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self) -> None:
         self.scim(b"")
+
+    def tool_page(self, path: str, session: dict) -> None:
+        """The tool's pages for an Administrator: the calls waiting, and every call so far."""
+        user = session.get("user")
+        if user is None:
+            return self.redirect("/login")
+        if ADMINISTRATOR not in user["roles"]:
+            return self.reply(403, {"page": path, "refused": f"needs the role {ADMINISTRATOR}"})
+        if TOOL is None:
+            return self.reply(404, {"error": "not found"})
+        if path == "/admin/agent-log":
+            return self.reply(200, {"log": TOOL.recent()})
+        text = agent_tool.page(TOOL.waiting(), session["form"]).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        # Nothing on the page runs, loads, or can be framed, and its form posts only here.
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'none'; form-action 'self'; frame-ancestors 'none'",
+        )
+        self.finish_headers(len(text))
+        self.wfile.write(text)
+
+    def approve(self, session: dict, form: dict) -> None:
+        """An Administrator approves one waiting call. The form must carry this session's own
+        token, so that another site cannot post it with the session's cookie."""
+        user = session.get("user")
+        if user is None or ADMINISTRATOR not in user["roles"]:
+            return self.reply(403, {"refused": f"needs the role {ADMINISTRATOR}"})
+        if TOOL is None:
+            return self.reply(404, {"error": "not found"})
+        expected = session.get("form", "")
+        if not expected or not secrets.compare_digest(form.get("form", ""), expected):
+            return self.reply(403, {"refused": "the form did not come from this app"})
+        if not session.get("oid"):
+            return self.reply(403, {"refused": "the sign-in did not say who you are"})
+        if not TOOL.approve(form.get("approval", ""), session["oid"]):
+            return self.reply(404, {"refused": "no such call is waiting"})
+        self.redirect("/admin/approvals")
 
     def body(self) -> bytes | None:
         """What was sent, or None if it is longer than anything Entra sends."""
@@ -322,6 +381,9 @@ class Handler(BaseHTTPRequestHandler):
             "audience": claims["aud"],
             "tenant": claims["tid"],
         }
+        # For the test tool's approvals: who approved, and a token the approval form must carry.
+        session["oid"] = claims.get("oid")
+        session["form"] = secrets.token_urlsafe(16)
         self.redirect("/me")
 
     def session(self, start: bool = False) -> dict | None:

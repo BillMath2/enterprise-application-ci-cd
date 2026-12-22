@@ -240,3 +240,71 @@ def test_sign_ins_nobody_finished_are_forgotten(server, clock):
     clock.now += module.SESSION_TIME + 1
     get(port, "/")
     assert module.SESSIONS == {}
+
+
+# The test tool for the AI agent, from Phase 10. agent_tool.py has its own tests.
+
+
+def raw(port, path, cookie="", form=None):
+    """Like get, for a page that is not JSON."""
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    headers = {"Cookie": cookie}
+    if form is not None:
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
+    connection.request("GET" if form is None else "POST", path, body=form, headers=headers)
+    response = connection.getresponse()
+    return response.status, dict(response.getheaders()), response.read().decode()
+
+
+@pytest.fixture
+def tool(server, monkeypatch):
+    """The tool with one call waiting for approval, and an Administrator signed in."""
+    module, entra, port = server
+    settings = {"client": "c", "role": "Tools.Use", "tools": {}, "agents": {}}
+    made = module.agent_tool.Tool(TENANT, settings, lambda _: None, dict)
+    made.approvals["a1"] = {
+        "identity": "agent",
+        "tool": "tickets.close",
+        "ticket": "T-2",
+        "agent": "ai-agent",
+        "asked": "2027-01-10T12:00:00+00:00",
+        "approvedBy": None,
+        "used": False,
+    }
+    monkeypatch.setattr(module, "TOOL", made)
+    entra.result = {"id_token_claims": {**GOOD, "roles": ["Administrator"], "oid": "u-admin"}}
+    cookie, _ = sign_in(port)
+    return made, port, cookie
+
+
+def test_without_its_settings_the_tool_is_closed(server):
+    module, _, port = server
+    assert module.TOOL is None
+    assert get(port, "/tool", form="{}")[0] == 404
+
+
+def test_only_an_administrator_sees_the_calls_waiting(server, monkeypatch):
+    module, _, port = server
+    monkeypatch.setattr(module, "TOOL", object())
+    assert get(port, "/admin/approvals")[0] == 302
+    cookie, _ = sign_in(port)  # With the Agent role only.
+    status, _, answer = get(port, "/admin/approvals", cookie)
+    assert (status, answer["refused"]) == (403, "needs the role Administrator")
+    assert get(port, "/admin/agent-log", cookie)[0] == 403
+    assert get(port, "/admin/approvals", cookie, form="approval=a1")[0] == 403
+
+
+def test_an_administrator_approves_a_waiting_call_with_the_pages_own_form(tool):
+    made, port, cookie = tool
+    status, headers, page = raw(port, "/admin/approvals", cookie)
+    assert status == 200
+    assert "frame-ancestors 'none'" in headers["Content-Security-Policy"]
+    token = page.split('name="form" value="')[1].split('"')[0]
+    # Without the form's token, as another site could post it with the cookie.
+    assert raw(port, "/admin/approvals", cookie, "approval=a1&form=wrong")[0] == 403
+    assert made.approvals["a1"]["approvedBy"] is None
+    status, headers, _ = raw(port, "/admin/approvals", cookie, f"approval=a1&form={token}")
+    assert (status, headers["Location"]) == (302, "/admin/approvals")
+    assert made.approvals["a1"]["approvedBy"] == "u-admin"
+    assert raw(port, "/admin/approvals", cookie, f"approval=a1&form={token}")[0] == 404
+    assert get(port, "/admin/agent-log", cookie)[2] == {"log": []}

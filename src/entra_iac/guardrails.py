@@ -220,6 +220,13 @@ def check_applications(repo: Repository, today: date | None = None) -> list[Prob
                 Problem(path, f"what template {template} sets is not recorded in {TEMPLATES}")
             )
         problems += [Problem(path, reason) for reason in sign_on_problems(app, today)]
+        # Phase 10: roles for applications and agents, on an API the pipeline registers.
+        if "applicationRoles" in app and app["createdFrom"] != "registration":
+            problems.append(Problem(path, "applicationRoles is only for a registered application"))
+        if both := sorted(set(app.get("applicationRoles", [])) & set(app.get("roles", []))):
+            problems.append(
+                Problem(path, f"{', '.join(both)} cannot be in both roles and applicationRoles")
+            )
         # An application from a template keeps the template's own sign-in addresses, unless it
         # signs in with SAML: then its file names the service's reply address.
         saml = (app.get("signOn") or {}).get("mode") == "saml"

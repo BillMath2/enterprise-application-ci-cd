@@ -45,6 +45,9 @@ locals {
   # Roles a person can be given. Their IDs are worked out from the key and the role, so they
   # never change.
   roles = try(var.manifest.roles, [])
+  # From Phase 10: roles another application or an AI agent can be given, on an API the
+  # pipeline registers. Nobody signs in with them. Their IDs are worked out the same way.
+  application_roles = try(var.manifest.applicationRoles, [])
 
   # SAML sign-in, for an application from a template.
   saml        = try(var.manifest.signOn.mode, null) == "saml"
@@ -114,6 +117,26 @@ resource "azuread_application" "this" {
       enabled              = true
       id                   = uuidv5("url", "https://idac.invalid/${var.manifest.key}/roles/${app_role.value}")
       value                = app_role.value
+    }
+  }
+
+  dynamic "app_role" {
+    for_each = toset(local.application_roles)
+    content {
+      allowed_member_types = ["Application"]
+      description          = "${app_role.value} in ${var.manifest.key}, for applications and agents"
+      display_name         = app_role.value
+      enabled              = true
+      id                   = uuidv5("url", "https://idac.invalid/${var.manifest.key}/roles/${app_role.value}")
+      value                = app_role.value
+    }
+  }
+
+  # An API that applications call takes version 2 tokens, which name the caller in azp.
+  dynamic "api" {
+    for_each = length(local.application_roles) > 0 ? [2] : []
+    content {
+      requested_access_token_version = api.value
     }
   }
 
