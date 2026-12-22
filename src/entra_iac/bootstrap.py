@@ -391,9 +391,18 @@ def refuse_deletions(plan: dict) -> None:
 
 
 def identities(
-    shell: Shell, target: Target, root: Path, repository: str, apply: bool, ask=input
+    shell: Shell,
+    target: Target,
+    root: Path,
+    repository: str,
+    apply: bool,
+    ask=input,
+    has_catalog: bool = False,
 ) -> dict | None:
-    """Plan the pipeline identities and, if confirmed, create them. Return their IDs."""
+    """Plan the pipeline identities and, if confirmed, create them. Return their IDs.
+
+    From Phase 7, a tenant that records a catalog lets idac-read read its access packages.
+    """
     source = root / "bootstrap" / "terraform"
     env = {
         "ARM_USE_CLI": "true",
@@ -403,6 +412,7 @@ def identities(
         "TF_VAR_subscription_id": target.subscription_id,
         "TF_VAR_storage_account_id": target.account_id,
         "TF_VAR_github_subject_prefix": subject_prefix(shell, repository),
+        "TF_VAR_has_catalog": "true" if has_catalog else "false",
     }
     with tempfile.TemporaryDirectory(prefix="idac-") as temp:
         work = Path(temp) / "terraform"
@@ -661,7 +671,8 @@ def run(root: Path, manifest: dict, environment: str, step: str, apply: bool) ->
         if step == "storage":
             storage(shell, target, apply)
         elif step == "identities":
-            ids = identities(shell, target, root, repository["nameWithOwner"], apply)
+            name, catalog = repository["nameWithOwner"], "catalogId" in manifest
+            ids = identities(shell, target, root, name, apply, has_catalog=catalog)
             first_state(shell, target, root, apply)
             if ids:
                 record(root, environment, ids)

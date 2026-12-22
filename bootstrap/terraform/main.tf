@@ -11,7 +11,12 @@ locals {
       # Directory.Read.All, from Phase 3, is the least that can list delegated grants.
       # Synchronization.Read.All, from Phase 5, reads provisioning jobs and their mappings.
       # Policy.Read.All, from Phase 6, reads Conditional Access policies and asks What If.
-      graph_permissions = ["Application.Read.All", "Directory.Read.All", "Synchronization.Read.All", "Policy.Read.All"]
+      # EntitlementManagement.Read.All, from Phase 7, reads the access packages, but only once the
+      # tenant records the catalog an administrator made for them.
+      graph_permissions = concat(
+        ["Application.Read.All", "Directory.Read.All", "Synchronization.Read.All", "Policy.Read.All"],
+        var.has_catalog ? ["EntitlementManagement.Read.All"] : []
+      )
       containers = {
         state-deploy = "Storage Blob Data Reader"
         state-policy = "Storage Blob Data Reader"

@@ -14,6 +14,7 @@ mock_provider "azuread" {
         "Synchronization.Read.All"               = "00000000-0000-0000-0000-000000000007"
         "Policy.Read.All"                        = "00000000-0000-0000-0000-000000000008"
         "Policy.ReadWrite.ConditionalAccess"     = "00000000-0000-0000-0000-000000000009"
+        "EntitlementManagement.Read.All"         = "00000000-0000-0000-0000-00000000000a"
       }
     }
   }
@@ -73,6 +74,30 @@ run "permissions_are_exactly_what_phase_6_needs" {
   assert {
     condition     = alltrue([for app in azuread_application.pipeline : app.owners == null && length(app.password) == 0])
     error_message = "A pipeline identity must not have an owner or a password."
+  }
+}
+
+run "a_catalog_lets_the_read_identity_read_access_packages" {
+  command = plan
+
+  variables {
+    has_catalog = true
+  }
+
+  assert {
+    condition = [for k in keys(azuread_app_role_assignment.graph) : k if startswith(k, "read/")] == [
+      "read/Application.Read.All",
+      "read/Directory.Read.All",
+      "read/EntitlementManagement.Read.All",
+      "read/Policy.Read.All",
+      "read/Synchronization.Read.All",
+    ]
+    error_message = "With a catalog, the read identity should gain only EntitlementManagement.Read.All."
+  }
+
+  assert {
+    condition     = length(azuread_app_role_assignment.graph) == 11 && length(one(azuread_application.pipeline["read"].required_resource_access).resource_access) == 5
+    error_message = "A catalog should change only what the read identity holds and asks for."
   }
 }
 

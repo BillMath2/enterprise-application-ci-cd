@@ -39,9 +39,13 @@ Finally, run the **Sign-in test** workflow on GitHub. It signs in as `idac-read`
 
 | Identity | Microsoft Graph | Storage |
 | --- | --- | --- |
-| `idac-read` | `Application.Read.All`, `Directory.Read.All`, `Synchronization.Read.All`, and `Policy.Read.All` | Reads deployment and policy state; adds evidence |
-| `idac-deploy` | `Application.ReadWrite.OwnedBy` | Changes deployment state; adds evidence |
+| `idac-read` | `Application.Read.All`, `Directory.Read.All`, `Synchronization.Read.All`, and `Policy.Read.All`. Also `EntitlementManagement.Read.All`, once the tenant records its catalog | Reads deployment and policy state; adds evidence |
+| `idac-deploy` | `Application.ReadWrite.OwnedBy`. From Phase 7, also the *Access package manager* role on the pipeline's catalog, given by hand | Changes deployment state; adds evidence |
 | `idac-consent` | `AppRoleAssignment.ReadWrite.All`, `DelegatedPermissionGrant.ReadWrite.All`, and `Application.Read.All` | Adds evidence |
 | `idac-policy` | `Policy.Read.All` and `Policy.ReadWrite.ConditionalAccess` | Changes policy state; reads deployment state; adds evidence |
 
 None of them can open the bootstrap state. `idac-consent` can grant any permission, even to itself, so it is equivalent to a Global Administrator: its environment needs an approval in Test and Prod. `idac-policy` can change every Conditional Access policy and security defaults, so its environment needs an approval in Test and Prod too. Later phases add permissions here only when they need them.
+
+## The catalog for access packages (Phase 7)
+
+Entitlement management refuses the Azure CLI's sign-in, so the administrator makes the catalog by hand, once the tenant has its licenses. The [Phase 7 guide](../docs/phases/phase-7-guide.md#5-the-catalog) has the steps: make the catalog, add `service-desk` and `service-desk-scim` to it, and make `idac-deploy` its access package manager. Then record the catalog's ID as `catalogId` in `environments/<env>.json`, and run `entra-iac bootstrap <env> identities` again. Now it also gives `idac-read` `EntitlementManagement.Read.All`, and nothing else.
