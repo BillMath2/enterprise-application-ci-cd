@@ -163,3 +163,23 @@ def test_no_job_is_skipped_just_because_an_earlier_one_was(root):
         if before(name) & skippable:
             condition = job.get("if", "")
             assert "always()" in condition or "!cancelled()" in condition, name
+
+
+def test_the_drift_scan_runs_by_hand_waits_for_releases_and_cannot_change_a_tenant(root):
+    found = workflows(root)
+    scan, release = found["drift.yml"], found["release.yml"]
+    # Until Phase 8's tenant work starts, nothing starts it but a person.
+    assert scan[True] == {"workflow_dispatch": None}
+    for name in ("dev", "test", "prod"):
+        assert scan["jobs"][name]["concurrency"] == release["jobs"][name]["concurrency"]
+    jobs = found["drift-environment.yml"]["jobs"]
+    assert jobs["scan"]["environment"] == "${{ inputs.environment }}-read"
+    assert jobs["scan"]["permissions"] == {"contents": "read", "id-token": "write"}
+    # The job that writes issues cannot sign in, and never runs for another branch.
+    assert jobs["issues"]["permissions"] == {
+        "contents": "read",
+        "issues": "write",
+        "actions": "write",
+    }
+    assert "environment" not in jobs["issues"]
+    assert jobs["issues"]["if"] == "!cancelled() && github.ref == 'refs/heads/main'"

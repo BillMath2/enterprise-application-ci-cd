@@ -9,6 +9,7 @@ from entra_iac import (
     app_checks,
     bootstrap,
     drift,
+    drift_issues,
     drills,
     guardrails,
     pipeline,
@@ -44,6 +45,7 @@ def main(argv: list[str] | None = None) -> int:
     checks = commands.add_parser("app-checks", help="used by GitHub to run each app's own checks")
     checks.add_argument("environment", choices=repository.ENVIRONMENTS)
     scan = commands.add_parser("drift", help="used by GitHub to find where a tenant differs")
+    scan.add_argument("action", choices=("scan", "issues"))
     scan.add_argument("environment", choices=repository.ENVIRONMENTS)
     args = parser.parse_args(argv)
 
@@ -66,6 +68,8 @@ def main(argv: list[str] | None = None) -> int:
         return pipeline.run(args.root, repo, args.step, args.environment)
     if args.command == "app-checks":
         return app_checks.run(args.root, repo, args.environment)
+    if args.command == "drift" and args.action == "issues":
+        return drift_issues.run(args.environment)
     if args.command == "drift":
         return drift.run(args.root, repo, args.environment)
     if args.command == "signin-test":
