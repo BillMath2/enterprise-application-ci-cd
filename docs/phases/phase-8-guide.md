@@ -1,6 +1,6 @@
 # Phase 8: what was built, and how to build it by hand
 
-**In progress, ahead of its turn.** Phases 6 and 7 are not closed yet. Under the plan's rule for working ahead, Phase 8's code is written now, and it changes no tenant. Nothing runs it until Phase 8's tenant work starts, after Phase 7 is signed off. This guide records each step as it is done, and the steps still to come are listed in section 3. Codex reviews the phase, and it is signed off, only once every item on its done-when list is met.
+**In progress, ahead of its turn.** Phases 6 and 7 are not closed yet. Under the plan's rule for working ahead, Phase 8's code is written now, and it changes no tenant. Nothing runs it until Phase 8's tenant work starts, after Phase 7 is signed off. This guide records each step as it is done, and the steps still to come are listed in section 4. Codex reviews the phase, and it is signed off, only once every item on its done-when list is met.
 
 Phase 8 finds where each tenant differs from the files: a setting changed in the admin center, a secret or a grant added by hand, a policy edited. It changes nothing itself. A person either releases the files again, or changes them through a pull request to accept what the tenant holds.
 
@@ -9,20 +9,22 @@ Phase 8 finds where each tenant differs from the files: a setting changed in the
 | # | Section | Status |
 | --- | --- | --- |
 | 1 | [Decisions made with the engineer](#1-decisions-made-with-the-engineer) | Ongoing |
-| 2 | [The scan of what the pipeline manages](#2-the-scan-of-what-the-pipeline-manages) | 🔧 In review in pull request 75. Nothing runs it yet |
-| 3 | [Still to do](#3-still-to-do) | ⏳ |
-| 4 | [Problems found, and how they were fixed](#4-problems-found-and-how-they-were-fixed) | None yet |
-| 5 | [Done when, and where it stands](#5-done-when-and-where-it-stands) | ⏳ |
+| 2 | [The scan of what the pipeline manages](#2-the-scan-of-what-the-pipeline-manages) | ✅ Merged on December 22, 2026. Nothing runs it yet |
+| 3 | [What the pipeline does not manage](#3-what-the-pipeline-does-not-manage) | 🔧 In review in pull request 76. Nothing runs it yet |
+| 4 | [Still to do](#4-still-to-do) | ⏳ |
+| 5 | [Problems found, and how they were fixed](#5-problems-found-and-how-they-were-fixed) | None yet |
+| 6 | [Done when, and where it stands](#6-done-when-and-where-it-stands) | ⏳ |
 
 ## 1. Decisions made with the engineer
 
 - **Work ahead of the trials** (December 21, 2026). Phase 8's code may be merged before Phases 6 and 7 close, as long as merging it changes no tenant. Until Phase 8 starts, it stays switched off: no schedule, no scan after each release, no alert for a missing scan, and no read that needs a permission not given yet. The plan has said so since pull request 70.
 - **What waits for the trials** (December 21, 2026, agreed with Codex). The edited Conditional Access policy, which is a fault injection and so is tried in Dev, and the Microsoft-managed policies, which only a licensed tenant has. Who made each change waits for them too, if Graph does not answer the audit log on Free.
-- **Three pieces of code** (December 22, 2026). First the scan of what the pipeline manages (section 2). Then what it does not manage, with the objects it knows about and the exceptions. Then the workflow, the issues, who made each change, and the alert for a missing scan.
+- **What else the scan reports** (December 22, 2026). Earlier phases said Phase 8 would report a certificate or outside trust added to a pipeline identity (the threat model), access given other than through a package (Phase 2), and grants nobody approved (Phase 3). Section 3 covers all three.
+- **Three pieces of code** (December 22, 2026). First the scan of what the pipeline manages (section 2). Then what it does not manage, with the objects it knows about and the exceptions (section 3). Then the workflow, the issues, who made each change, and the alert for a missing scan.
 
 ## 2. The scan of what the pipeline manages
 
-🔧 **In review** in pull request 75. Nothing runs it yet: the workflow comes in a later piece (section 3).
+✅ **Merged on December 22, 2026** (pull request 75). Nothing runs it yet: the workflow comes in a later piece (section 4).
 
 `python -m entra_iac drift <env>` signs in as `idac-read` and reads what a release's `plan` and `verify` read. It changes nothing, and it takes no lock on either state. Each difference is a finding.
 
@@ -60,28 +62,76 @@ The log and the job's outputs name keys, fields, and permissions, never values. 
 3. In the admin center, for each file in `applications/`, under **App registrations** > the application: **Certificates & secrets** shows no client secret or certificate, and its **Federated credentials** tab shows only the managed identity the file names; **Owners** lists only `idac-deploy`; and **Authentication** allows accounts in this organizational directory only. Under **Enterprise applications**, it is listed, **Properties** shows **Assignment required?** as **Yes**, and **Owners** lists only `idac-deploy`.
 4. For grants, SAML certificates, provisioning, and packages, make the checks in the guides that built them: [Phase 3](phase-3-guide.md#3-granting-and-revoking), [Phase 4](phase-4-guide.md), [Phase 5](phase-5-guide.md), and [Phase 7](phase-7-guide.md#3-the-package-code).
 
-## 3. Still to do
+## 3. What the pipeline does not manage
+
+🔧 **In review** in pull request 76. Nothing runs it yet.
+
+Terraform reports only what it made, so these parts of the scan look at everything else in the tenant. They come after the parts in section 2, and their findings have the same severity, owner, ID, and evidence.
+
+| Part | What it finds | Severity |
+| --- | --- | --- |
+| `outside-applications` | An application no file manages, that is neither one of the pipeline's identities nor a known object | **High** |
+| `outside-policies` | A Conditional Access policy the policy stack did not make, and that is not known. A known policy, such as a Microsoft-managed one, in another state than the one recorded for it | **High**. **Low** for a known policy that no longer exists |
+| `pipeline-identities` | On `idac-read`, `idac-deploy`, `idac-consent`, or `idac-policy`, or on their enterprise applications: a secret or certificate; an owner; or a trust other than the one GitHub environment each trusts | **Critical**. **High** for an identity that no longer trusts its environment |
+| `graph-grants` | Every Graph permission granted in the tenant, to anything. The `grants` part checks the pipeline's applications; this checks the rest. A pipeline identity must hold exactly what `bootstrap/terraform/permissions.json` gives it. Anything else that holds a permission no file gives it is reported, including delegated permissions that one person consented to | **Critical**. **High** for one a pipeline identity is missing |
+| `access` | Each user, group, or application given a role on one of the pipeline's applications other than through an access package. In a tenant that no package file lists, that is everyone given one | **High** |
+
+`outside-policies` is not read when the policy stack's plan failed, and `graph-grants` and `access` are not read when the deploy stack's plan failed, since each needs what that plan read.
+
+**Every other Graph grant.** The scan lists every application permission granted on Microsoft Graph, and every delegated grant, in two reads. A grant made by hand, or by a misused `idac-consent`, to anything outside the files is therefore reported, whoever holds it.
+
+**A pipeline identity's trust.** Each identity must trust one subject: GitHub's name for this repository, followed by `:environment:` and its own environment, such as `dev-read`. The scan learns the repository's part from its own sign-in, so no file has to record it.
+
+**`policies/drift.json`** holds two lists:
+
+- **known**, for each tenant: objects outside the pipeline that are expected there. Each has a type (`application`, `servicePrincipal`, or `conditionalAccessPolicy`), its object ID, and why it is there. A policy also has its state, so that a Microsoft-managed policy that turns itself on is reported. The protected objects in `policies/protected-objects.json` are known too.
+- **exceptions**: findings accepted until a date. Each has the tenant, the finding's ID, the reason, and the date it expires. Until then, the finding is listed as excepted, apart from the rest. After it, the finding is reported again, and the scan notes that the exception expired. When the scan read everything, an exception that matches no finding is noted too, so it can be removed.
+
+No tenant has anything known or excepted yet. Phase 8's first scan in each tenant shows what to record.
+
+**What CI refuses:** an object known twice in one tenant; a finding excepted twice; a known policy without its state, or a state on anything else; and an exception without an expiry date.
+
+**Each pipeline identity's permissions** moved from `bootstrap/terraform/main.tf` into `bootstrap/terraform/permissions.json`, which Terraform and the scan both read. The bootstrap plans exactly what it did before, and its Terraform tests check that.
+
+**What it needs.** `idac-read` already holds every permission these parts read with: `Application.Read.All` for applications, owners, trusts, and application permissions; `Directory.Read.All` for delegated grants; and `Policy.Read.All` for Conditional Access policies. In a tenant that a package file lists, `access` also reads who holds each package, with the `EntitlementManagement.Read.All` that the tenant's catalog brings (Phase 7 guide, section 5).
+
+**By hand,** as the tenant's administrator, in the Entra admin center:
+
+1. **Applications:** **App registrations** > **All applications**. Each one is in `applications/`, with `idac:<key>` as its notes; one of the four `idac-` identities; or protected or known.
+2. **Policies:** **Conditional Access** > **Policies**. Each one is named `idac:<key>` for a file in `policies/conditional-access/`, or is known, in the state recorded for it.
+3. **The pipeline's identities:** for each `idac-` identity under **App registrations**, **Certificates & secrets** shows no secret or certificate; its **Federated credentials** tab shows one credential, for GitHub Actions, whose subject ends in `:environment:` and the identity's own environment; and **Owners** is empty. Under **Enterprise applications**, the identity has no owner either.
+4. **Grants:** under **Enterprise applications** > each enterprise application > **Permissions**, only the pipeline's applications, its identities, and known objects hold Microsoft Graph permissions. Each identity holds exactly what `bootstrap/terraform/permissions.json` lists, and `idac-read` also `EntitlementManagement.Read.All` in a tenant that records a catalog. To list every holder at once, in PowerShell:
+
+   ```powershell
+   $graph = az ad sp show --id 00000003-0000-0000-c000-000000000000 --query id -o tsv
+   az rest --method get --url "https://graph.microsoft.com/v1.0/servicePrincipals/$graph/appRoleAssignedTo?`$select=principalDisplayName" --query "value[].principalDisplayName" -o tsv | Sort-Object -Unique
+   ```
+
+5. **Access:** under **Enterprise applications** > each of the pipeline's applications > **Users and groups**, everyone listed holds the role through an access package (**ID Governance** > **Entitlement management** > **Access packages** > the package > **Assignments**). Before Phase 7's packages, everyone listed was given access by hand.
+
+## 4. Still to do
 
 Each step that touches a tenant needs the engineer's approval, and starts only once Phase 7 is signed off. Each is recorded here as it is done.
 
 | Step | Where | Status |
 | --- | --- | --- |
-| The scan of what the pipeline manages | Code | 🔧 Section 2 |
-| What the pipeline does not manage: unknown applications and Conditional Access policies; secrets, trusts, owners, and grants on the pipeline's own identities; the outside objects it knows about, including the Microsoft-managed policies and their states; and exceptions, each with an expiry date | Code | ⏳ |
+| The scan of what the pipeline manages | Code | ✅ Section 2 |
+| What the pipeline does not manage: applications and Conditional Access policies no file manages; secrets, trusts, and owners on the pipeline's own identities; every other Graph grant; access given other than through a package; the outside objects the scan knows about, including the Microsoft-managed policies and their states; and exceptions, each with an expiry date | Code | 🔧 Section 3 |
+| Record each tenant's known objects in `policies/drift.json`, from its first scan | All three | ⏳ |
 | The workflow, run only by hand until Phase 8 starts; one issue per finding, closed when the drift is gone; who made each change, from the audit log; and the alert for a missing scan | Code | ⏳ |
 | Read the directory audit log once in Dev, to learn whether Graph answers it on Free | Dev | ⏳ Waiting for the engineer's approval |
 | Give `idac-read` `AuditLog.Read.All`, then turn on the schedule and the scan after each release | All three | ⏳ |
 | The done-when items, starting in Dev, with the edited Conditional Access policy inside Dev's trial | All three | ⏳ |
 
-## 4. Problems found, and how they were fixed
+## 5. Problems found, and how they were fixed
 
 None yet.
 
-## 5. Done when, and where it stands
+## 6. Done when, and where it stands
 
 | Done when | Where it stands |
 | --- | --- |
-| The next scan finds a changed redirect URI, an excessive grant, a credential added by hand, and an edited Conditional Access policy, and names who made each change | ⏳ The scan reports each of the four as critical: section 2. Who made each change is still to come |
+| The next scan finds a changed redirect URI, an excessive grant, a credential added by hand, and an edited Conditional Access policy, and names who made each change | ⏳ The scan reports each of the four as critical: sections 2 and 3, which also cover a credential on the pipeline's own identities. Who made each change is still to come |
 | Harmless differences are not reported | ⏳ |
 | A failed or partial scan is reported as incomplete, never as clean | ⏳ The scan does this: section 2 |
 | A fix goes through the normal pipeline, and the finding closes | ⏳ |

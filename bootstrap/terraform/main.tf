@@ -2,6 +2,9 @@
 
 locals {
   graph_app_id = "00000003-0000-0000-c000-000000000000"
+  # Each identity's Graph permissions. The drift scan reads the same file, so that it can report
+  # a permission that is given to one of these identities by any other means.
+  permissions = jsondecode(file("${path.module}/permissions.json"))
 
   # Add an identity or permission only when a phase needs it.
   identities = {
@@ -14,8 +17,8 @@ locals {
       # EntitlementManagement.Read.All, from Phase 7, reads the access packages, but only once the
       # tenant records the catalog an administrator made for them.
       graph_permissions = concat(
-        ["Application.Read.All", "Directory.Read.All", "Synchronization.Read.All", "Policy.Read.All"],
-        var.has_catalog ? ["EntitlementManagement.Read.All"] : []
+        local.permissions.identities.read,
+        var.has_catalog ? local.permissions.withCatalog.read : []
       )
       containers = {
         state-deploy = "Storage Blob Data Reader"
@@ -26,7 +29,7 @@ locals {
     deploy = {
       purpose            = "Applications this identity owns."
       github_environment = var.environment
-      graph_permissions  = ["Application.ReadWrite.OwnedBy"]
+      graph_permissions  = local.permissions.identities.deploy
       containers = {
         state-deploy = "Storage Blob Data Contributor"
         evidence     = "Storage Blob Data Contributor"
@@ -37,7 +40,7 @@ locals {
     consent = {
       purpose            = "Graph permissions granted to the applications the pipeline manages."
       github_environment = "${var.environment}-consent"
-      graph_permissions  = ["AppRoleAssignment.ReadWrite.All", "DelegatedPermissionGrant.ReadWrite.All", "Application.Read.All"]
+      graph_permissions  = local.permissions.identities.consent
       containers = {
         evidence = "Storage Blob Data Contributor"
       }
@@ -47,7 +50,7 @@ locals {
     policy = {
       purpose            = "Conditional Access policies."
       github_environment = "${var.environment}-policy"
-      graph_permissions  = ["Policy.Read.All", "Policy.ReadWrite.ConditionalAccess"]
+      graph_permissions  = local.permissions.identities.policy
       containers = {
         state-policy = "Storage Blob Data Contributor"
         # The applications' IDs, for policies that name an application.

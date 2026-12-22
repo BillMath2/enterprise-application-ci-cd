@@ -9,7 +9,8 @@ from pathlib import Path
 from jsonschema import Draft202012Validator, FormatChecker
 
 ENVIRONMENTS = ("dev", "test", "prod")
-POLICIES = ("approved-removals", "permission-allowlist", "protected-objects", "what-if")
+# drift is from Phase 8: the objects its scan knows about, and the findings it accepts.
+POLICIES = ("approved-removals", "drift", "permission-allowlist", "protected-objects", "what-if")
 # What each of Microsoft's templates sets. Terraform reads it too.
 TEMPLATES = "terraform/modules/application/templates.json"
 # Microsoft's template for any application that is not in the gallery, named "Custom".

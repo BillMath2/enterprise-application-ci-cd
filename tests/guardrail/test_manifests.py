@@ -957,3 +957,46 @@ def test_an_expiry_in_hours_or_days_is_accepted(sandbox, value):
 def test_package_schema(sandbox, changed, reason):
     add_package(sandbox, **changed)
     expect(sandbox, f"{PACKAGES}/agent.json: {reason}")
+
+
+# What the drift scan knows about, and the findings it accepts for a while
+
+DRIFT = "policies/drift.json"
+KNOWN = {"type": "application", "id": "00000000-0000-0000-0000-00000000a001", "why": "made by hand"}
+EXCEPTION = {
+    "environment": "prod",
+    "finding": "0123456789ab",
+    "reason": "accepted for a while",
+    "expires": "2027-01-31",
+}
+
+
+def test_an_object_is_known_once_and_a_finding_excepted_once(sandbox):
+    def twice(drift):
+        drift["known"]["prod"] += [KNOWN, KNOWN]
+        drift["exceptions"] += [EXCEPTION, EXCEPTION]
+
+    sandbox.edit(DRIFT, twice)
+    problems = sandbox.problems()
+    assert f"{DRIFT}: prod knows {KNOWN['id']} twice" in problems
+    assert f"{DRIFT}: prod excepts finding 0123456789ab twice" in problems
+
+
+@pytest.mark.parametrize(
+    ("known", "exception"),
+    [
+        # A known policy records its state, so that the scan can see it change.
+        ({**KNOWN, "type": "conditionalAccessPolicy"}, None),
+        # Only a policy has one.
+        ({**KNOWN, "state": "enabled"}, None),
+        # An exception always ends.
+        (None, {k: v for k, v in EXCEPTION.items() if k != "expires"}),
+    ],
+)
+def test_drift_schema(sandbox, known, exception):
+    def change(drift):
+        drift["known"]["prod"] += [known] if known else []
+        drift["exceptions"] += [exception] if exception else []
+
+    sandbox.edit(DRIFT, change)
+    expect(sandbox, f"{DRIFT}: {'known/prod/0' if known else 'exceptions/0'}:")

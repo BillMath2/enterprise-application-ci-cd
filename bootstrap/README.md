@@ -44,7 +44,7 @@ Finally, run the **Sign-in test** workflow on GitHub. It signs in as `idac-read`
 | `idac-consent` | `AppRoleAssignment.ReadWrite.All`, `DelegatedPermissionGrant.ReadWrite.All`, and `Application.Read.All` | Adds evidence |
 | `idac-policy` | `Policy.Read.All` and `Policy.ReadWrite.ConditionalAccess` | Changes policy state; reads deployment state; adds evidence |
 
-None of them can open the bootstrap state. `idac-consent` can grant any permission, even to itself, so it is equivalent to a Global Administrator: its environment needs an approval in Test and Prod. `idac-policy` can change every Conditional Access policy and security defaults, so its environment needs an approval in Test and Prod too. Later phases add permissions here only when they need them.
+None of them can open the bootstrap state. `idac-consent` can grant any permission, even to itself, so it is equivalent to a Global Administrator: its environment needs an approval in Test and Prod. `idac-policy` can change every Conditional Access policy and security defaults, so its environment needs an approval in Test and Prod too. Later phases add permissions here only when they need them. Each identity's Graph permissions are listed in `terraform/permissions.json`, which Phase 8's drift scan reads too, to report any other permission an identity holds.
 
 ## The catalog for access packages (Phase 7)
 

@@ -12,12 +12,15 @@ import hashlib
 import json
 import os
 import re
+import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from datetime import date
 from pathlib import Path
 
-from entra_iac import grants, packages, plan_rules, saml, synchronization
+from entra_iac import grants, packages, plan_rules, saml, signin, synchronization
 from entra_iac.pipeline import (
+    GRAPH,
     Job,
     PipelineError,
     check_applications,
@@ -28,7 +31,8 @@ from entra_iac.pipeline import (
 from entra_iac.repository import Repository
 
 # The team that runs the pipeline. It owns what no application file gives an owner to: the
-# Conditional Access policies and the access packages.
+# Conditional Access policies, the access packages, the pipeline's own identities, and anything
+# found outside the files.
 PIPELINE_OWNER = "identity-team"
 CRITICAL, HIGH, LOW = "critical", "high", "low"
 
@@ -101,6 +105,8 @@ class Report:
     findings: list[Finding]
     scanned: list[str]  # Every part that was read in full.
     incomplete: dict[str, str]  # Every part that was not, and why. Safe to publish.
+    excepted: list[tuple[Finding, str]] = field(default_factory=list)  # With the date it ends.
+    notes: list[str] = field(default_factory=list)
 
     @property
     def result(self) -> str:
@@ -220,7 +226,233 @@ def packaged(job: Job) -> list[Finding]:
     ]
 
 
-# In this order. The parts after the first need what the deploy stack's plan read.
+# What the pipeline does not manage. Terraform cannot report it: it sees only what it made.
+
+GITHUB = "https://token.actions.githubusercontent.com"
+PERMISSIONS = "bootstrap/terraform/permissions.json"
+DEFAULT_ACCESS = "00000000-0000-0000-0000-000000000000"  # An assignment that grants no role.
+
+
+def listed(ask: synchronization.Ask, path: str) -> list[dict]:
+    """Every page of a list. A refusal stops the part, because it is not an empty list."""
+    found, page = [], ask("GET", path)
+    while True:
+        found += page.get("value", [])
+        if not (link := page.get("@odata.nextLink")):
+            return found
+        page = ask("GET", link.removeprefix(f"{GRAPH}/v1.0/"))
+
+
+def known(job: Job, kind: str) -> dict[str, dict]:
+    """The objects outside the pipeline that this tenant is expected to hold, by ID: its protected
+    objects, and those policies/drift.json lists."""
+    items = [
+        *job.repo.policies["protected-objects"]["environments"][job.environment],
+        *job.repo.policies["drift"]["known"][job.environment],
+    ]
+    return {item["id"]: item for item in items if item["type"] == kind}
+
+
+def own_subject(job: Job) -> str:
+    """How GitHub names this job when it signs in: repo:<owner>@<ID>/<name>@<ID>:environment:<x>."""
+    return signin.subject(signin.github_token(job.env))
+
+
+def github_environment(identity: str, environment: str) -> str:
+    """The GitHub environment each pipeline identity trusts, as the bootstrap makes it."""
+    return environment if identity == "deploy" else f"{environment}-{identity}"
+
+
+def short_name(job: Job, object_id: str | None) -> str:
+    """An account's name in the environment file, such as test1, or else its object ID."""
+    names = {item: name for name, item in job.manifest.get("users", {}).items()}
+    return names.get(object_id, object_id or "?")
+
+
+def outside_applications(job: Job) -> list[Finding]:
+    managed = {plan_rules.KEY_PREFIX + key for key in job.repo.applications}
+    own = set(job.manifest["clientIds"].values())
+    expected = known(job, "application")
+    return [
+        Finding(
+            "outside-applications",
+            app["id"],
+            f"an application no file manages: {app['id']}, client {app['appId']}",
+            HIGH,
+            PIPELINE_OWNER,
+            app,
+        )
+        for app in job.applications()
+        if app.get("notes") not in managed and app["appId"] not in own and app["id"] not in expected
+    ]
+
+
+def outside_policies(job: Job) -> list[Finding]:
+    """Conditional Access policies the policy stack did not make. A known one, such as a
+    Microsoft-managed policy, must keep the state policies/drift.json records for it."""
+    managed = set(replace(job, stack="policy").outputs().values())
+    expected = known(job, "conditionalAccessPolicy")
+    found, seen = [], set()
+    for policy in listed(job.graph(), "identity/conditionalAccess/policies?$select=id,state"):
+        ref, item = policy["id"], expected.get(policy["id"])
+        seen.add(ref)
+        if ref in managed:
+            continue
+        if item is None:
+            line = f"a Conditional Access policy no file manages: {ref}, {policy['state']}"
+        elif item["state"] != policy["state"]:
+            line = f"known policy {ref} is {policy['state']}, not {item['state']}"
+        else:
+            continue
+        found.append(Finding("outside-policies", ref, line, HIGH, PIPELINE_OWNER, policy))
+    for ref in sorted(set(expected) - seen):
+        line = f"known policy {ref} no longer exists"
+        found.append(Finding("outside-policies", ref, line, LOW, PIPELINE_OWNER))
+    return found
+
+
+def pipeline_identities(job: Job) -> list[Finding]:
+    """Each of the pipeline's own identities has no secret, certificate, or owner, and trusts
+    only its own GitHub environment. The bootstrap state, which would show this, is the
+    administrator's alone."""
+    ask, found = job.graph(), []
+    prefix = own_subject(job).rsplit(":environment:", 1)[0]
+    fields = "id,passwordCredentials,keyCredentials"
+    for name, client in sorted(job.manifest["clientIds"].items()):
+        label = f"idac-{name}"
+
+        def finding(line: str, severity: str, detail: object = None, label: str = label) -> None:
+            found.append(
+                Finding(
+                    "pipeline-identities",
+                    label,
+                    f"{label}: {line}",
+                    severity,
+                    PIPELINE_OWNER,
+                    detail,
+                )
+            )
+
+        app = ask("GET", f"applications(appId='{client}')?$select={fields}")
+        enterprise = ask("GET", f"servicePrincipals(appId='{client}')?$select={fields}")
+        for what, item, kind in (
+            ("application", app, "applications"),
+            ("enterprise application", enterprise, "servicePrincipals"),
+        ):
+            if item.get("passwordCredentials") or item.get("keyCredentials"):
+                finding(f"its {what} has a secret or certificate", CRITICAL, item)
+            if listed(ask, f"{kind}/{item['id']}/owners?$select=id"):
+                finding(f"its {what} has an owner", CRITICAL)
+        wanted = {
+            "issuer": GITHUB,
+            "subject": f"{prefix}:environment:{github_environment(name, job.environment)}",
+            "audiences": [signin.AUDIENCE],
+        }
+        path = f"applications/{app['id']}/federatedIdentityCredentials"
+        trusts = [{key: t.get(key) for key in wanted} for t in listed(ask, path)]
+        if any(t != wanted for t in trusts):
+            finding("trusts something other than its own GitHub environment", CRITICAL, trusts)
+        if wanted not in trusts:
+            finding("does not trust its own GitHub environment", HIGH)
+    return found
+
+
+def graph_grants(job: Job) -> list[Finding]:
+    """Every Graph permission granted in the tenant, to anything. The grants part checks the
+    pipeline's applications against their files; this finds every other grant, such as one made
+    by hand to an application no file manages, or to one of the pipeline's own identities."""
+    ask = job.graph()
+    graph = grants.read_graph(job.token(GRAPH))
+    managed = {
+        made["service_principal_object_id"]
+        for made in job.outputs().values()
+        if made.get("service_principal_object_id")
+    }
+    expected = known(job, "servicePrincipal")
+    given = json.loads((job.root / PERMISSIONS).read_text(encoding="utf-8"))
+    identities: dict[str, tuple[str, set[str]]] = {}
+    for name, client in sorted(job.manifest["clientIds"].items()):
+        wanted = set(given["identities"].get(name, []))
+        if "catalogId" in job.manifest:
+            wanted |= set(given["withCatalog"].get(name, []))
+        enterprise = ask("GET", f"servicePrincipals(appId='{client}')?$select=id")
+        identities[enterprise["id"]] = (f"idac-{name}", wanted)
+    names = {role: name for name, role in graph.roles.items()}
+    held: dict[str, set[str]] = {holder: set() for holder in identities}
+    path = f"servicePrincipals/{graph.id}/appRoleAssignedTo?$select=principalId,appRoleId"
+    for item in listed(ask, path):
+        role = names.get(item["appRoleId"], item["appRoleId"])
+        held.setdefault(item["principalId"], set()).add(role)
+    found = []
+
+    def finding(holder: str, line: str, severity: str) -> None:
+        label = identities[holder][0] if holder in identities else holder
+        found.append(Finding("graph-grants", label, f"{label}: {line}", severity, PIPELINE_OWNER))
+
+    for holder, roles in sorted(held.items()):
+        if holder in managed or holder in expected:
+            continue
+        if holder in identities:
+            wanted = identities[holder][1]
+            for role in sorted(roles - wanted):
+                finding(
+                    holder,
+                    f"holds {role} (application), which {PERMISSIONS} does not give it",
+                    CRITICAL,
+                )
+            for role in sorted(wanted - roles):
+                finding(
+                    holder,
+                    f"does not hold {role} (application), which {PERMISSIONS} gives it",
+                    HIGH,
+                )
+        else:
+            for role in sorted(roles):
+                finding(holder, f"holds {role} (application), which no file gives it", CRITICAL)
+    where = urllib.parse.quote(f"resourceId eq '{graph.id}'", safe="'")
+    path = f"oauth2PermissionGrants?$filter={where}&$select=clientId,consentType,principalId,scope"
+    for grant in listed(ask, path):
+        holder = grant["clientId"]
+        if holder in managed or holder in expected:
+            continue
+        everyone = grant["consentType"] == "AllPrincipals"
+        who = "everyone" if everyone else short_name(job, grant.get("principalId"))
+        for scope in sorted((grant.get("scope") or "").split()):
+            finding(
+                holder, f"holds {scope} (delegated) for {who}, which no file gives it", CRITICAL
+            )
+    return found
+
+
+def access(job: Job) -> list[Finding]:
+    """Everyone given a role on one of the pipeline's applications, other than by an access
+    package. In a tenant that no package file lists, that is everyone given one."""
+    ask = job.graph()
+    state = job.package_state()
+    held = packages.holders(job.token(GRAPH), state) if state else set()
+    roles = {
+        packages.role_id(key, role): role
+        for key, app in job.repo.applications.items()
+        for role in app.get("roles", [])
+    }
+    roles[DEFAULT_ACCESS] = "default access"
+    found = []
+    for key, made in sorted(job.outputs().items()):
+        if not (enterprise := made.get("service_principal_object_id")):
+            continue
+        fields = "principalId,principalType,appRoleId"
+        path = f"servicePrincipals/{enterprise}/appRoleAssignedTo?$select={fields}"
+        for item in listed(ask, path):
+            role = roles.get(item["appRoleId"], item["appRoleId"])
+            if (item["principalId"], key, role) in held:
+                continue
+            who = f"{item['principalType'].lower()} {short_name(job, item['principalId'])}"
+            line = f"{key}: {who} holds {role} without an access package"
+            found.append(Finding("access", key, line, HIGH, owner_of(job.repo, key), item))
+    return found
+
+
+# In this order. A part is not read when a part it needs could not be.
 PARTS: dict[str, Callable[[Job], list[Finding]]] = {
     "terraform": deployed,
     "policies": policies,
@@ -229,15 +461,50 @@ PARTS: dict[str, Callable[[Job], list[Finding]]] = {
     "provisioning": provisioning,
     "grants": granted,
     "packages": packaged,
+    "outside-applications": outside_applications,
+    "outside-policies": outside_policies,
+    "pipeline-identities": pipeline_identities,
+    "graph-grants": graph_grants,
+    "access": access,
 }
-NEEDS_TERRAFORM = {"applications", "sign-on", "provisioning", "packages"}
+NEEDS = {
+    "applications": ("terraform",),
+    "sign-on": ("terraform",),
+    "provisioning": ("terraform",),
+    "packages": ("terraform",),
+    "outside-policies": ("policies",),
+    "graph-grants": ("terraform",),
+    "access": ("terraform", "packages"),
+}
+
+
+def except_accepted(job: Job, result: Report) -> None:
+    """Set aside each finding policies/drift.json accepts until a date that has not passed."""
+    accepted = {
+        e["finding"]: e
+        for e in job.repo.policies["drift"]["exceptions"]
+        if e["environment"] == job.environment
+    }
+    kept = []
+    for found in result.findings:
+        ref = found.id(job.environment)
+        if (entry := accepted.pop(ref, None)) is None:
+            kept.append(found)
+        elif date.fromisoformat(entry["expires"]) >= job.now.date():
+            result.excepted.append((found, entry["expires"]))
+        else:
+            kept.append(found)
+            result.notes.append(f"the exception for finding {ref} expired on {entry['expires']}")
+    if not result.incomplete:
+        result.notes += [f"the exception for finding {ref} matches nothing" for ref in accepted]
+    result.findings = kept
 
 
 def scan(job: Job) -> Report:
     result = Report(job.environment, [], [], {})
     for name, part in PARTS.items():
-        if name in NEEDS_TERRAFORM and "terraform" in result.incomplete:
-            result.incomplete[name] = "not read, because the deploy stack could not be planned"
+        if missing := [n for n in NEEDS.get(name, ()) if n in result.incomplete]:
+            result.incomplete[name] = f"not read, because the {missing[0]} part could not be"
             continue
         try:
             result.findings += part(job)
@@ -246,6 +513,7 @@ def scan(job: Job) -> Report:
             result.incomplete[name] = str(error) or type(error).__name__
             continue
         result.scanned.append(name)
+    except_accepted(job, result)
     return result
 
 
@@ -255,7 +523,12 @@ def lines(result: Report) -> list[str]:
         f"{f.severity}: {f.summary} (owner {f.owner}; finding {f.id(result.environment)})"
         for f in sorted(result.findings, key=lambda f: (CRITICAL, HIGH, LOW).index(f.severity))
     ]
+    found += [
+        f"excepted until {until}: {f.summary} (finding {f.id(result.environment)})"
+        for f, until in result.excepted
+    ]
     found += [f"incomplete: {name}: {why}" for name, why in result.incomplete.items()]
+    found += [f"note: {note}" for note in result.notes]
     return found or ["no differences from the files"]
 
 
@@ -264,6 +537,7 @@ def run(root: Path, repo: Repository, environment: str, env=os.environ) -> int:
         job = Job(root, repo, environment, "read", env)
         result = scan(job)
         public = [f.public(environment) for f in result.findings]
+        excepted = [{**f.public(environment), "until": until} for f, until in result.excepted]
         job.evidence.add(
             f"drift/{job.run}/{environment}.json",
             {
@@ -276,6 +550,8 @@ def run(root: Path, repo: Repository, environment: str, env=os.environ) -> int:
                 "findings": [
                     {**p, "detail": f.detail} for p, f in zip(public, result.findings, strict=True)
                 ],
+                "excepted": excepted,
+                "notes": result.notes,
             },
         )
     except (PipelineError, RuntimeError, OSError) as error:
@@ -288,6 +564,7 @@ def run(root: Path, repo: Repository, environment: str, env=os.environ) -> int:
             "result": result.result,
             "scanned": json.dumps(result.scanned, separators=(",", ":")),
             "findings": json.dumps(public, sort_keys=True, separators=(",", ":")),
+            "excepted": json.dumps(excepted, sort_keys=True, separators=(",", ":")),
         },
     )
     return 1 if result.incomplete else 0

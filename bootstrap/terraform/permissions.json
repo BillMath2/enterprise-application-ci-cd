@@ -1,0 +1,11 @@
+{
+  "identities": {
+    "read": ["Application.Read.All", "Directory.Read.All", "Synchronization.Read.All", "Policy.Read.All"],
+    "deploy": ["Application.ReadWrite.OwnedBy"],
+    "consent": ["AppRoleAssignment.ReadWrite.All", "DelegatedPermissionGrant.ReadWrite.All", "Application.Read.All"],
+    "policy": ["Policy.Read.All", "Policy.ReadWrite.ConditionalAccess"]
+  },
+  "withCatalog": {
+    "read": ["EntitlementManagement.Read.All"]
+  }
+}
