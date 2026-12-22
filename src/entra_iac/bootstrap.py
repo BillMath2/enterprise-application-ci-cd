@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from entra_iac.repository import load
+
 LOCATION = "eastus"
 CONTAINERS = ("state-bootstrap", "state-deploy", "state-policy", "evidence")
 EVIDENCE_DAYS = 90
@@ -398,10 +400,12 @@ def identities(
     apply: bool,
     ask=input,
     has_catalog: bool = False,
+    has_agent: bool = False,
 ) -> dict | None:
     """Plan the pipeline identities and, if confirmed, create them. Return their IDs.
 
-    From Phase 7, a tenant that records a catalog lets idac-read read its access packages.
+    From Phase 7, a tenant that records a catalog lets idac-read read its access packages. From
+    Phase 10, a tenant with an AI agent gets idac-agent, and idac-read may read the agent.
     """
     source = root / "bootstrap" / "terraform"
     env = {
@@ -413,6 +417,7 @@ def identities(
         "TF_VAR_storage_account_id": target.account_id,
         "TF_VAR_github_subject_prefix": subject_prefix(shell, repository),
         "TF_VAR_has_catalog": "true" if has_catalog else "false",
+        "TF_VAR_has_agent": "true" if has_agent else "false",
     }
     with tempfile.TemporaryDirectory(prefix="idac-") as temp:
         work = Path(temp) / "terraform"
@@ -473,7 +478,9 @@ IDENTITIES = ("read", "deploy", "consent", "policy")
 
 
 def github_environments(target: Target, client_ids: dict, owner_id: int) -> dict[str, dict]:
-    """The settings each GitHub environment must have."""
+    """The settings each GitHub environment must have. idac-agent's, from Phase 10, exists only
+    once the tenant records that identity."""
+    agent = [(f"{target.environment}-agent", "agent", target.environment == "prod")]
     return {
         name: {
             "reviewers": [{"type": "User", "id": owner_id}] if approval else [],
@@ -491,6 +498,8 @@ def github_environments(target: Target, client_ids: dict, owner_id: int) -> dict
             # Changing Conditional Access is approved in Test too. Dev's cutover is approved by
             # adding a reviewer on GitHub for that release only.
             (f"{target.environment}-policy", "policy", target.environment != "dev"),
+            # Making and changing an agent's identity is approved in Prod, as a deploy is.
+            *(agent if "agent" in client_ids else []),
         )
     }
 
@@ -672,7 +681,11 @@ def run(root: Path, manifest: dict, environment: str, step: str, apply: bool) ->
             storage(shell, target, apply)
         elif step == "identities":
             name, catalog = repository["nameWithOwner"], "catalogId" in manifest
-            ids = identities(shell, target, root, name, apply, has_catalog=catalog)
+            # From Phase 10: once an agent file lists the tenant, or it already records idac-agent.
+            agent = "agent" in manifest.get("clientIds", {}) or any(
+                environment in a["environments"] for a in load(root)[0].agents.values()
+            )
+            ids = identities(shell, target, root, name, apply, has_catalog=catalog, has_agent=agent)
             first_state(shell, target, root, apply)
             if ids:
                 record(root, environment, ids)

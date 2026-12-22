@@ -170,6 +170,8 @@ def test_without_the_deploy_stack_nothing_that_needs_it_is_read(scan):
     assert json.loads(output["scanned"]) == [
         "policies",
         "grants",
+        # An agent's objects are read without the deploy stack.
+        "agents",
         "outside-applications",
         "outside-policies",
         "pipeline-identities",

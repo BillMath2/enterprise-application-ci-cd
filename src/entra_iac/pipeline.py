@@ -17,6 +17,7 @@ from functools import cached_property
 from pathlib import Path
 
 from entra_iac import (
+    agents,
     grants,
     guardrails,
     lifecycle,
@@ -246,6 +247,27 @@ class Job:
             self.token(GRAPH), self.repo, self.environment, catalog, enterprise
         )
 
+    def agent_state(self) -> agents.State | None:
+        """This tenant's AI agents, from Phase 10, read as this job's identity, or None when no
+        agent file lists the tenant. Such a tenant never reads Agent ID, so none of its
+        identities needs a permission for it."""
+        if not agents.has_agent(self.repo, self.environment):
+            return None
+        # How GitHub names this repository, from this job's own token: the blueprint trusts the
+        # same repository's environment for the agent's runs.
+        prefix = signin.subject(signin.github_token(self.env)).rsplit(":environment:", 1)[0]
+        try:
+            return agents.read_state(
+                self.graph(),
+                self.repo,
+                self.environment,
+                prefix,
+                self.manifest["clientIds"]["agent"],
+                self.now.date(),
+            )
+        except synchronization.GraphError as error:
+            raise PipelineError(f"could not read the agents: {error}") from None
+
     def make_packages(self, state: packages.State, record) -> None:
         users = self.manifest.get("users", {})
         packages.apply(self.token(GRAPH), state, users, record, self.now)
@@ -396,7 +418,7 @@ class Job:
         """
         started = [
             name
-            for prefix in ("deployments/", "consents/", "policies/")
+            for prefix in ("deployments/", "consents/", "policies/", "agents/")
             for name in evidence.names(prefix)
         ]
         for commit in sorted({n.split("/")[1] for n in started}):
@@ -538,6 +560,8 @@ def plan(job: Job) -> None:
     policy = replace(job, stack="policy")
     policies = policy.make_plan()
     refuse_unsafe_policies(policy, policies)
+    # Phase 10: only a tenant that an agent file lists has any.
+    agented = job.agent_state()
     result = {
         "commit": job.commit,
         "environment": job.environment,
@@ -578,6 +602,18 @@ def plan(job: Job) -> None:
     if retiring:
         job.evidence.add(f"plans/{job.run}/dependencies.json", retiring)
         report(job.env, f"What depends on what is retiring in {job.environment}", retiring_lines)
+    if agented:
+        job.evidence.add(
+            f"plans/{job.run}/agent.json",
+            {
+                **{k: result[k] for k in ("commit", "environment", "plannedAt")},
+                "digest": agented.digest,
+                "changes": agented.changes,
+                "objects": agented.bound(),
+            },
+        )
+        lines = [agents.summary(c) for c in agented.changes] or ["no changes"]
+        report(job.env, f"Agents planned for {job.environment}", lines)
     write_output(
         job.env,
         {
@@ -591,6 +627,8 @@ def plan(job: Job) -> None:
             "consent_targets": json.dumps(state.bound(), sort_keys=True, separators=(",", ":")),
             "policy_changes": "true" if policies else "false",
             "policy_digest": plan_rules.digest(policies),
+            "agent_changes": "true" if agented and agented.changes else "false",
+            "agent_digest": agented.digest if agented else "",
             "planned_at": result["plannedAt"],
         },
     )
@@ -775,11 +813,48 @@ def policy(job: Job) -> None:
     report(job.env, f"Policies changed in {job.environment}", policy_lines(found))
 
 
+def unconfirmed_agents(job: Job) -> list[dict]:
+    """Agent changes still to make, looking again for a while as Entra catches up."""
+    for look in range(1, LOOKS + 1):
+        left = job.agent_state()
+        if left is None or not left.changes or look == LOOKS:
+            return left.changes if left else []
+        sleep(LOOK_EVERY)
+    return []
+
+
+def agent(job: Job) -> None:
+    """Phase 10: make and change each AI agent's objects, as idac-agent."""
+    refuse_old_plan(job)
+    job.refuse_stale(job.evidence)
+    # Read again as this job's identity: the approval covers what the plan saw.
+    state = job.agent_state()
+    if state is None or state.digest != job.env["AGENT_DIGEST"]:
+        raise PipelineError("the tenant or the agent files changed after the plan. Run it again")
+    record = f"agents/{job.commit}/{job.run}"
+    job.evidence.add(
+        f"{record}/started.json", {"at": job.now.isoformat(), "changes": len(state.changes)}
+    )
+    journal: list[dict] = []
+    try:
+        agents.apply(job.graph(), state, journal.append, job.now)
+    finally:
+        # Every request and Entra's answer, even when one is refused part way through.
+        job.evidence.add(f"{record}/journal.json", journal)
+    # Only reading them back proves them.
+    if left := unconfirmed_agents(job):
+        raise PipelineError("not confirmed: " + "; ".join(agents.summary(c) for c in left))
+    job.evidence.add(f"{record}/finished.json", {"digest": job.env["AGENT_DIGEST"]})
+    report(
+        job.env, f"Agents changed in {job.environment}", [agents.summary(c) for c in state.changes]
+    )
+
+
 def jobs_problem(env: Mapping[str, str]) -> str | None:
     """A job may be skipped only when the plan says it had nothing to do."""
     if env["PLAN_RESULT"] != "success":
         return f"the plan job ended as: {env['PLAN_RESULT']}"
-    for name in ("deploy", "consent", "policy"):
+    for name in ("deploy", "consent", "policy", "agent"):
         result = env[f"{name.upper()}_RESULT"]
         wanted = env[f"{name.upper()}_CHANGES"] == "true"
         if not (result == "success" or (result == "skipped" and not wanted)):
@@ -982,6 +1057,15 @@ def verify(job: Job) -> None:
         )
     for key, wanted in packages.wanted(job.repo, job.environment).items():
         lines.append(packages.describe(key, wanted))
+    # Phase 10: only reading the agents back proves them.
+    if agented := job.agent_state():
+        if agented.changes:
+            problems.append(
+                "agents differ from the files: "
+                + "; ".join(agents.summary(c) for c in agented.changes)
+            )
+        for key, want in agented.wanted.items():
+            lines.append(agents.describe(key, want, agented.found[key]))
     for key, manifest in sorted(job.repo.conditional_access.items()):
         if state := manifest["environments"].get(job.environment):
             lines.append(f"{plan_rules.KEY_PREFIX}{key}: {state}")
@@ -1028,6 +1112,7 @@ STEPS = {
     "deploy": (deploy, "deploy"),
     "consent": (consent, "consent"),
     "policy": (policy, "policy"),
+    "agent": (agent, "agent"),
     "verify": (verify, "read"),
 }
 

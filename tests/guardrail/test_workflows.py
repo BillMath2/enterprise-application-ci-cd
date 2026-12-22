@@ -31,7 +31,8 @@ def test_releases_wait_their_turn_and_verify_always_runs(root):
     jobs = workflows(root)["deploy-environment.yml"]["jobs"]
     assert jobs["verify"]["if"] == "always()"
     assert set(jobs["verify"]["needs"]) == set(jobs) - {"verify", "app-checks"}
-    # Only the jobs that deploy, grant, and change policies may use an identity that can write.
+    # Only the jobs that deploy, grant, change policies, and change agents may use an identity
+    # that can write.
     writers = {
         n: j["environment"]
         for n, j in jobs.items()
@@ -41,6 +42,7 @@ def test_releases_wait_their_turn_and_verify_always_runs(root):
         "deploy": "${{ inputs.environment }}",
         "consent": "${{ inputs.environment }}-consent",
         "policy": "${{ inputs.environment }}-policy",
+        "agent": "${{ inputs.environment }}-agent",
     }
 
 
@@ -140,6 +142,16 @@ def test_the_sample_image_is_built_from_main_only_and_cannot_sign_in(root):
     assert job["if"] == "github.ref == 'refs/heads/main'"
     assert job["permissions"] == {"contents": "read", "packages": "write"}
     assert "environment" not in job
+
+
+def test_agents_follow_deploy_and_change_only_when_planned(root):
+    jobs = workflows(root)["deploy-environment.yml"]["jobs"]
+    agent = jobs["agent"]
+    assert agent["needs"] == ["plan", "deploy"]
+    assert "needs.plan.outputs.agent_changes == 'true'" in agent["if"]
+    assert "!contains(needs.*.result, 'failure')" in agent["if"]
+    verify = jobs["verify"]["steps"][-1]["env"]
+    assert verify["AGENT_RESULT"] == "${{ needs.agent.result }}"
 
 
 def test_no_job_is_skipped_just_because_an_earlier_one_was(root):

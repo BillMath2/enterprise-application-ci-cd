@@ -1,6 +1,6 @@
 # Phase 10: what was built, and how to build it by hand
 
-**In progress, ahead of its turn.** Phases 6 to 9 are not closed yet. Under the plan's rule for working ahead, Phase 10's code is written now, and it changes no tenant. The agent's file lists no tenant, and CI refuses one that does until that tenant has `idac-agent`. This guide records each step as it is done, and the steps still to come are listed in section 3. Codex reviews the phase, and it is signed off, only once every item on its done-when list is met.
+**In progress, ahead of its turn.** Phases 6 to 9 are not closed yet. Under the plan's rule for working ahead, Phase 10's code is written now, and it changes no tenant. The agent's file lists no tenant, and CI refuses one that does until that tenant has `idac-agent`, so nothing reads Agent ID yet. This guide records each step as it is done, and the steps still to come are listed in section 4. Codex reviews the phase, and it is signed off, only once every item on its done-when list is met.
 
 Phase 10 gives one AI agent its own identity in Microsoft Entra Agent ID, managed from a file like everything else. The agent works on its own against a small test tool. The tool, not the agent, decides what the agent may do: which actions, until which date, and which ones a person must approve first. Agent ID itself needs no license, so this phase uses none of the trials' days.
 
@@ -9,10 +9,11 @@ Phase 10 gives one AI agent its own identity in Microsoft Entra Agent ID, manage
 | # | Section | Status |
 | --- | --- | --- |
 | 1 | [Decisions made with the engineer](#1-decisions-made-with-the-engineer) | Ongoing |
-| 2 | [The agent files](#2-the-agent-files) | 🔧 In review in pull request 81. The agent lists no tenant |
-| 3 | [Still to do](#3-still-to-do) | ⏳ |
-| 4 | [Problems found, and how they were fixed](#4-problems-found-and-how-they-were-fixed) | None yet |
-| 5 | [Done when, and where it stands](#5-done-when-and-where-it-stands) | ⏳ |
+| 2 | [The agent files](#2-the-agent-files) | ✅ Merged on December 22, 2026. The agent lists no tenant |
+| 3 | [The agent's identity](#3-the-agents-identity) | 🔧 In review in pull request 82. No tenant has `idac-agent` yet |
+| 4 | [Still to do](#4-still-to-do) | ⏳ |
+| 5 | [Problems found, and how they were fixed](#5-problems-found-and-how-they-were-fixed) | None yet |
+| 6 | [Done when, and where it stands](#6-done-when-and-where-it-stands) | ⏳ |
 
 ## 1. Decisions made with the engineer
 
@@ -21,7 +22,7 @@ Phase 10 gives one AI agent its own identity in Microsoft Entra Agent ID, manage
 
 ## 2. The agent files
 
-🔧 **In review in pull request 81.** Two files describe the agent. Neither changes a tenant.
+✅ **Merged on December 22, 2026** (pull request 81). Two files describe the agent. Neither changes a tenant.
 
 **`agents/ai-agent.json`** is the agent, checked against `schemas/agent.schema.json`:
 
@@ -55,7 +56,7 @@ The file today:
 }
 ```
 
-Nothing acts on the dates or the sponsor yet: the release does from the second piece of code, and the test tool from the third (section 3). The dates are placeholders. The tenant work sets them, including a near expiry to show that access ends on that day without a merge.
+The release acts on the sponsor and the expiry date from the second piece of code (section 3), and the test tool on both dates from the third (section 4). The dates are placeholders. The tenant work sets them, including a near expiry to show that access ends on that day without a merge.
 
 **`policies/agent-tools.json`** lists every action the test tool offers, checked against `schemas/agent-tools.schema.json`. The tool enforces these rules itself, so nothing an agent sends can change them:
 
@@ -77,7 +78,7 @@ No agent is given `accounts.read`. It is there to be refused: the agent's classi
 - a key that is not its file's name, is an application's key, or starts with `idac-` or `drill-`. The blueprint is an application in Entra, so its name must not be confused with one of ours;
 - any lifecycle but `active`, until Phase 9's tenant work starts.
 
-CI does not refuse a date that has passed, so an unrelated change is never held up by it. Instead, once the next two pieces are built, the test tool refuses the agent from that day, and the next release turns off its identity.
+CI does not refuse a date that has passed, so an unrelated change is never held up by it. Instead, the next release turns off the agent's identity from that day (section 3), and, once the third piece is built, the test tool refuses the agent from that day too.
 
 **Why the agent has its own folder.** The plan's layout put the agent's file in `applications/`. The deploy stack reads every file there, and the jobs that deploy today's changes must not read a later phase's files. An agent is also not an application registration: its blueprint is made through Agent ID's own Graph calls, not by Terraform's application module. So it has its own folder and schema.
 
@@ -90,14 +91,134 @@ python -m entra_iac validate
 
 It prints `OK` and the number of each kind of file, including `1 agent(s)`, or one `FAIL` line for each problem.
 
-## 3. Still to do
+## 3. The agent's identity
+
+🔧 **In review in pull request 82.** No tenant has `idac-agent` or an agent yet.
+
+**What a tenant gets,** once the agent's file lists it. The agent's key, `ai-agent`, names each object:
+
+| Object | What it is | Made with |
+| --- | --- | --- |
+| The blueprint | An application in Entra, of Agent ID's own kind. Its sponsor is the agent's sponsor when it is made | `POST /applications/microsoft.graph.agentIdentityBlueprint` |
+| The blueprint's principal | Its enterprise application | `POST /servicePrincipals/microsoft.graph.agentIdentityBlueprintPrincipal` |
+| One federated credential on the blueprint | Trusts the GitHub environment the agent will run from, `<env>-run-ai-agent`, and nothing else, so there is no secret | `POST /applications/{blueprint}/federatedIdentityCredentials` |
+| The agent identity | The identity the agent acts as, made from the blueprint, with the agent's sponsor. It is on until the file says otherwise | `POST /servicePrincipals/microsoft.graph.agentIdentity` |
+
+[Create blueprint](https://learn.microsoft.com/en-us/graph/api/agentidentityblueprint-post?view=graph-rest-1.0), [Create the principal](https://learn.microsoft.com/en-us/graph/api/agentidentityblueprintprincipal-post?view=graph-rest-1.0), [Create agent identity](https://learn.microsoft.com/en-us/graph/api/agentidentity-post?view=graph-rest-1.0)
+
+**What changes later:**
+
+- **A new sponsor in the file** is added to the agent identity before the old one is removed, so it always has one. A sponsor someone added by hand is removed too. The blueprint keeps the sponsor it was made with: changing a blueprint's sponsor needs `Application.ReadWrite.All`, which nothing in the pipeline holds.
+- **The off switch.** From the day the file's `expires` date is reached, or once the file says `retiring` or `retired`, the release turns the agent identity off (`accountEnabled: false`). Moving the date on, or setting `active` again, turns it back on. An agent whose expiry came before it was ever made is not made.
+- **Deleting** the agent is an administrator's job, as the plan says. Deleting the blueprint deletes its agent identity with it, and needs `AgentIdentityBlueprint.DeleteRestore.All`, which `idac-agent` does not hold. The pipeline never deletes an agent identity either, although `AgentIdentity.ReadWrite.All` would allow it.
+
+**The identity.** `idac-agent` exists only in a tenant with an agent. The setup script makes it once an agent file lists the tenant, or the environment file already records it:
+
+| Graph permission | For |
+| --- | --- |
+| `AgentIdentityBlueprint.Create` | Making the blueprint, and, to be proved in Dev, its federated credential (section 4) |
+| `AgentIdentityBlueprintPrincipal.Create` | Making the blueprint's principal |
+| `AgentIdentity.ReadWrite.All` | Making the agent identity, changing its sponsor, and turning it on or off. It is the only permission Graph lists for changing a sponsor |
+| `AgentIdentityBlueprint.Read.All`, `AgentIdentityBlueprintPrincipal.Read.All` | Reading them again before it changes anything |
+
+Entra makes `idac-agent` the owner of the blueprint it creates. It trusts only the `<env>-agent` GitHub environment, which needs an approval in Prod, as a deploy does. It may add evidence, and nothing else in storage. In the same tenants, `idac-read` gains `AgentIdentityBlueprint.Read.All`, `AgentIdentityBlueprintPrincipal.Read.All`, and `AgentIdentity.Read.All`, for the plan, verify, and the drift scan.
+
+**What the release does,** in a tenant that an agent file lists:
+
+| Job | What it does |
+| --- | --- |
+| `plan` | Reads the agent's objects as `idac-read`, plans the changes, and saves them as `plans/<run>/agent.json`. They have their own digest, which covers each change and the objects it goes to |
+| `agent` | Runs only when there are changes, after deploy, as `idac-agent`. It reads again and stops if anything differs from the plan, then makes the changes in order. It keeps every request and Entra's answer in `agents/<commit>/<run>/journal.json`, and reads them back until they hold |
+| `verify` | Fails while the agent's objects differ from its file, and lists each agent: on or off, why, and its sponsor |
+
+A tenant that no agent file lists never reads Agent ID, so its releases are what they were: the plan says `agent_changes=false`, and the `agent` job is skipped.
+
+**What stops the plan,** before anyone approves:
+
+- a blueprint with the agent's name that is not owned by `idac-agent` alone, or more than one with that name: the pipeline never takes over a blueprint it did not make;
+- a secret or certificate on the blueprint, or a federated credential other than its own;
+- more than one agent identity made from the blueprint.
+
+An administrator removes what does not belong, and the next release goes on.
+
+**The drift scan** gains an `agents` part. It reports each difference from the file, and an agent identity that is on when it should be off is critical. The blueprint is not reported as an application no file manages, and `idac-agent`'s permissions are expected ones.
+
+**By hand.** The everyday administrator, a Global Administrator, can make all of these. Agent ID Administrator is the narrowest built-in role Microsoft lists for most of them. In [Graph Explorer](https://developer.microsoft.com/en-us/graph/graph-explorer), signed in as the administrator, with `<admin>` the object ID of the sponsor from `environments/<env>.json`:
+
+1. Make the blueprint, and note its `id` and `appId` from the answer:
+
+   ```http
+   POST https://graph.microsoft.com/v1.0/applications/microsoft.graph.agentIdentityBlueprint
+   { "displayName": "ai-agent", "sponsors@odata.bind": ["https://graph.microsoft.com/v1.0/users/<admin>"] }
+   ```
+
+2. Make its principal:
+
+   ```http
+   POST https://graph.microsoft.com/v1.0/servicePrincipals/microsoft.graph.agentIdentityBlueprintPrincipal
+   { "appId": "<blueprint appId>" }
+   ```
+
+3. Trust the agent's GitHub environment. `<prefix>` is how GitHub names this repository in a token: `gh api repos/<owner>/<repository>/actions/oidc/customization/sub` gives it as `sub_claim_prefix`, and the pipeline's own identities trust the same prefix.
+
+   ```http
+   POST https://graph.microsoft.com/v1.0/applications/<blueprint id>/federatedIdentityCredentials
+   {
+     "name": "github-dev-run-ai-agent",
+     "issuer": "https://token.actions.githubusercontent.com",
+     "subject": "<prefix>:environment:dev-run-ai-agent",
+     "audiences": ["api://AzureADTokenExchange"]
+   }
+   ```
+
+4. Make the agent identity, and note its `id`:
+
+   ```http
+   POST https://graph.microsoft.com/v1.0/servicePrincipals/microsoft.graph.agentIdentity
+   {
+     "displayName": "ai-agent",
+     "agentIdentityBlueprintId": "<blueprint appId>",
+     "sponsors@odata.bind": ["https://graph.microsoft.com/v1.0/users/<admin>"]
+   }
+   ```
+
+5. Replace the sponsor: add the new one, then remove the old one.
+
+   ```http
+   POST https://graph.microsoft.com/v1.0/servicePrincipals/<identity id>/microsoft.graph.agentIdentity/sponsors/$ref
+   { "@odata.id": "https://graph.microsoft.com/v1.0/directoryObjects/<new sponsor>" }
+
+   DELETE https://graph.microsoft.com/v1.0/servicePrincipals/<identity id>/microsoft.graph.agentIdentity/sponsors/<old sponsor>/$ref
+   ```
+
+6. Turn the agent off, or back on with `true`:
+
+   ```http
+   PATCH https://graph.microsoft.com/v1.0/servicePrincipals/<identity id>/microsoft.graph.agentIdentity
+   { "accountEnabled": false }
+   ```
+
+To check one, read it back:
+
+```http
+GET https://graph.microsoft.com/v1.0/servicePrincipals/<identity id>/microsoft.graph.agentIdentity?$select=displayName,accountEnabled,agentIdentityBlueprintId
+GET https://graph.microsoft.com/v1.0/servicePrincipals/<identity id>/microsoft.graph.agentIdentity/sponsors?$select=id
+```
+
+**Setting up `idac-agent` in a tenant,** once Phase 10's tenant work starts:
+
+1. On a branch, add the tenant to `environments` in `agents/ai-agent.json`.
+2. Run `entra-iac bootstrap <env> identities`, check the preview, then run it again with `--apply`. It makes `idac-agent`, gives `idac-read` the three read permissions, and records `clientIds.agent` in `environments/<env>.json`.
+3. Run `entra-iac bootstrap <env> github`, then again with `--apply`. It makes the `<env>-agent` environment.
+4. Open a pull request with both files. CI accepts the agent in that tenant only now that its environment file records `idac-agent`. Merging it makes the agent in the next release.
+
+## 4. Still to do
 
 **Code, before the tenant work:**
 
-1. **`idac-agent` and the code that makes the agent.** The setup script makes `idac-agent` only for a tenant the agent's file lists. Python then makes the blueprint, its principal, the blueprint's federated credential, and the agent identity with its sponsor, and turns the identity off once the expiry has passed. The release runs it only for a tenant the agent's file lists. `idac-agent` asks for `AgentIdentityBlueprint.Create`, `AgentIdentityBlueprintPrincipal.Create`, and `AgentIdentity.ReadWrite.All`, which replacing a sponsor requires. [Create blueprint](https://learn.microsoft.com/en-us/graph/api/agentidentityblueprint-post?view=graph-rest-1.0), [Create agent identity](https://learn.microsoft.com/en-us/graph/api/agentidentity-post?view=graph-rest-1.0), [Add a sponsor](https://learn.microsoft.com/en-us/graph/api/agentidentity-post-sponsors?view=graph-rest-1.0)
-2. **The test tool, and the agent.** The tool is part of the sample app, with its own application in Entra. `idac-consent` gives the agent identity the tool's role. The agent runs from a GitHub workflow, and the blueprint's federated credential trusts that workflow's token, so there is no secret. Before this piece starts, the engineer decides what plays the model: a stand-in that does whatever its input says, which shows that the tool holds even when the model is fully taken over, or a hosted model, which needs an API key and costs money.
+1. **The test tool, and the agent.** The tool is part of the sample app, with its own application in Entra. `idac-consent` gives the agent identity the tool's role. The agent runs from a GitHub workflow, and the blueprint's federated credential trusts that workflow's token, so there is no secret. Before this piece starts, the engineer decides what plays the model: a stand-in that does whatever its input says, which shows that the tool holds even when the model is fully taken over, or a hosted model, which needs an API key and costs money.
 
-**Tenant work, once Phase 9 is closed:** run the setup script with `idac-agent` in each tenant, list the tenants in the agent's file, and meet the done-when list in section 5.
+**Tenant work, once Phase 9 is closed:** set up `idac-agent` and list the tenant in the agent's file, as section 3 says, in Dev, then Test, then Prod, and meet the done-when list in section 6.
 
 **To find out in Dev,** because Microsoft's pages do not settle them:
 
@@ -105,20 +226,23 @@ It prints `OK` and the number of each kind of file, including `1 agent(s)`, or o
 | --- | --- |
 | Does `AgentIdentityBlueprint.Create` cover the blueprint's federated credential? The setup guide asks for `AgentIdentityBlueprint.AddRemoveCreds.All`, and the credential's own page for `Application.ReadWrite.OwnedBy`. [Blueprint setup](https://learn.microsoft.com/en-us/entra/agent-id/create-blueprint?tabs=microsoft-graph-api), [Federated credential](https://learn.microsoft.com/en-us/graph/api/federatedidentitycredential-post?view=graph-rest-1.0) | Add `AgentIdentityBlueprint.AddRemoveCreds.All`, as the plan says |
 | Can the blueprint's federated credential trust a GitHub Actions token? Microsoft's pages show only a managed identity | Run the agent in the sample app's Container Apps environment, with a managed identity of its own |
+| Can `idac-read` list the agent identity's sponsors with `AgentIdentity.Read.All`? Graph's page for listing them names only `AgentIdentity.ReadWrite.All`. [List sponsors](https://learn.microsoft.com/en-us/graph/api/agentidentity-list-sponsors?view=graph-rest-1.0) | Read them with `$expand=sponsors` on the agent identity. If that is refused too, the plan cannot see a sponsor, and `idac-agent` checks it in its own job |
+| Can `idac-agent` and `idac-read` list the blueprint's federated credentials with `AgentIdentityBlueprint.Read.All`? The credential's page names `Application.Read.All` | `idac-read` has `Application.Read.All` already. For `idac-agent`, read them with `$expand=federatedIdentityCredentials` on the blueprint |
+| Does Entra list `idac-agent` as the blueprint's only owner? Its pages say the creator becomes one | Name `idac-agent` as the owner when the blueprint is made, with `owners@odata.bind`, as Microsoft's setup guide shows |
 | Which claims in the agent identity's token tell the tool it is that agent? | The tool checks the token's application ID against the one recorded for the agent |
 | How long does a token issued before the off switch keep working? | Nothing to fall back to: the delay is measured and recorded, as the plan asks |
 
-## 4. Problems found, and how they were fixed
+## 5. Problems found, and how they were fixed
 
 None yet.
 
-## 5. Done when, and where it stands
+## 6. Done when, and where it stands
 
 | Done when | Where it stands |
 | --- | --- |
 | The agent completes its task, and is refused an unrelated resource and any attempt to widen its own access | ⏳ Needs the test tool and the tenant work |
 | Hostile instructions in its input cannot trigger an unauthorized tool call | ⏳ Needs the test tool and the tenant work |
-| Replacing the sponsor and using the off switch both work, and the off switch is timed | ⏳ Needs the agent code and the tenant work |
+| Replacing the sponsor and using the off switch both work, and the off switch is timed | ⏳ The code is in section 3. Needs the tenant work |
 | Access ends on the expiry date without a merge or a workflow run | ⏳ Needs the test tool and the tenant work |
 | Every action can be traced to the agent | ⏳ Needs the test tool and the tenant work |
 

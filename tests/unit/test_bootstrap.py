@@ -149,6 +149,15 @@ def test_the_read_identity_reads_packages_only_once_there_is_a_catalog(root, has
     assert [env["TF_VAR_has_catalog"] for env in plans] == [str(has_catalog).lower()]
 
 
+@pytest.mark.parametrize("has_agent", [False, True])
+def test_idac_agent_is_made_only_for_a_tenant_with_an_agent(root, has_agent):
+    shell = identity_shell([])
+    bootstrap.identities(shell, DEV, root, "o/r", apply=False, has_agent=has_agent)
+    calls = zip(shell.calls, shell.envs, strict=True)
+    plans = [env for call, env in calls if call[:2] == ("terraform", "plan")]
+    assert [env["TF_VAR_has_agent"] for env in plans] == [str(has_agent).lower()]
+
+
 @pytest.mark.parametrize(
     ("exists", "apply", "creates"),
     [(False, True, True), (False, False, False), (True, False, False)],
@@ -196,6 +205,16 @@ def test_prod_deploys_and_test_and_prod_grants_and_policies_need_approval():
         assert found[name]["variables"]["AZURE_CLIENT_ID"] == "d"
         assert found[f"{name}-consent"]["variables"]["AZURE_CLIENT_ID"] == "c"
         assert found[f"{name}-policy"]["variables"]["AZURE_CLIENT_ID"] == "p"
+
+
+def test_idac_agents_environment_exists_once_it_is_recorded_and_needs_approval_in_prod():
+    ids = {"read": "r", "deploy": "d", "consent": "c", "policy": "p"}
+    assert "dev-agent" not in bootstrap.github_environments(DEV, ids, 7)
+    for name, approval in (("dev", False), ("test", False), ("prod", True)):
+        found = bootstrap.github_environments(Target(name, TENANT, SUB), {**ids, "agent": "a"}, 7)
+        assert list(found)[-1] == f"{name}-agent"
+        assert bool(found[f"{name}-agent"]["reviewers"]) is approval
+        assert found[f"{name}-agent"]["variables"]["AZURE_CLIENT_ID"] == "a"
 
 
 def test_github_environments_wait_for_every_identity():
