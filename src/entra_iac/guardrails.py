@@ -451,6 +451,13 @@ def check_lifecycle(repo: Repository) -> list[Problem]:
                     path, f"{app['lifecycle']} is not applied until Phase 9's tenant work starts"
                 )
             )
+        for environment, settings in sorted(app["environments"].items()):
+            if "restore" not in settings:
+                continue
+            if app["lifecycle"] != "active":
+                problems.append(Problem(path, f"{environment} restores it, so it must be active"))
+            if "adoptObjectId" in settings:
+                problems.append(Problem(path, f"{environment} cannot both adopt and restore it"))
         other = app.get("retireWith")
         if other is None:
             continue
@@ -461,6 +468,34 @@ def check_lifecycle(repo: Repository) -> list[Problem]:
     if len(groups := retirement_groups(repo, "retiring")) > 1:
         named = "; ".join(", ".join(g) for g in groups)
         problems.append(Problem("applications", f"only one retirement at a time, not {named}"))
+    return problems
+
+
+def check_history(base: dict[str, dict], repo: Repository) -> list[Problem]:
+    """Compared with the files on main (`base`), as CI does: an application is retired only after
+    retiring, and comes back from retired only by restoring its original objects in every tenant.
+    Its file stays as the record."""
+    problems = []
+    for name, before in sorted(base.items()):
+        path, now = f"applications/{name}.json", repo.applications.get(name)
+        was = before.get("lifecycle")
+        if now is None:
+            if was == "retired":
+                problems.append(Problem(path, "a retired application's file stays as its record"))
+            continue
+        if was == "active" and now["lifecycle"] == "retired":
+            problems.append(Problem(path, "an application is retired only after retiring"))
+        if was == "retired" and now["lifecycle"] != "retired":
+            missing = [e for e, s in sorted(now["environments"].items()) if "restore" not in s]
+            if now["lifecycle"] != "active" or missing:
+                problems.append(
+                    Problem(
+                        path,
+                        "comes back from retired only by restoring its original objects: set it "
+                        "to active and list them under restore for "
+                        + (", ".join(missing) or "every tenant"),
+                    )
+                )
     return problems
 
 

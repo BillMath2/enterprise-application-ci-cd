@@ -57,6 +57,19 @@ class Repository:
     root: Path | None = None
 
 
+def load_base(root: Path, ref: str) -> dict[str, dict]:
+    """The application files as they are at a git commit, such as main's, keyed by file name."""
+    from entra_iac.bootstrap import Shell  # Only CI compares, so only it needs git.
+
+    shell, found = Shell(), {}
+    listing = shell.ok("git", "ls-tree", "--name-only", ref, "applications/", cwd=root)
+    for path in listing.splitlines():
+        if path.endswith(".json"):
+            text = shell.ok("git", "show", f"{ref}:{path}", cwd=root)
+            found[Path(path).stem] = json.loads(text)
+    return found
+
+
 def identity_permissions(root: Path) -> dict:
     return json.loads((root / IDENTITY_PERMISSIONS).read_text(encoding="utf-8"))
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import date
 
 # Only these may be created or changed. Add a type when a phase needs it.
@@ -22,6 +23,13 @@ KEY_PREFIX = "idac:"
 # Terraform first names an application made from a template this way, and renames it in a
 # second step. One with this name was left behind by a run that stopped in between.
 HALF_MADE = "TERRAFORM_INSTANTIATE_"
+KEY = re.compile(r'\["([^"]+)"\]')
+
+
+def key_of(change: dict) -> str:
+    """The key in a Terraform address: x in module.application["x"]."""
+    found = KEY.search(change["address"])
+    return found.group(1) if found else change["address"]
 
 
 def changes(plan: dict) -> list[dict]:
@@ -87,8 +95,11 @@ def check(
     existing: list[dict],
     deploy_object_id: str,
     today: date,
+    retired: frozenset[str] = frozenset(),
 ) -> list[str]:
-    """Return every reason to refuse. "existing" is every application now in the tenant."""
+    """Return every reason to refuse. "existing" is every application now in the tenant.
+    "retired" holds the retired applications whose quarantine has passed here, from Phase 9: a
+    plan may delete what belongs to them, once the plan job has checked the rest."""
     problems = []
     protected = {i["id"] for i in policies["protected-objects"]["environments"][environment]}
     for change in found:
@@ -100,6 +111,8 @@ def check(
             problems.append(f"{where}: the object is protected")
         if (change["after"] or {}).get("password"):
             problems.append(f"{where}: would create a password")
+        if what == "delete" and key_of(change) in retired:
+            continue
         if what in ("delete", "replace"):
             problems += _removal(change, environment, stack, policies, today)
         elif what == "create" and change["type"] == "azuread_application":

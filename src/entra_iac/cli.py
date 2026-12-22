@@ -25,7 +25,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="entra-iac", description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="repository folder")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("validate", help="check every manifest, without a network connection")
+    check = commands.add_parser(
+        "validate", help="check every manifest, without a network connection"
+    )
+    check.add_argument(
+        "--base", help="also compare the application files with those at this git commit"
+    )
     commands.add_parser("check-tenants", help="check that each domain matches its tenant ID")
     setup = commands.add_parser("bootstrap", help="set up one tenant (administrator only)")
     setup.add_argument("environment", choices=repository.ENVIRONMENTS)
@@ -52,6 +57,8 @@ def main(argv: list[str] | None = None) -> int:
     repo, problems = repository.load(args.root)
     if args.command in ("validate", "pipeline", "app-checks", "drift"):
         problems += guardrails.check(repo)
+    if args.command == "validate" and args.base:
+        problems += guardrails.check_history(repository.load_base(args.root, args.base), repo)
     else:
         # Never set up a tenant before confirming it is the right one.
         problems += guardrails.check_environments(repo)

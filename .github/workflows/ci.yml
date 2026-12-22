@@ -25,6 +25,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0 # The files are compared with main's.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
@@ -37,6 +38,11 @@ jobs:
         run: pytest
       - name: Manifests
         run: python -m entra_iac validate
+      # A pull request is compared with main, and a push to main with the commit before it.
+      - name: Lifecycle changes, compared with main
+        run: python -m entra_iac validate --base "${BASE:-HEAD~1}"
+        env:
+          BASE: ${{ github.base_ref && format('origin/{0}', github.base_ref) || '' }}
 
   tenant-ids:
     runs-on: ubuntu-24.04

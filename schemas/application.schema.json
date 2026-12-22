@@ -195,6 +195,25 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "description": "Take over this existing application instead of creating one. See docs/runbooks/interrupted-release.md."
             },
+            "restore": {
+              "type": "object",
+              "description": "Phase 9: the original objects of a retired application, which an administrator restored, for Terraform to import",
+              "additionalProperties": false,
+              "required": [
+                "application",
+                "servicePrincipal"
+              ],
+              "properties": {
+                "application": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                },
+                "servicePrincipal": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                }
+              }
+            },
             "managedIdentity": {
               "type": "string",
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -235,6 +254,25 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "description": "Take over this existing application instead of creating one. See docs/runbooks/interrupted-release.md."
             },
+            "restore": {
+              "type": "object",
+              "description": "Phase 9: the original objects of a retired application, which an administrator restored, for Terraform to import",
+              "additionalProperties": false,
+              "required": [
+                "application",
+                "servicePrincipal"
+              ],
+              "properties": {
+                "application": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                },
+                "servicePrincipal": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                }
+              }
+            },
             "managedIdentity": {
               "type": "string",
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -274,6 +312,25 @@
               "type": "string",
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "description": "Take over this existing application instead of creating one. See docs/runbooks/interrupted-release.md."
+            },
+            "restore": {
+              "type": "object",
+              "description": "Phase 9: the original objects of a retired application, which an administrator restored, for Terraform to import",
+              "additionalProperties": false,
+              "required": [
+                "application",
+                "servicePrincipal"
+              ],
+              "properties": {
+                "application": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                },
+                "servicePrincipal": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                }
+              }
             },
             "managedIdentity": {
               "type": "string",
