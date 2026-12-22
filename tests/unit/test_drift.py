@@ -3,12 +3,14 @@ from datetime import UTC, datetime
 
 import pytest
 
-from entra_iac import drift, grants, repository
+from entra_iac import drift, grants, packages, repository
 from entra_iac.bootstrap import Shell
 from entra_iac.pipeline import Job, PipelineError
 
 NOW = datetime(2026, 12, 22, 6, tzinfo=UTC)
 REDIRECT = "https://attacker.example/callback"
+# The parts that need what the files say a tenant holds, and so are faked in the scan's tests.
+OUTSIDE = ("outside-applications", "outside-policies", "pipeline-identities", "graph-grants")
 
 
 def change(address, before, after, kind="azuread_application", actions=("update",)):
@@ -43,27 +45,39 @@ class FakeEvidence:
         self.saved[name] = content
 
 
+def environment_values(dev, tmp_path):
+    return {
+        "AZURE_TENANT_ID": dev["tenantId"],
+        "AZURE_CLIENT_ID": dev["clientIds"]["read"],
+        "STATE_STORAGE_ACCOUNT": "account",
+        "GITHUB_SHA": "a" * 40,
+        "GITHUB_RUN_ID": "7",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_OUTPUT": str(tmp_path / "output"),
+    }
+
+
 @pytest.fixture
 def scan(root, tmp_path, monkeypatch):
     """Builds a scan of Dev whose parts answer as a test says, and runs it."""
 
-    def build(plans=None, problems=(), changes=(), fail=None):
+    def build(plans=None, problems=(), changes=(), fail=None, exceptions=()):
         repo, _ = repository.load(root)
         repo.applications["service-desk"]["technicalOwner"] = "service-desk-team"
-        dev = repo.environments["dev"]
+        repo.policies["drift"]["exceptions"] = list(exceptions)
         evidence, called = FakeEvidence(), []
         plans = plans or {}
+        refused = PipelineError("could not read from Microsoft Graph (HTTP 403)")
 
         def part(name, value):
             def answer(*args):
                 called.append(name)
                 if name == fail:
-                    raise fail_with
+                    raise refused
                 return value
 
             return answer
 
-        fail_with = PipelineError("could not read from Microsoft Graph (HTTP 403)")
         monkeypatch.setattr(
             Job, "make_plan", lambda self: part(self.stack, plans.get(self.stack, []))()
         )
@@ -73,18 +87,12 @@ def scan(root, tmp_path, monkeypatch):
         state = grants.State(None, {}, {}, list(changes))
         monkeypatch.setattr(Job, "grant_state", part("grants", state))
         monkeypatch.setattr(Job, "package_state", part("packages", None))
+        for name in OUTSIDE:
+            monkeypatch.setitem(drift.PARTS, name, part(name, []))
+        monkeypatch.setitem(drift.PARTS, "access", part("access", []))
         monkeypatch.setattr(Job, "evidence", property(lambda self: evidence))
-        env = {
-            "AZURE_TENANT_ID": dev["tenantId"],
-            "AZURE_CLIENT_ID": dev["clientIds"]["read"],
-            "STATE_STORAGE_ACCOUNT": "account",
-            "GITHUB_SHA": "a" * 40,
-            "GITHUB_RUN_ID": "7",
-            "GITHUB_RUN_ATTEMPT": "1",
-            "GITHUB_OUTPUT": str(tmp_path / "output"),
-        }
         monkeypatch.setattr(drift, "Job", lambda *a: Job(*a, Shell(), NOW))
-        code = drift.run(root, repo, "dev", env)
+        code = drift.run(root, repo, "dev", environment_values(repo.environments["dev"], tmp_path))
         output = dict(x.split("=", 1) for x in (tmp_path / "output").read_text().splitlines())
         return code, output, evidence.saved["drift/7-1/dev.json"], called
 
@@ -149,7 +157,291 @@ def test_a_part_that_cannot_be_read_makes_the_scan_incomplete(scan, capsys):
 
 def test_without_the_deploy_stack_nothing_that_needs_it_is_read(scan):
     code, output, saved, called = scan(fail="deploy")
+    needs = {"applications", "sign-on", "provisioning", "packages", "graph-grants", "access"}
     assert code == 1
-    assert sorted(saved["incomplete"]) == sorted(["terraform", *drift.NEEDS_TERRAFORM])
-    assert not set(called) & drift.NEEDS_TERRAFORM
-    assert json.loads(output["scanned"]) == ["policies", "grants"]
+    assert set(saved["incomplete"]) == {"terraform", *needs}
+    assert not set(called) & needs
+    assert json.loads(output["scanned"]) == [
+        "policies",
+        "grants",
+        "outside-applications",
+        "outside-policies",
+        "pipeline-identities",
+    ]
+
+
+def test_an_exception_sets_a_finding_aside_until_it_expires(scan, capsys):
+    code, output, saved, _ = scan(plans={"deploy": [WEB, DESCRIPTION]})
+    web, described = (f["id"] for f in saved["findings"])
+    code, output, saved, _ = scan(
+        plans={"deploy": [WEB, DESCRIPTION]},
+        exceptions=[
+            {"environment": "dev", "finding": web, "reason": "a test", "expires": "2026-12-22"},
+            {
+                "environment": "dev",
+                "finding": described,
+                "reason": "a test",
+                "expires": "2026-12-21",
+            },
+            {
+                "environment": "dev",
+                "finding": "0" * 12,
+                "reason": "a test",
+                "expires": "2027-01-01",
+            },
+            # Only in the tenant it names.
+            {
+                "environment": "test",
+                "finding": "1" * 12,
+                "reason": "a test",
+                "expires": "2027-01-01",
+            },
+        ],
+    )
+    assert [f["id"] for f in json.loads(output["findings"])] == [described]
+    assert [(f["id"], f["until"]) for f in json.loads(output["excepted"])] == [(web, "2026-12-22")]
+    out = capsys.readouterr().out
+    assert f"the exception for finding {described} expired on 2026-12-21" in out
+    assert f"the exception for finding {'0' * 12} matches nothing" in out
+    assert "1" * 12 not in out
+
+
+# The parts for what the pipeline does not manage, against a tenant faked in full.
+
+GRAPH_SP = grants.Graph(
+    "graph",
+    {
+        name: f"r-{name}"
+        for name in (
+            "Application.Read.All",
+            "Directory.Read.All",
+            "Synchronization.Read.All",
+            "Policy.Read.All",
+            "Application.ReadWrite.OwnedBy",
+            "AppRoleAssignment.ReadWrite.All",
+            "DelegatedPermissionGrant.ReadWrite.All",
+            "Policy.ReadWrite.ConditionalAccess",
+            "Directory.ReadWrite.All",
+            "Mail.Read",
+        )
+    },
+    {},
+)
+PREFIX = "repo:owner@1/repository@2"
+KNOWN_APP, KNOWN_SP = "00000000-0000-0000-0000-00000000a001", "00000000-0000-0000-0000-00000000a002"
+KNOWN_POLICY = "00000000-0000-0000-0000-00000000a003"
+
+
+@pytest.fixture
+def tenant(root, tmp_path, monkeypatch):
+    """A Dev scan job whose Graph answers come from a test's own table, by path."""
+
+    def build(answers, outputs=None, known=()):
+        repo, _ = repository.load(root)
+        repo.policies["drift"]["known"]["dev"] = list(known)
+        dev = repo.environments["dev"]
+        job = Job(root, repo, "dev", "read", environment_values(dev, tmp_path), Shell(), NOW)
+        stacks = outputs or {"deploy": {}, "policy": {}}
+        monkeypatch.setattr(Job, "outputs", lambda self: stacks[self.stack])
+        monkeypatch.setattr(Job, "token", lambda self, resource: "token")
+        monkeypatch.setattr(
+            Job, "graph", lambda self: lambda method, path, body=None: answers[path]
+        )
+        monkeypatch.setattr(grants, "read_graph", lambda token: GRAPH_SP)
+        monkeypatch.setattr(drift, "own_subject", lambda job: f"{PREFIX}:environment:dev-read")
+        return job
+
+    return build
+
+
+def lines(found):
+    return [(f.severity, f.summary) for f in found]
+
+
+def test_applications_and_policies_no_file_manages_are_reported(tenant, monkeypatch):
+    dev_read = "ab2c42bb-13b4-4476-bcd9-2284cfe32d61"
+    monkeypatch.setattr(
+        Job,
+        "applications",
+        lambda self: [
+            {"id": "1", "appId": "c1", "notes": "idac:service-desk"},
+            {"id": "2", "appId": dev_read, "notes": "Created by bootstrap/terraform."},
+            {"id": KNOWN_APP, "appId": "c3", "notes": None},
+            {"id": "4", "appId": "c4", "notes": None},
+        ],
+    )
+    policy = "identity/conditionalAccess/policies?$select=id,state"
+    gone = "00000000-0000-0000-0000-00000000a004"
+    job = tenant(
+        {
+            policy: {
+                "value": [
+                    {"id": "p1", "state": "enabled"},
+                    {"id": KNOWN_POLICY, "state": "enabled"},
+                    {"id": "p3", "state": "disabled"},
+                ]
+            }
+        },
+        outputs={"deploy": {}, "policy": {"require-mfa": "p1"}},
+        known=[
+            {"type": "application", "id": KNOWN_APP, "why": "made before the pipeline"},
+            # A Microsoft-managed policy that was meant to stay in report-only.
+            {
+                "type": "conditionalAccessPolicy",
+                "id": KNOWN_POLICY,
+                "why": "Microsoft-managed",
+                "state": "enabledForReportingButNotEnforced",
+            },
+            {"type": "conditionalAccessPolicy", "id": gone, "why": "removed", "state": "enabled"},
+        ],
+    )
+    assert lines(drift.outside_applications(job)) == [
+        ("high", "an application no file manages: 4, client c4")
+    ]
+    assert lines(drift.outside_policies(job)) == [
+        ("high", f"known policy {KNOWN_POLICY} is enabled, not enabledForReportingButNotEnforced"),
+        ("high", "a Conditional Access policy no file manages: p3, disabled"),
+        ("low", f"known policy {gone} no longer exists"),
+    ]
+
+
+def identity_answers(repo_root, changed):
+    """Graph's answers for each of Dev's pipeline identities, as a bootstrap leaves them, with
+    `changed` replacing any of them."""
+    dev, _ = repository.load(repo_root)
+    answers = {}
+    for name, client in dev.environments["dev"]["clientIds"].items():
+        fields = "id,passwordCredentials,keyCredentials"
+        clean = {"passwordCredentials": [], "keyCredentials": []}
+        environment = "dev" if name == "deploy" else f"dev-{name}"
+        trust = {
+            "issuer": drift.GITHUB,
+            "subject": f"{PREFIX}:environment:{environment}",
+            "audiences": ["api://AzureADTokenExchange"],
+        }
+        answers |= {
+            f"applications(appId='{client}')?$select={fields}": {"id": f"a-{name}", **clean},
+            f"servicePrincipals(appId='{client}')?$select={fields}": {"id": f"s-{name}", **clean},
+            f"servicePrincipals(appId='{client}')?$select=id": {"id": f"s-{name}"},
+            f"applications/a-{name}/owners?$select=id": {"value": []},
+            f"servicePrincipals/s-{name}/owners?$select=id": {"value": []},
+            f"applications/a-{name}/federatedIdentityCredentials": {"value": [trust]},
+        }
+    return answers | changed
+
+
+def test_a_pipeline_identity_with_a_credential_an_owner_or_another_trust_is_reported(tenant, root):
+    dev, _ = repository.load(root)
+    read = dev.environments["dev"]["clientIds"]["read"]
+    other = {"issuer": drift.GITHUB, "subject": f"{PREFIX}:environment:dev", "audiences": []}
+    job = tenant(
+        identity_answers(
+            root,
+            {
+                f"applications(appId='{read}')?$select=id,passwordCredentials,keyCredentials": {
+                    "id": "a-read",
+                    "passwordCredentials": [],
+                    "keyCredentials": [{"keyId": "k"}],
+                },
+                "servicePrincipals/s-deploy/owners?$select=id": {"value": [{"id": "x"}]},
+                "applications/a-consent/federatedIdentityCredentials": {"value": [other]},
+            },
+        )
+    )
+    assert lines(drift.pipeline_identities(job)) == [
+        ("critical", "idac-consent: trusts something other than its own GitHub environment"),
+        ("high", "idac-consent: does not trust its own GitHub environment"),
+        ("critical", "idac-deploy: its enterprise application has an owner"),
+        ("critical", "idac-read: its application has a secret or certificate"),
+    ]
+
+
+def test_every_graph_grant_in_the_tenant_must_have_a_file_that_gives_it(tenant, root):
+    given = json.loads((root / drift.PERMISSIONS).read_text())["identities"]
+    held = [
+        {"principalId": f"s-{name}", "appRoleId": f"r-{p}"}
+        for name in ("read", "consent", "policy")
+        for p in given[name]
+    ]
+    held += [
+        {"principalId": "s-read", "appRoleId": "r-Directory.ReadWrite.All"},
+        {"principalId": "s2", "appRoleId": "r-Mail.Read"},  # A managed application.
+        {"principalId": KNOWN_SP, "appRoleId": "r-Mail.Read"},
+        {"principalId": "u1", "appRoleId": "r-Mail.Read"},
+    ]
+    delegated = "oauth2PermissionGrants?$filter=resourceId%20eq%20'graph'"
+    delegated += "&$select=clientId,consentType,principalId,scope"
+    test1 = "cfe80ff8-04dc-4ba2-b91d-92995b9f389e"
+    job = tenant(
+        identity_answers(
+            root,
+            {
+                "servicePrincipals/graph/appRoleAssignedTo?$select=principalId,appRoleId": {
+                    "value": held
+                },
+                delegated: {
+                    "value": [
+                        {"clientId": "s2", "consentType": "AllPrincipals", "scope": "User.Read"},
+                        {
+                            "clientId": "u2",
+                            "consentType": "Principal",
+                            "principalId": test1,
+                            "scope": "Mail.Send User.Read",
+                        },
+                    ]
+                },
+            },
+        ),
+        outputs={"deploy": {"service-desk": {"service_principal_object_id": "s2"}}, "policy": {}},
+        known=[{"type": "servicePrincipal", "id": KNOWN_SP, "why": "made before the pipeline"}],
+    )
+    file = drift.PERMISSIONS
+    gives, lacks = f"which {file} gives it", "does not give it"
+    assert lines(drift.graph_grants(job)) == [
+        (
+            "high",
+            f"idac-deploy: does not hold Application.ReadWrite.OwnedBy (application), {gives}",
+        ),
+        (
+            "critical",
+            f"idac-read: holds Directory.ReadWrite.All (application), which {file} {lacks}",
+        ),
+        ("critical", "u1: holds Mail.Read (application), which no file gives it"),
+        ("critical", "u2: holds Mail.Send (delegated) for test1, which no file gives it"),
+        ("critical", "u2: holds User.Read (delegated) for test1, which no file gives it"),
+    ]
+
+
+def test_access_given_other_than_by_a_package_is_reported(tenant, monkeypatch):
+    test1, test2 = "cfe80ff8-04dc-4ba2-b91d-92995b9f389e", "b76cdea9-a6c0-4a05-8328-38d5bc7f6237"
+    path = "servicePrincipals/s2/appRoleAssignedTo?$select=principalId,principalType,appRoleId"
+    agent = packages.role_id("service-desk", "Agent")
+    job = tenant(
+        {
+            path: {
+                "value": [
+                    {"principalId": test1, "principalType": "User", "appRoleId": agent},
+                    {
+                        "principalId": test2,
+                        "principalType": "User",
+                        "appRoleId": drift.DEFAULT_ACCESS,
+                    },
+                ]
+            }
+        },
+        outputs={"deploy": {"service-desk": {"service_principal_object_id": "s2"}}, "policy": {}},
+    )
+    # In a tenant no package file lists, everyone given access was given it by hand.
+    monkeypatch.setattr(Job, "package_state", lambda self: None)
+    assert lines(drift.access(job)) == [
+        ("high", "service-desk: user test1 holds Agent without an access package"),
+        ("high", "service-desk: user test2 holds default access without an access package"),
+    ]
+    # Access that a package gave is the package's.
+    monkeypatch.setattr(Job, "package_state", lambda self: "state")
+    monkeypatch.setattr(
+        packages, "holders", lambda token, state: {(test1, "service-desk", "Agent")}
+    )
+    assert lines(drift.access(job)) == [
+        ("high", "service-desk: user test2 holds default access without an access package")
+    ]

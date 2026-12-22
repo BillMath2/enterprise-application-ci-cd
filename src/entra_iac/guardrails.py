@@ -423,6 +423,23 @@ def check_protected(repo: Repository) -> list[Problem]:
     return problems
 
 
+def check_drift(repo: Repository) -> list[Problem]:
+    """Each object is known once in a tenant, and each finding is excepted once. An expired
+    exception is not refused here: the scan reports its finding again."""
+    drift = repo.policies.get("drift")
+    if drift is None:
+        return []
+    path, problems = "policies/drift.json", []
+    for environment, items in drift["known"].items():
+        ids = [item["id"] for item in items]
+        for duplicate in sorted({i for i in ids if ids.count(i) > 1}):
+            problems.append(Problem(path, f"{environment} knows {duplicate} twice"))
+    excepted = [(e["environment"], e["finding"]) for e in drift["exceptions"]]
+    for environment, finding in sorted({e for e in excepted if excepted.count(e) > 1}):
+        problems.append(Problem(path, f"{environment} excepts finding {finding} twice"))
+    return problems
+
+
 # Every policy leaves this group out, so that the emergency accounts in it can always sign in.
 EMERGENCY = "emergency"
 
@@ -545,6 +562,7 @@ ALL = (
     check_removals,
     check_adopted,
     check_protected,
+    check_drift,
     check_conditional_access,
     check_what_if,
     check_access_packages,

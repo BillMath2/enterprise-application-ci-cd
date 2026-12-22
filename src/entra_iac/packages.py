@@ -382,6 +382,20 @@ def read_state(
     return State(catalog, resources, found, plan(wanted_now, found, names))
 
 
+def holders(token: str, state: State) -> set[tuple[str, str, str]]:
+    """Who each package gives access to now, as (object ID, application key, role). The drift
+    scan reads it, as idac-read, to tell access a package gave from access given by hand."""
+    held = set()
+    for key, package in sorted(state.found.items()):
+        where = query(f"accessPackage/id eq '{package.id}'")
+        path = f"{EM}/assignments?$filter={where}&$expand=target"
+        for item in read_all(token, path, f"who holds {key}"):
+            user = (item.get("target") or {}).get("objectId")
+            if item.get("state") == "delivered" and user:
+                held |= {(user, app, role) for app, role in package.roles}
+    return held
+
+
 # A write that got no answer, because the connection failed or timed out. It may have happened.
 UNKNOWN = 0
 

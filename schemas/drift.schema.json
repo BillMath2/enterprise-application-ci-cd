@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "What the drift scan knows about, and the findings it accepts for a while",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "known",
+    "exceptions"
+  ],
+  "$defs": {
+    "known": {
+      "type": "array",
+      "description": "Objects outside the pipeline that are expected in this tenant. The protected objects are known too",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "id",
+          "why"
+        ],
+        "properties": {
+          "type": {
+            "enum": [
+              "application",
+              "servicePrincipal",
+              "conditionalAccessPolicy"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "why": {
+            "type": "string",
+            "minLength": 5
+          },
+          "state": {
+            "description": "A policy's state, such as a Microsoft-managed policy's. The scan reports any other",
+            "enum": [
+              "enabled",
+              "disabled",
+              "enabledForReportingButNotEnforced"
+            ]
+          }
+        },
+        "if": {
+          "properties": {
+            "type": {
+              "const": "conditionalAccessPolicy"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "state"
+          ]
+        },
+        "else": {
+          "not": {
+            "required": [
+              "state"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "properties": {
+    "known": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dev",
+        "test",
+        "prod"
+      ],
+      "properties": {
+        "dev": {
+          "$ref": "#/$defs/known"
+        },
+        "test": {
+          "$ref": "#/$defs/known"
+        },
+        "prod": {
+          "$ref": "#/$defs/known"
+        }
+      }
+    },
+    "exceptions": {
+      "type": "array",
+      "description": "Findings accepted until a date. After it, each is reported again",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "environment",
+          "finding",
+          "reason",
+          "expires"
+        ],
+        "properties": {
+          "environment": {
+            "enum": [
+              "dev",
+              "test",
+              "prod"
+            ]
+          },
+          "finding": {
+            "type": "string",
+            "description": "The finding's ID, as the scan reports it",
+            "pattern": "^[0-9a-f]{12}$"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 5
+          },
+          "expires": {
+            "type": "string",
+            "format": "date"
+          }
+        }
+      }
+    }
+  }
+}
