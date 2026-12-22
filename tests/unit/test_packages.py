@@ -86,6 +86,7 @@ class Tenant:
             for key, sp in ENTERPRISE.items()
         ]
         self.packages, self.scopes, self.policies, self.excludes = {}, {}, {}, {}
+        self.assignments, self.requests = {}, {}
         self.writes, self.count = [], 0
         self.fail = self.refuse = self.drop = None
 
@@ -118,6 +119,13 @@ class Tenant:
             return {"value": [{"id": p["id"], "displayName": p["displayName"]} for p in mine]}
         if path.startswith("assignmentPolicies/"):
             return self.policies[path.split("/")[1]]
+        for kind, held in (
+            ("assignments", self.assignments),
+            ("assignmentRequests", self.requests),
+        ):
+            if path.startswith(f"{kind}?$filter=accessPackage/id eq "):
+                ref = path.split("'")[1]
+                return {"value": [a for a in held.values() if a["accessPackage"]["id"] == ref]}
         ref, _, rest = path.removeprefix("accessPackages/").partition("/")
         if rest == "incompatibleAccessPackages":
             return {"value": [{"id": i} for i in sorted(self.excludes.get(ref, ()))]}
@@ -143,6 +151,17 @@ class Tenant:
             role = {k: v for k, v in body["role"].items() if k != "resource"}
             scopes[ref] = {"id": ref, "role": role, "scope": body["scope"]}
             return 201, json.dumps({"id": ref}).encode()
+        if method == "DELETE" and len(parts) == 2:
+            ({"assignmentPolicies": self.policies, "accessPackages": self.packages})[parts[0]].pop(
+                parts[1]
+            )
+            return 204, b""
+        if parts[0] == "assignmentRequests":
+            if parts[2:3] == ["cancel"]:
+                self.requests[parts[1]]["state"] = "canceled"
+                return 200, b""
+            self.assignments[body["assignment"]["id"]]["state"] = "expired"
+            return 201, json.dumps({"id": self.new_id("request")}).encode()
         if parts[0] == "assignmentPolicies":
             if method == "POST":
                 ref = self.new_id("policy")
@@ -343,11 +362,66 @@ def test_an_incompatibility_taken_out_is_removed(tenant, repo, users):
     assert tenant.excludes == {"pkg-1": set(), "pkg-2": set()}
 
 
-def test_a_package_nobody_wants_here_must_be_retired(tenant, repo, users):
+def holding(tenant, package, user, kind="assignments", state="delivered"):
+    """Someone who holds a package, or who asked for it, as Graph lists them."""
+    found = tenant.assignments if kind == "assignments" else tenant.requests
+    ref = tenant.new_id(kind)
+    side = "target" if kind == "assignments" else "requestor"
+    found[ref] = {
+        "id": ref,
+        "state": state,
+        "requestType": "userAdd",
+        "accessPackage": {"id": package},
+        side: {"objectId": user},
+    }
+    return ref
+
+
+def test_a_package_no_file_gives_the_tenant_is_deleted_once_empty(tenant, repo, users):
     apply(repo, users)
-    repo.access_packages["service-desk-agent"]["environments"] = []
-    with pytest.raises(PackageError, match="service-desk-agent: no file gives this tenant"):
+    for package in repo.access_packages.values():
+        package["environments"] = []
+    holding(tenant, "pkg-2", users["test1"])
+    with pytest.raises(PackageError, match="service-desk-agent: no file gives this tenant the"):
         state(repo)
+    tenant.assignments.clear()
+    assert [packages.summary(c) for c in state(repo).changes] == [
+        "remove-incompatible service-desk-administrator: service-desk-agent",
+        "remove-incompatible service-desk-agent: service-desk-administrator",
+        "delete-policy service-desk-administrator",
+        "delete-policy service-desk-agent",
+        "delete service-desk-administrator",
+        "delete service-desk-agent",
+    ]
+    apply(repo, users)
+    assert tenant.packages == {} and tenant.policies == {}
+    assert state(repo).changes == []
+
+
+def test_a_package_closes_while_an_application_in_it_is_retiring(tenant, repo, users):
+    apply(repo, users)
+    held = holding(tenant, "pkg-2", users["test1"])
+    holding(tenant, "pkg-2", users["test2"], "assignmentRequests", "pendingApproval")
+    repo.applications["service-desk"]["lifecycle"] = "retiring"
+    assert [packages.summary(c) for c in state(repo).changes] == [
+        "update-policy service-desk-administrator: requestorSettings",
+        "update-policy service-desk-agent: requestorSettings",
+        "cancel-request service-desk-agent: test2",
+        "end-assignment service-desk-agent: test1",
+    ]
+    apply(repo, users)
+    closed = [b for m, p, b in tenant.writes if m == "PUT"][-1]
+    assert closed["requestorSettings"]["enableTargetsToSelfAddAccess"] is False
+    assert (
+        "POST",
+        f"{EM}/assignmentRequests",
+        {"requestType": "adminRemove", "assignment": {"id": held}},
+    ) in tenant.writes
+    assert state(repo).changes == []
+    agent = packages.wanted(repo, "dev")["service-desk-agent"]
+    assert packages.describe("service-desk-agent", agent).endswith(
+        "; closed, with nobody holding it, because an application in it is retiring"
+    )
 
 
 @pytest.mark.parametrize(

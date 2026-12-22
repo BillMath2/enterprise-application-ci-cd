@@ -598,8 +598,11 @@ def check_access_packages(repo: Repository) -> list[Problem]:
         for granted in package["roles"]:
             key, role = granted["application"], granted["role"]
             app = repo.applications.get(key)
-            if app is None or app["lifecycle"] != "active":
+            if app is None:
                 problems.append(Problem(path, f"{key} is not an application the pipeline makes"))
+            elif app["lifecycle"] == "retired":
+                # Phase 9: the package closed while it was retiring, and is deleted with it.
+                problems.append(Problem(path, f"{key} is retired, so this file goes too"))
             elif role not in app.get("roles", []):
                 problems.append(Problem(path, f"{key} has no {role} role in its file"))
         for other in package.get("incompatibleWith", []):

@@ -1587,3 +1587,18 @@ def test_packages_are_read_with_the_enterprise_applications_terraform_made(make,
     job.manifest["catalogId"] = "catalog"
     assert job.package_state() is PACKAGES_DONE
     assert seen == [("t", job.repo, "dev", "catalog", {"service-desk": "s2"})]
+
+
+def test_a_tenant_with_a_catalog_reads_it_once_its_package_files_have_gone(make, monkeypatch):
+    """Phase 9: so that a package whose file went with a retired application is deleted. That
+    application has left Terraform's outputs, so it is known by its recorded original."""
+    seen = []
+    monkeypatch.setattr(pipeline.packages, "read_state", lambda *a: seen.append(a) or PACKAGES_DONE)
+    monkeypatch.setattr(Job, "token", lambda self, resource: "t")
+    monkeypatch.setattr(pipeline.guardrails, "RETIREMENT_STARTED", True)
+    monkeypatch.setattr(pipeline.lifecycle, "originals", lambda job, key: ("a1", "s1"))
+    job, _ = make("read", outputs={"service-desk-scim": {"service_principal_object_id": "s3"}})
+    job.repo.applications["service-desk"]["lifecycle"] = "retired"
+    job.manifest["catalogId"] = "catalog"
+    assert job.package_state() is PACKAGES_DONE
+    assert seen[0][-1] == {"service-desk-scim": "s3", "service-desk": "s1"}

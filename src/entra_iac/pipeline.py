@@ -218,11 +218,14 @@ class Job:
 
     def package_state(self) -> packages.State | None:
         """This tenant's access packages, read as this job's identity, or None when no package
-        file lists the tenant. Such a tenant never reads the catalog, so none of its identities
-        needs a permission for it. Run after make_plan."""
-        if not packages.wanted(self.repo, self.environment):
+        file lists the tenant and it records no catalog. Such a tenant never reads one, so none
+        of its identities needs a permission for it. One that records a catalog reads it even
+        with no package file left, so that a package whose file has gone is deleted. Run after
+        make_plan."""
+        catalog = self.manifest.get("catalogId")
+        if not packages.wanted(self.repo, self.environment) and catalog is None:
             return None
-        if (catalog := self.manifest.get("catalogId")) is None:
+        if catalog is None:
             raise PipelineError(
                 f"{self.environment} has access packages, but its environment file records no "
                 "catalogId"
@@ -232,6 +235,13 @@ class Job:
             for key, made in self.outputs().items()
             if made.get("service_principal_object_id")
         }
+        if guardrails.RETIREMENT_STARTED:
+            # Phase 9: a retired application has left Terraform's outputs, but the catalog, and
+            # any of its packages still to be deleted, name its original enterprise application.
+            for key, app in self.repo.applications.items():
+                if app["lifecycle"] == "retired" and key not in enterprise:
+                    if ids := lifecycle.originals(self, key):
+                        enterprise[key] = ids[1]
         return packages.read_state(
             self.token(GRAPH), self.repo, self.environment, catalog, enterprise
         )

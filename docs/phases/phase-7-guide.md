@@ -130,7 +130,7 @@ These steps are checked against the admin center when the catalog exists in Dev.
 | `deploy`, as `idac-deploy` | Reads the catalog again and stops before changing anything if it differs from the plan. After Terraform and provisioning, it makes the changes, saves each request and Entra's answer in `deployments/<commit>/<run>/packages.json`, and reads them back for up to about a minute |
 | `verify`, as `idac-read` | Fails while any package differs from its file. Otherwise it reports each one: the roles it grants, who can ask, who approves, how long access lasts, how often it is reviewed and by whom, and what nobody may also hold |
 
-**Only where a file lists the tenant.** A tenant that no package file lists never reads the catalog, so none of its identities needs a new permission until then. A tenant that one lists must record its catalog's ID as `catalogId` in its environment file. CI refuses a package file for a tenant without one, and two tenants cannot share one.
+**Only where a file lists the tenant.** A tenant that no package file lists, and that records no catalog, never reads one, so none of its identities needs a new permission until then. A tenant that one lists must record its catalog's ID as `catalogId` in its environment file. From Phase 9, a tenant that records one reads it even when no package file is left, so that a package whose file has gone is deleted ([Phase 9 guide](phase-9-guide.md#4-access-packages)). CI refuses a package file for a tenant without one, and two tenants cannot share one.
 
 **By hand,** there is nothing more to do than section 3's steps. The release's summary for `verify` shows the line for each package.
 
@@ -179,7 +179,7 @@ Each step that touches a tenant needs the engineer's approval, and starts only o
 | Call it from the release: `plan` and `verify` read the catalog, and `deploy` makes the changes, only in a tenant that a package file lists | Code | ✅ Section 4 |
 | Let `idac-read` read the catalog once the tenant records it, through the setup script's identities step | Code | 🔧 Section 5 |
 | Make the catalog by hand, with both applications in it and `idac-deploy` as its access package manager. Record its ID, and run the identities step again. Only once the tenant has its licenses | All three | ⏳ |
-| Try the *Access package manager* role from `idac-deploy` | Dev | ⏳ |
+| Try the *Access package manager* role from `idac-deploy`, including the two requests Phase 9 adds: cancelling a request, and asking to remove an assignment | Dev | ⏳ |
 | Give `service-desk-scim` its `Agent` and `Administrator` roles, which changes the guardrail that keeps a template's roles and Terraform's rule that leaves them as the template made them. Add the two package files | All three | ⏳ |
 | Remove the assignments made by hand in Phase 2 | All three | ⏳ |
 

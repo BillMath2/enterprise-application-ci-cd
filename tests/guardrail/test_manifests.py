@@ -916,10 +916,14 @@ def test_incompatibility_must_be_declared_both_ways(sandbox):
     expect(sandbox, "administrator must name agent as incompatible too")
 
 
-def test_a_package_for_an_application_being_retired_is_refused(sandbox):
-    sandbox.edit(APP, lambda a: a.update(lifecycle="retiring"))
+def test_a_package_may_name_a_retiring_application_but_not_a_retired_one(sandbox, monkeypatch):
+    monkeypatch.setattr(guardrails, "RETIREMENT_STARTED", True)
     add_package(sandbox)
-    expect(sandbox, "service-desk is not an application the pipeline makes")
+    sandbox.edit(APP, lambda a: a.update(lifecycle="retiring"))
+    # The package closes while its application is retiring.
+    assert not [p for p in sandbox.problems() if p.startswith(f"{PACKAGES}/")]
+    sandbox.edit(APP, lambda a: a.update(lifecycle="retired"))
+    expect(sandbox, f"{PACKAGES}/agent.json: service-desk is retired, so this file goes too")
 
 
 @pytest.mark.parametrize("field", ["requestors", "approvers", "expiresAfter", "review", "roles"])
