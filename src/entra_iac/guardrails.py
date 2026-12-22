@@ -74,6 +74,8 @@ def check_environments(repo: Repository) -> list[Problem]:
         if "deployObjectId" in env:
             fields["deployObjectId"] = env["deployObjectId"]
         fields.update({f"groups.{k}": v for k, v in env.get("groups", {}).items()})
+        if "catalogId" in env:
+            fields["catalogId"] = env["catalogId"]
         for field, value in fields.items():
             if value in ids:
                 problems.append(
@@ -518,6 +520,10 @@ def check_access_packages(repo: Repository) -> list[Problem]:
             set(package["requestors"] + package["approvers"] + package["review"]["reviewers"])
         )
         for environment in package["environments"]:
+            if "catalogId" not in repo.environments.get(environment, {"catalogId": None}):
+                problems.append(
+                    Problem(path, f"{environment} has no catalogId in its environment file")
+                )
             recorded = repo.environments.get(environment, {}).get("users", {})
             for account in accounts:
                 if account not in recorded:

@@ -16,7 +16,16 @@ from datetime import UTC, datetime, timedelta
 from functools import cached_property
 from pathlib import Path
 
-from entra_iac import grants, guardrails, plan_rules, saml, signin, synchronization, what_if
+from entra_iac import (
+    grants,
+    guardrails,
+    packages,
+    plan_rules,
+    saml,
+    signin,
+    synchronization,
+    what_if,
+)
 from entra_iac.bootstrap import RULES_FROM, Shell, moment
 from entra_iac.repository import Repository
 
@@ -205,6 +214,30 @@ class Job:
         for key in sorted({c["key"] for c in todo}):
             mine = [c for c in todo if c["key"] == key]
             synchronization.apply(ask, found[key], mine, wanted[key]["users"])
+
+    def package_state(self) -> packages.State | None:
+        """This tenant's access packages, read as this job's identity, or None when no package
+        file lists the tenant. Such a tenant never reads the catalog, so none of its identities
+        needs a permission for it. Run after make_plan."""
+        if not packages.wanted(self.repo, self.environment):
+            return None
+        if (catalog := self.manifest.get("catalogId")) is None:
+            raise PipelineError(
+                f"{self.environment} has access packages, but its environment file records no "
+                "catalogId"
+            )
+        enterprise = {
+            key: made["service_principal_object_id"]
+            for key, made in self.outputs().items()
+            if made.get("service_principal_object_id")
+        }
+        return packages.read_state(
+            self.token(GRAPH), self.repo, self.environment, catalog, enterprise
+        )
+
+    def make_packages(self, state: packages.State, record) -> None:
+        users = self.manifest.get("users", {})
+        packages.apply(self.token(GRAPH), state, users, record, self.now)
 
     def terraform(self, *args: str, missing_ok: bool = False) -> str:
         env = {
@@ -397,14 +430,23 @@ def grant_line(repo: Repository, item: dict) -> str:
     return f"{line}, {described(repo, item)['tier']}" if item["action"] == "grant" else line
 
 
-def deploy_digest(found: list[dict], activations: list[dict], provisioning: list[dict]) -> str:
-    """What a Prod approval of deploy covers: Terraform's changes, certificates to activate, and
-    provisioning to set up. Without the last two, it is the digest of Terraform's changes alone."""
-    if not activations and not provisioning:
+def deploy_digest(
+    found: list[dict],
+    activations: list[dict],
+    provisioning: list[dict],
+    packaged: packages.State | None = None,
+) -> str:
+    """What a Prod approval of deploy covers: Terraform's changes, certificates to activate,
+    provisioning to set up, and access packages to change, with the packages they go to. Without
+    the last three, it is the digest of Terraform's changes alone."""
+    package_changes = packaged.changes if packaged else []
+    if not activations and not provisioning and not package_changes:
         return plan_rules.digest(found)
     parts = [{"terraform": found}, {"activations": activations}]
     if provisioning:
         parts.append({"provisioning": provisioning})
+    if packaged and package_changes:
+        parts.append({"packages": packaged.digest})
     return plan_rules.digest(parts)
 
 
@@ -413,11 +455,17 @@ def refuse_provisioning(problems: list[str]) -> None:
         raise PipelineError("refused: " + "; ".join(problems))
 
 
-def deploy_lines(found: list[dict], activations: list[dict], provisioning: list[dict]) -> list:
+def deploy_lines(
+    found: list[dict],
+    activations: list[dict],
+    provisioning: list[dict],
+    package_changes: list[dict] = (),
+) -> list:
     return (
         [plan_rules.summary(c) for c in found]
         + [saml.summary(a) for a in activations]
         + [synchronization.summary(p) for p in provisioning]
+        + [packages.summary(c) for c in package_changes]
     )
 
 
@@ -451,6 +499,8 @@ def plan(job: Job) -> None:
     activations = job.sign_on_changes()
     provisioning, problems, _ = job.provisioning()
     refuse_provisioning(problems)
+    packaged = job.package_state()
+    package_changes = packaged.changes if packaged else []
     # Read after Terraform's plan, so that a grant can be planned for an application this
     # release makes: it is named by its key, and its grants are all new.
     state = job.grant_state()
@@ -461,10 +511,13 @@ def plan(job: Job) -> None:
         "commit": job.commit,
         "environment": job.environment,
         "plannedAt": job.now.isoformat(),
-        "digest": deploy_digest(found, activations, provisioning),
+        "digest": deploy_digest(found, activations, provisioning, packaged),
         "changes": found,
         "activations": activations,
         "provisioning": provisioning,
+        "packages": package_changes,
+        # The package each change goes to. One this release makes has none yet.
+        "packageTargets": packaged.bound() if packaged else {},
     }
     job.evidence.add(f"plans/{job.run}/deploy.json", result)
     job.evidence.add(
@@ -484,7 +537,7 @@ def plan(job: Job) -> None:
             "changes": policies,
         },
     )
-    lines = deploy_lines(found, activations, provisioning) or ["no changes"]
+    lines = deploy_lines(found, activations, provisioning, package_changes) or ["no changes"]
     report(job.env, f"Plan for {job.environment}", lines)
     grant_lines = [grant_line(job.repo, c) for c in state.changes] or ["no changes"]
     report(job.env, f"Grants planned for {job.environment}", grant_lines)
@@ -494,7 +547,9 @@ def plan(job: Job) -> None:
     write_output(
         job.env,
         {
-            "deploy_changes": "true" if found or activations or provisioning else "false",
+            "deploy_changes": (
+                "true" if found or activations or provisioning or package_changes else "false"
+            ),
             "deploy_digest": result["digest"],
             "consent_changes": "true" if state.changes else "false",
             "consent_digest": state.digest,
@@ -536,6 +591,16 @@ def unconfirmed_provisioning(job: Job) -> list[dict]:
     return left
 
 
+def unconfirmed_packages(job: Job) -> list[dict]:
+    """Package changes still to make, looking again for a while as Entra catches up."""
+    for look in range(1, LOOKS + 1):
+        left = job.package_state()
+        if left is None or not left.changes or look == LOOKS:
+            return left.changes if left else []
+        sleep(LOOK_EVERY)
+    return []
+
+
 def deploy(job: Job) -> None:
     refuse_old_plan(job)
     job.refuse_stale(job.evidence)
@@ -543,12 +608,14 @@ def deploy(job: Job) -> None:
     activations = job.sign_on_changes()
     # Read again as this job's identity: the saved settings are checked at the moment of change.
     provisioning, problems, read = job.provisioning()
-    if deploy_digest(found, activations, provisioning) != job.env["DEPLOY_DIGEST"]:
+    packaged = job.package_state()
+    package_changes = packaged.changes if packaged else []
+    if deploy_digest(found, activations, provisioning, packaged) != job.env["DEPLOY_DIGEST"]:
         raise PipelineError("the tenant or the plan changed after it was made. Run the plan again")
     job.refuse_unsafe(found)
     refuse_provisioning(problems)
     record = f"deployments/{job.commit}/{job.run}"
-    changes = len(found) + len(activations) + len(provisioning)
+    changes = len(found) + len(activations) + len(provisioning) + len(package_changes)
     job.evidence.add(f"{record}/started.json", {"at": job.now.isoformat(), "changes": changes})
     job.terraform("apply", "-no-color", "current.tfplan")
     if activations:
@@ -563,8 +630,18 @@ def deploy(job: Job) -> None:
             raise PipelineError(
                 "not confirmed: " + "; ".join(synchronization.summary(c) for c in left)
             )
+    if packaged and package_changes:
+        # After Terraform and provisioning, so that each application is as its file says.
+        journal: list[dict] = []
+        try:
+            job.make_packages(packaged, journal.append)
+        finally:
+            # Every request and Entra's answer, even when one is refused part way through.
+            job.evidence.add(f"{record}/packages.json", journal)
+        if left := unconfirmed_packages(job):
+            raise PipelineError("not confirmed: " + "; ".join(packages.summary(c) for c in left))
     job.evidence.add(f"{record}/finished.json", {"digest": job.env["DEPLOY_DIGEST"]})
-    lines = deploy_lines(found, activations, provisioning)
+    lines = deploy_lines(found, activations, provisioning, package_changes)
     report(job.env, f"Deployed to {job.environment}", lines)
 
 
@@ -845,6 +922,15 @@ def verify(job: Job) -> None:
     for key, settings in synchronization.wanted(job.repo, job.environment).items():
         problems += synchronization.health(key, provisioned[key])
         lines.append(synchronization.describe(key, settings, provisioned[key]))
+    # Only reading the packages back proves them.
+    packaged = job.package_state()
+    if packaged and packaged.changes:
+        problems.append(
+            "packages differ from the files: "
+            + "; ".join(packages.summary(c) for c in packaged.changes)
+        )
+    for key, wanted in packages.wanted(job.repo, job.environment).items():
+        lines.append(packages.describe(key, wanted))
     for key, manifest in sorted(job.repo.conditional_access.items()):
         if state := manifest["environments"].get(job.environment):
             lines.append(f"{plan_rules.KEY_PREFIX}{key}: {state}")
