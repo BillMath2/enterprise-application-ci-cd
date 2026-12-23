@@ -12,6 +12,7 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`.
 
 | # | Section | Status |
 | --- | --- | --- |
+| - | [Phase diagrams](#phase-diagrams) | Visual reference |
 | 1 | [What Phase 4 found out first](#1-what-phase-4-found-out-first) | ✅ Answered |
 | 2 | [OIDC sign-in to the sample app](#2-oidc-sign-in-to-the-sample-app) | ✅ All three tenants |
 | 3 | [SAML sign-in to saml-demo's page](#3-saml-sign-in-to-saml-demos-page) | ✅ All three tenants |
@@ -26,6 +27,95 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`.
 - **The sample app keeps its Container Apps addresses**, so no DNS work is needed. The custom-domain addresses in `service-desk`'s file from Phase 0 were placeholders, and are replaced.
 - **No custom claims policy.** Entra's standard claims and the apps' roles cover every test, so the claims policy the plan describes is not built. The plan's question about assigning one without policy write access stays open.
 - **The engineer does the SAML Toolkit's side,** which needs an account on Microsoft's toolkit website. **Changed on December 14, 2026:** the toolkit's website was stopped, so `saml-demo` signs in to a small SAML page in the sample app instead, with no outside account. See [section 3](#3-saml-sign-in-to-saml-demos-page).
+
+## Phase diagrams
+
+**Outcome:** a person given access can sign in through OIDC or SAML, and the app checks what that person may open. These flows work separately in Dev, Test, and Prod. An administrator assigns the test users by hand; interactive sign-in is also tested by hand.
+
+### OIDC: sign in, then check the person's role
+
+Use three lanes for the person, the sample app, and that environment's Entra tenant. The code travels through the browser; the app exchanges it directly with Entra.
+
+```text
+PERSON + BROWSER            SERVICE-DESK APP                          ENTRA ID
+        |                           |                                     |
+        |-- 1. Open /login -------->|                                     |
+        |<- 2. Redirect ------------|                                     |
+        |-- 3. Sign in with MFA ----------------------------------------->|
+        |                           |                            [Check assignment]
+        |                           |                        No: refuse / Yes: continue
+        |<- 4. Form with code --------------------------------------------|
+        |-- 5. Post code ---------->|                                     |
+        |                           |-- 6. Redeem code ------------------>|
+        |                           |<- 7. ID token ----------------------|
+        |                           |                                     |
+        |                  [Validate response]                            |
+        |                 [Check role for page]                           |
+        |<- 8. Allow / refuse ------|                                     |
+
+ Step 6: PKCE + proof from the app's managed identity; no client secret.
+ Checks: state, nonce, issuer, audience, tenant, and the requested page's role.
+ Result for the assigned Agent: /agent allowed; /admin refused.
+```
+
+### SAML: accept a signed answer from the right tenant
+
+Keep the SAML page separate from `service-desk` in the illustration, although both run in the same sample app. SAML access opens the SAML pages only.
+
+```text
+PERSON + BROWSER             SAML-DEMO PAGE                           ENTRA ID
+        |                           |                                     |
+        |-- 1. /saml/login -------->|                                     |
+        |<- 2. Redirect ------------|                                     |
+        |-- 3. Request + sign-in with MFA ------------------------------->|
+        |                           |                            [Check assignment]
+        |                           |                             [Check reply URL]
+        |                           |                       Bad: refuse / Good: continue
+        |<- 4. Form with signed answer -----------------------------------|
+        |-- 5. Post answer -------->|                                     |
+        |                           |                                     |
+        |               [Check trusted signature]                         |
+        |               [Check tenant + audience]                         |
+        |               [Check address + request]                         |
+        |              [Check time + one-time use]                        |
+        |                           |                                     |
+        |<- 6. /saml/me if valid ---|                                     |
+        |<- Refuse if invalid ------|                                     |
+```
+
+### Certificate rollover: overlap trust before switching
+
+Draw this as five ordered stages. The three releases follow Dev -> Test -> Prod, with approval for Prod writes. The administrator refreshes the page's trust between releases.
+
+```text
+ +-----------------------------------------------------------------+
+ | 1. RELEASE: add NEW certificate; Entra still signs with OLD     |
+ +-----------------------------------------------------------------+
+                                  |
+                                  v
+ +-----------------------------------------------------------------+
+ | 2. ADMIN: refresh sample app; page now trusts OLD and NEW       |
+ +-----------------------------------------------------------------+
+                                  |
+                                  v
+ +-----------------------------------------------------------------+
+ | 3. RELEASE: make NEW active; verify, then test sign-in by hand  |
+ +-----------------------------------------------------------------+
+                                  |
+                         Sign-in confirmed
+                                  v
+ +-----------------------------------------------------------------+
+ | 4. RELEASE: remove OLD certificate using a declared removal     |
+ +-----------------------------------------------------------------+
+                                  |
+                                  v
+ +-----------------------------------------------------------------+
+ | 5. ADMIN: refresh sample app; page now trusts NEW only          |
+ +-----------------------------------------------------------------+
+
+ Recovery was tested in Dev before step 4:
+ switch signing back to OLD while the page still trusts both.
+```
 
 ## 1. What Phase 4 found out first
 

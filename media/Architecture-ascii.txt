@@ -1,0 +1,153 @@
+MICROSOFT ENTRA IDENTITY AS CODE
+Architecture snapshot: 2026-12-21
+Lab only; synthetic data; Prod is simulated production.
+
+CHANGE DELIVERY
+===============
+
+ [Engineer / human approver - solo mode]
+                    |
+                    v
+ [PUBLIC GITHUB REPOSITORY]
+ [Application + environment + policy files | Terraform | Python]
+                    |
+                    v
+ [Pull request: offline checks; no tenant sign-in]
+                    |
+              human merges to main
+                    |
+                    v
+ [ONE RELEASE WORKFLOW - SAME COMMIT THROUGH ALL THREE ENVIRONMENTS]
+                    |
+                    v
+ [DEV] -- verified + checked --> [TEST] -- verified + checked --> [PROD]
+ dev.barndogcorp.com             test.barndogcorp.com             barndogcorp.com
+
+ Each environment has its own tenant, subscription, identities and storage.
+ Only the code is promoted; tenant objects and credentials are not shared.
+ One release at a time per tenant, including approval waits and app checks.
+
+REUSABLE WORKFLOW INSIDE EACH ENVIRONMENT
+=======================================
+
+ [PLAN: idac-read]
+ [Read actual settings; calculate changes; enforce guardrails]
+                    |
+                    v
+ [DEPLOY: idac-deploy]
+ [Owned applications, SSO settings and SCIM job configuration]
+ [Human approval for changes in Prod]
+                    |
+           +--------+------------------------------+
+           |                                       |
+           v                                       v
+ [CONSENT: idac-consent]                  [POLICY: idac-policy]
+ [Grant / revoke Graph permissions]      [Conditional Access settings]
+ [Approval in Test and Prod]             [Approval in Test and Prod]
+           |                                       |
+           +------------------+--------------------+
+                              |
+                              v
+ [VERIFY: idac-read - always runs; reject failed or incomplete prior jobs]
+ [On valid prior results: read back settings; require no remaining changes]
+ [Check policy scenarios with What If when policies are present]
+                              |
+                      verification passes
+                              v
+ [APPLICATION CHECKS - no tenant credentials]
+ [Reach the sample app over HTTPS; compare expected and actual behavior]
+                              |
+                     all required checks pass
+                              v
+ [PROMOTE TO NEXT ENVIRONMENT - or finish successfully in Prod]
+
+ Consent and Policy can run alongside each other after Deploy.
+ Write jobs run only for planned changes; unchanged jobs are skipped.
+ Failures stop promotion. Checks do not automatically undo earlier writes.
+ Writes recheck the reviewed plan, its age and whether the release is stale.
+ Policies can target only applications created by an earlier release.
+
+TRUST AND STATE - A SEPARATE COPY IN EVERY ENVIRONMENT
+====================================================
+
+ [GitHub job in its protected environment]
+                    |
+             short-lived OIDC federation
+                    v
+ [That job's identity in that tenant]
+                    |
+                    +----> [Microsoft Entra objects]
+                    |
+                    +----> [PRIVATE AZURE STORAGE]
+                           [state-bootstrap: administrator only]
+                           [state-deploy: application state]
+                           [state-policy: Conditional Access state]
+                           [evidence: plans and deployment records]
+
+ idac-read:     reads Entra and deployment/policy state; adds evidence.
+ idac-deploy:   manages owned apps and deployment state; adds evidence.
+ idac-consent:  manages permission grants; adds evidence; no state access.
+ idac-policy:   manages policies and policy state; reads deployment state;
+               adds evidence.
+
+ Four pipeline identities per tenant; no stored deployment credential.
+ Consent authority is Global Administrator-equivalent. Policy authority is
+ tenant-wide. Separate jobs and approvals do not make that authority narrow.
+ State is versioned. Evidence has 90-day retention; public logs are sanitized.
+
+APPLICATION RUNTIME - SEPARATE FROM THE IDENTITY RELEASE
+======================================================
+
+ [Image build workflow] --> [Container registry]
+                                    |
+                           administrator bootstrap
+                                    v
+ [People] -- sign in via Entra --> [SAMPLE APP ON AZURE CONTAINER APPS]
+             OIDC / SAML           [service-desk + saml-demo pages]
+                                  [SCIM endpoint]
+                                    ^             |
+                                    |             v
+ [Entra provisioning service] -------+   [SEPARATE AZURE TABLE STORAGE]
+ [service-desk-scim job]                 [Accounts + token hashes/expiry]
+ [Scheduled SCIM account updates]
+
+ The identity release configures the provisioning job. Entra then runs it.
+ Administrators currently assign users; SCIM creates, updates and disables
+ their accounts in the sample app. The secret used to obtain SCIM tokens
+ is held by Entra; the app keeps its hash. This is separate from GitHub OIDC.
+ The sample app uses a managed identity for Graph calls and table access.
+
+ROLLOUT STATUS AND PLANNED EXTENSIONS
+====================================
+
+ WORKING:      Applications, permission grants, OIDC and SAML in all tenants.
+ WORKING:      SCIM in Dev and Test, demonstrated on Free. Prod remains off.
+ IN PROGRESS:  Phase 6 code, identities, state and What If checks are ready;
+               no Conditional Access policies have been deployed yet.
+ PLANNED:      Phase 7 access packages; Phase 8 scheduled drift detection;
+               Phase 9 retirement; Phase 10 AI agent identities.
+
+ Future AI agent management adds its own identity and job. It is not in the
+ current workflow above. Access packages will extend the deploy role's work.
+
+ Human setup and recovery remain outside the release: identity bootstrap,
+ emergency accounts, connection secrets, user assignments and sign-in tests.
+ For the first Dev policy cutover, add the approval gate described in Phase 6.
+ New policies begin in report-only; enforcement uses later approved changes.
+ Solo-mode approvals are deliberate pauses by the same engineer.
+
+SOURCE OF TRUTH FOR THIS SNAPSHOT
+===============================
+
+ .github/workflows/release.yml
+ .github/workflows/deploy-environment.yml
+ .github/workflows/sample-image.yml
+ bootstrap/terraform/main.tf
+ environments/dev.json, test.json and prod.json
+ applications/service-desk-scim.json
+ docs/architecture.md
+ docs/phases/phase-5-guide.md
+ docs/phases/phase-6-guide.md
+
+ Tenant GUIDs, license purchasing guidance and time estimates are omitted
+ from the drawing. Read the environment files and current plan for details.
