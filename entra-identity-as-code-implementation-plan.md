@@ -680,6 +680,9 @@ These add breadth, not a missing capability. Start them only after Phase 10.
 - Guest access to a package. Some actions need the Governance for guests add-on and a linked Azure subscription. [Guest licensing](https://learn.microsoft.com/en-us/entra/id-governance/microsoft-entra-id-governance-licensing-for-guest-users)
 - An agent that acts on behalf of a signed-in user.
 - Tenant Configuration Management monitors for settings outside this repository. They need P1 or P2. [Tenant Configuration Management](https://learn.microsoft.com/en-us/graph/api/resources/unified-tenant-configuration-management-api-overview?view=graph-rest-1.0)
+- **An onboarding metrics report,** from the run and pull request history on GitHub: the time from a pull request opening to verified in Prod, how often a release gets through all three tenants on the first try, and how many steps of each onboarding a person does.
+- **An "Onboard an application" issue form,** whose fields map to the application file: owners, sign-on mode, redirect addresses, and permissions with their reasons. A first version, with a runbook for the identity team, is on the branch `onboarding-form` (pull request 88, closed until then).
+- **A "Roll back a release" runbook.** The usual answer is to revert the pull request and let a normal release run. It also covers what does not undo cleanly: a deleted application (Phase 9's 24-hour quarantine, then 30 days to restore), a revoked permission, and a certificate rollover. A first version is on the branch `docs/rollback-runbook` (pull request 87, closed until then).
 
 ## 5. Licenses and cost
 
