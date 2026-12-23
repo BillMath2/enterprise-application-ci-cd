@@ -1,0 +1,149 @@
+name: Onboard an application
+description: Ask for an application to be made in Dev, Test and Prod, from a reviewed file.
+title: "Onboard: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The identity team turns this request into `applications/<key>.json`, in a pull request that links back here. Each field below says which part of that file it fills. [Onboard an application](https://github.com/BillMath2/enterprise-application-ci-cd/blob/main/docs/runbooks/onboard-an-application.md) explains what happens next.
+
+        **This repository is public.** Name teams, never a person, and never write an email address, a secret, a certificate or a token here.
+
+  - type: input
+    id: key
+    attributes:
+      label: Application key
+      description: "`key`. Lowercase letters, numbers and hyphens, starting with a letter. It names the application in every tenant."
+      placeholder: hr-portal
+    validations:
+      required: true
+
+  - type: input
+    id: purpose
+    attributes:
+      label: Purpose
+      description: "`purpose`. What the application is for, in one sentence."
+      placeholder: Lets staff book leave and see their balance
+    validations:
+      required: true
+
+  - type: input
+    id: businessOwner
+    attributes:
+      label: Business owner
+      description: "`businessOwner`. The team that decides who should have access. A team name, never a person."
+      placeholder: human-resources
+    validations:
+      required: true
+
+  - type: input
+    id: technicalOwner
+    attributes:
+      label: Technical owner
+      description: "`technicalOwner`. The team that runs the application. A team name, never a person."
+      placeholder: hr-systems
+    validations:
+      required: true
+
+  - type: dropdown
+    id: createdFrom
+    attributes:
+      label: Where the application comes from
+      description: "`createdFrom`."
+      options:
+        - "registration: we build it ourselves"
+        - "gallery: a vendor's application in Microsoft's gallery"
+        - "nonGallery: a vendor's application that is not in the gallery"
+    validations:
+      required: true
+
+  - type: input
+    id: templateId
+    attributes:
+      label: Gallery template ID
+      description: "`templateId`. For a gallery application only: its ID in Microsoft's gallery. Leave it empty otherwise."
+
+  - type: dropdown
+    id: signOn
+    attributes:
+      label: How people sign in
+      description: "`signOn.mode`. OIDC is for an application we build. SAML is for a vendor's application."
+      options:
+        - "oidc"
+        - "saml"
+        - "nobody signs in to it"
+    validations:
+      required: true
+
+  - type: textarea
+    id: roles
+    attributes:
+      label: Roles
+      description: "`roles`. For an application we build: the roles it checks, one on each line, exactly as its tokens should carry them. A vendor's application keeps its template's roles."
+      placeholder: |
+        Reader
+        Approver
+
+  - type: textarea
+    id: redirectUris
+    attributes:
+      label: Redirect addresses
+      description: "`environments.<tenant>.redirectUris`. Where Entra sends people back after they sign in: for SAML, the service's reply address. Each tenant has its own addresses. Each must use https, with no wildcard and no `#`."
+      value: |
+        dev:
+        test:
+        prod:
+
+  - type: textarea
+    id: entityId
+    attributes:
+      label: SAML identifier
+      description: "`environments.<tenant>.entityId`. For SAML only: the identifier the service expects, in each tenant."
+      value: |
+        dev:
+        test:
+        prod:
+
+  - type: textarea
+    id: signOnUrl
+    attributes:
+      label: SAML sign-on address
+      description: "`environments.<tenant>.signOnUrl`. For SAML only: where sign-in starts, at the service, in each tenant."
+      value: |
+        dev:
+        test:
+        prod:
+
+  - type: textarea
+    id: graphPermissions
+    attributes:
+      label: Microsoft Graph permissions
+      description: "`graphPermissions`. One on each line: the permission, `application` or `delegated`, why the application needs it, and a date within a year to review it. Ask for the least that works. Only permissions on `policies/permission-allowlist.json` can be granted, and the identity team approves each grant in Test and Prod."
+      placeholder: "User.Read | delegated | Show the signed-in person their own profile | 2027-06-30"
+
+  - type: dropdown
+    id: provisioning
+    attributes:
+      label: Account provisioning
+      description: "`provisioning`. Whether Entra should create and disable the application's accounts over SCIM. Only for a vendor's application that is not in the gallery."
+      options:
+        - "No"
+        - "Yes: the vendor gives each tenant a SCIM endpoint"
+    validations:
+      required: true
+
+  - type: textarea
+    id: checks
+    attributes:
+      label: How to check that it works
+      description: "`checks`. What a check should try after each release, in each tenant, without signing anyone in. For example, a call it must be allowed to make and one it must be refused."
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Before you send it
+      options:
+        - label: Nothing above names a person, or gives an email address, a secret, a certificate or a token.
+          required: true
+        - label: I understand that nobody gets access when the application is made. The business owner names who should have it, and an administrator gives it to them in each tenant.
+          required: true
