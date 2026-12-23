@@ -10,6 +10,7 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`.
 
 | # | Section | Status |
 | --- | --- | --- |
+| - | [Phase diagrams](#phase-diagrams) | Visual reference |
 | 1 | [What the pipeline manages in an application](#1-what-the-pipeline-manages-in-an-application) | ✅ Built |
 | 2 | [Checks on every pull request](#2-checks-on-every-pull-request) | ✅ Built |
 | 3 | [Taking over an existing application](#3-taking-over-an-existing-application) | ✅ Built |
@@ -18,6 +19,22 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`.
 | 6 | [The first approved edit, and a queue behind it](#6-the-first-approved-edit-and-a-queue-behind-it) | ✅ |
 | 7 | [Problems found, and how they were fixed](#7-problems-found-and-how-they-were-fixed) | Ongoing |
 | 8 | [How to undo it](#8-how-to-undo-it) | Reference |
+
+## Phase diagrams
+
+Phase 1 makes each application's registration match a reviewed file while keeping ownership and credential rules under control.
+
+**From application file to registration.** Show one application definition feeding three separate registrations through the release process.
+
+![](media/phase-1-1.png)
+
+These addresses are configuration at this phase; the sample app and working sign-in arrive later. Checks reject unsafe, shared or wrong-environment addresses before deployment.
+
+**Adoption and the safety boundary.** Show the human handoff into pipeline ownership, with a separate tenant rule enforced by Entra itself.
+
+![](media/phase-1-2.png)
+
+The deploy identity can change only applications it owns. Adoption therefore starts with an administrator's decision, and the normal Prod approval still applies when the release has changes to make.
 
 ## 1. What the pipeline manages in an application
 

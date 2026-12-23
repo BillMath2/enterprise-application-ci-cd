@@ -10,6 +10,7 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`. `<address>`
 
 | # | Section | Status |
 | --- | --- | --- |
+| - | [Phase diagrams](#phase-diagrams) | Visual reference |
 | 1 | [What Phase 5 found out first](#1-what-phase-5-found-out-first) | ✅ Answered in Dev |
 | 2 | [The endpoint](#2-the-endpoint) | ✅ Deployed in all three tenants; closed until a tenant is connected |
 | 3 | [Where accounts are kept](#3-where-accounts-are-kept) | ✅ Set up in all three tenants |
@@ -21,6 +22,92 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`. `<address>`
 **Decisions made with the engineer:**
 - **No new licenses** (December 15, 2026). Dev and Test stay on Entra ID Free. The phase is accepted only when provisioning works there end to end.
 - **One secret per tenant, held only by Entra** (December 16, 2026). The first decision was no stored secret at all, through workload identity federation. Entra turned out not to offer that for a custom application: see [section 1](#1-what-phase-5-found-out-first).
+
+## Phase diagrams
+
+**Outcome:** Entra maintains accounts inside the sample app for users assigned to `service-desk-scim`. Provisioning runs in Dev and Test; Prod remains unconnected with no provisioning job. Each environment has its own endpoint, connection, and account storage.
+
+### Configure the job, then let Entra run it
+
+Show the administrator's connection setup, the release pipeline, and the running provisioning service as three separate parts. The pipeline configures the job; Entra performs the ongoing account updates.
+
+```text
+ ADMINISTRATOR SETUP
+ [Connect sample app; save secret and connection settings in Entra]
+                                  |
+                                  v
+ RELEASE PIPELINE: service-desk-scim.json + environment settings
+ [Plan: read settings and changes]
+                 |
+                 v
+ [Deploy: check same plan; create paused job; set user mappings]
+                 |
+                 v
+         [Test connection] -- FAIL --> [Do not start; stop release]
+                 |
+                PASS
+                 v
+            [Start job] --> [Verify settings; job not in quarantine]
+                 |
+                 v
+ ENTRA'S SCHEDULED PROVISIONING
+ [Admin assigns users by hand] --> [Entra job: assigned users only]
+                                               |
+                                      SCIM account updates
+                                               v
+                                    [Sample app accounts]
+
+ Scope: 8 user attributes; no groups; deletion protection checked.
+ Dev: RUNNING       Test: RUNNING       Prod: OFF / no job
+```
+
+### Connect securely and keep accounts across restarts
+
+The stored secret stays with Entra; the app holds its hash. Draw the token exchange separately from the account requests, with durable storage beside the app.
+
+```text
+  ENTRA SERVICE                SAMPLE APP                           TABLE STORAGE
+        |                           |                                     |
+        |-- ID + secret ----------->|                                     |
+        |                           |-- Save token hash + expiry -------->|
+        |<- Token (<= 1 hour) ------|                                     |
+        |                           |                                     |
+        |-- Token + SCIM request -->|                                     |
+        |                           |<- Check saved token --------------->|
+        |                           |<- Read/write account -------------->|
+        |<- SCIM result ------------|                                     |
+        |                           |                                     |
+
+ Token request: /scim/token; account request: /scim/Users.
+ App checks the client ID and secret against its configured hash.
+ Its managed identity accesses this tenant's own SCIM table.
+ Account records, disabled state, and valid tokens survive app restarts.
+ No valid token -> request refused. The secret is not a bearer token.
+ Storage is separate from the pipeline's Terraform state.
+```
+
+### One account follows the user's access
+
+Use an account card that changes state rather than multiplying into new cards. Each change below reaches the sample app on a provisioning cycle; the administrator still controls assignments.
+
+```text
+ CHANGE IN ENTRA                          RESULT IN THE SAMPLE APP
+
+ [Admin assigns access] ---- next cycle --> [Create ACTIVE account]
+                                                    |
+ [User details change] ----- next cycle --> [Update SAME account]
+                                                    |
+ [Admin removes access] ---- next cycle --> [SAME account DISABLED]
+                                                    |
+ [Admin restores access] --- next cycle --> [SAME account ACTIVE again]
+
+ [User never assigned] ------------------> [No account created]
+
+ Evidence: full lifecycle in Dev; initial account creation in Test.
+           Unassigned test user absent in both. Prod provisioning OFF.
+```
+
+The lifecycle diagram shows removal of application access, which disables the account. The endpoint also supports deletion; it is not the normal result of removing an assignment.
 
 ## 1. What Phase 5 found out first
 

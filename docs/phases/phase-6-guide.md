@@ -10,6 +10,7 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`. `$sub`, `$r
 
 | # | Section | Status |
 | --- | --- | --- |
+| - | [Phase diagrams](#phase-diagrams) | Visual reference |
 | 1 | [Decisions made with the engineer](#1-decisions-made-with-the-engineer) | Ongoing |
 | 2 | [What Phase 6 found out first](#2-what-phase-6-found-out-first) | ✅ Read in all three tenants on December 20, 2026 |
 | 3 | [The policy files](#3-the-policy-files) | ✅ Merged on December 20, 2026. No tenant has them yet |
@@ -20,6 +21,102 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`. `$sub`, `$r
 | 8 | [Still to do](#8-still-to-do) | ⏳ |
 | 9 | [Problems found, and how they were fixed](#9-problems-found-and-how-they-were-fixed) | None yet |
 | 10 | [Done when, and where it stands](#10-done-when-and-where-it-stands) | ⏳ |
+
+## Phase diagrams
+
+**Outcome:** manage the conditions for signing in through reviewed policy files, with a staged rollout and a way to recover access. **Status as recorded in this guide:** the code, policy identities, and empty policy state are ready; no tenant has a policy yet. The diagrams show the prepared workflow and the rollout still to do.
+
+### Policy changes have their own identity and state
+
+This is the policy branch of the shared release pipeline. Use separate lanes for the reader, the approver, and the policy writer when turning it into an illustration. The policy job runs after application deployment, alongside the consent job when both have changes.
+
+```text
+ [Policy files] + [Environment's group IDs] + [Expected What If scenarios]
+                                  |
+                                  v
+                   [Pull request: offline checks]
+                                  |
+                             merge to main
+                                  |
+                                  v
+              [PLAN: idac-read, cannot change the tenant]
+                     |                         ^
+                     |                         |
+                     |             [Existing application IDs]
+                     |             [Read from application state]
+                     v
+              [Policy changes to apply?] -- no --> [VERIFY below]
+                     |
+                    yes
+                     v
+              [Human approval in Test and Prod]
+              [Also in Dev for the first cutover]
+                     |
+                     v
+              [POLICIES: idac-policy]
+              [Fresh plan must match the reviewed changes]
+              [Apply to Entra; record separate policy state]
+                     |
+                     v
+              [VERIFY: idac-read]
+              [Read back settings; no changes left]
+              [Compare What If with expected policies]
+                     |
+                     v
+              [Application checks also pass]
+                     |
+                     v
+              [Next environment may start]
+
+ Same commit:  [Dev] -- verified --> [Test] -- verified --> [Prod]
+ Any failed gate stops promotion. Each tenant has its own identities and state.
+```
+
+Applications targeted by a policy must already exist from an earlier release. What If checks which policies would apply; actual sign-in tests are separate evidence. When no policies are present, as now, verify has no policy scenarios to evaluate. The pipeline details are in [section 5](#5-what-the-pipeline-does), and the scenarios are in [section 6](#6-the-what-if-sign-ins).
+
+### Rollout separates observation from enforcement
+
+Everything below is pending in the guide's recorded status. Show the emergency-account exclusion as a boundary around every policy, and show the administrator's cutover action separately from the automated release.
+
+```text
+                 PENDING ROLLOUT: DEV, THEN TEST, THEN PROD
+
+ [Prepare licenses, emergency and pilot groups, and sign-in methods]
+                                  |
+                                  v
+ [Create all five policies in REPORT-ONLY; exclude emergency accounts]
+                                  |
+                                  v
+ [Compare What If with deliberate sign-ins and available observations]
+                                  |
+                    evidence reviewed before enforcement
+                                  |
+                                  v
+ [BASELINE CUTOVER: a release that changes nothing else]
+ [Administrator turns off security defaults at the approval gate]
+ [Approve and enforce the four baseline policies; verify immediately]
+        |                                                  |
+        | succeeds                                         | fails
+        v                                                  v
+ [Baseline in force]                          [Emergency access + recovery]
+ [Require MFA]                                [Correct policies and verify]
+ [Stronger sign-in for administrators]
+ [Block legacy authentication]
+ [Block device-code sign-in]
+        |
+        v
+ [Separate release: service-desk pilot requires phishing-resistant sign-in]
+        |
+        v
+ [Test real sign-ins; review results]
+        |
+        v
+ [Separate release: expand service-desk's policy to everyone]
+
+ All stages: emergency accounts stay excluded; recovery is rehearsed in Dev.
+```
+
+The observation decision and lab exception are in [section 1](#1-decisions-made-with-the-engineer); the sign-in methods, Microsoft-managed policies, and the recovery drill remain on [section 8's list](#8-still-to-do). A passing simulation or elapsed observation period alone does not prove that real sign-in works.
 
 ## 1. Decisions made with the engineer
 

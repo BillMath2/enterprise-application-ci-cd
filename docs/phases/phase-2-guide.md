@@ -12,6 +12,7 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`.
 
 | # | Section | Status |
 | --- | --- | --- |
+| - | [Phase diagrams](#phase-diagrams) | Visual reference |
 | 1 | [What Phase 2 found out first](#1-what-phase-2-found-out-first) | ✅ Answered |
 | 2 | [Enterprise applications](#2-enterprise-applications) | ✅ All three tenants |
 | 3 | [Applications made from templates](#3-applications-made-from-templates) | ✅ All three tenants |
@@ -19,6 +20,66 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`.
 | 5 | [The applications in each tenant](#5-the-applications-in-each-tenant) | ✅ |
 | 6 | [Problems found, and how they were fixed](#6-problems-found-and-how-they-were-fixed) | Ongoing |
 | 7 | [How to undo it](#7-how-to-undo-it) | Reference |
+
+## Phase diagrams
+
+**Outcome:** Each application has one enterprise application in each tenant, with access closed until an administrator assigns a user.
+
+### Application definitions and their tenant presence
+
+```text
+Repeat separately in Dev, Test and Prod; each tenant has its own object IDs.
+
+REGISTERED APP: service-desk
+
+[Application file] --> [App registration from Phase 1]
+                                      |
+                                      | Phase 2 adds
+                                      v
+                          [Enterprise application]
+                          (service principal)
+
+TEMPLATE APPS: saml-demo and service-desk-scim
+
+[Application file] --> [Microsoft gallery or non-gallery template]
+                                      |
+                                      v
+                      +------------------------------------------+
+                      | One template call creates both objects   |
+                      |                                          |
+                      | App registration                         |
+                      |        | same client ID                  |
+                      |        v                                 |
+                      | Enterprise application                   |
+                      +------------------------------------------+
+
+Terraform manages one pair per app and preserves the template's settings.
+idac-deploy is the only owner of both objects in each pair.
+```
+
+*Illustration caption: Show two creation routes ending in paired application objects inside each tenant. Give the two objects distinct object IDs, joined by their shared client ID.*
+
+### Assignment is a separate access decision
+
+```text
+[Administrator] -- assigns a test user by hand --> [App's assigned users]
+                                                            |
+                                                            | checked by
+                                                            v
+[User seeking access] ----------------------> [Assignment required: Yes]
+                                                            |
+                                        +-------------------+-------------------+
+                                        |                                       |
+                                     assigned                              not assigned
+                                        |                                       |
+                                        v                                       v
+                            [Assignment permits access]                 [Access refused]
+
+Phase 2 configures this access gate; the pipeline does not assign users.
+Working OIDC and SAML sign-in is added and tested in Phase 4.
+```
+
+*Illustration caption: Draw a human administrator maintaining the assignment list and a gate that checks it. Keep the assignment decision separate from the later sign-in implementation.*
 
 ## 1. What Phase 2 found out first
 

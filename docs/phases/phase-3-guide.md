@@ -20,6 +20,7 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`.
 
 | # | Section | Status |
 | --- | --- | --- |
+| - | [Phase diagrams](#phase-diagrams) | Visual reference |
 | 1 | [The consent identity, and what idac-read can now read](#1-the-consent-identity-and-what-idac-read-can-now-read) | ✅ All three tenants |
 | 2 | [Asking for Graph permissions](#2-asking-for-graph-permissions) | ✅ All three tenants |
 | 3 | [Granting and revoking](#3-granting-and-revoking) | ✅ All three tenants |
@@ -29,6 +30,90 @@ Commands are for PowerShell. Replace anything in `<angle brackets>`.
 | 7 | [What Phase 3 proved](#7-what-phase-3-proved) | ✅ |
 | 8 | [Problems found, and how they were fixed](#8-problems-found-and-how-they-were-fixed) | Ongoing |
 | 9 | [How to undo it](#9-how-to-undo-it) | Reference |
+
+## Phase diagrams
+
+**Outcome:** Requested permissions become verified grants through a separate consent job, and real application checks decide whether a release can move forward.
+
+### A permission request is not a grant
+
+```text
+[Application file: permissions, reasons and review dates]
+                              |
+                              v
+[CI: reject blocked or unlisted permissions]
+                              |
+                              v
+[Checks pass; human merges the pull request to main]
+                              |
+                              v
+[idac-read: compare the file with actual requests and grants; plan changes]
+                              |
+                              v
+[Human approval for Prod application changes, when any are needed]
+                              |
+                              v
+[idac-deploy / Terraform: update the app's requested permissions]
+                              |
+                This step alone grants no access.
+                              |
+                              v
+[Consent changes: human approval in Test and Prod; none required in Dev]
+                              |
+                              v
+[idac-consent: recheck plan + allowlist, then grant or revoke]
+                              |
+                              v
++------------------------------------------------------------------------+
+| Actual grants in Entra                                                 |
+| Application permissions: app role assignments                          |
+| Delegated permissions: a shared consent record for users               |
++------------------------------------------------------------------------+
+                              |
+                              v
+[idac-read: read back the grants and verify the intended result]
+
+Write jobs run only when their plans contain changes.
+Removing a requested Graph permission proposes revocation; read-back proves removal.
+```
+
+*Illustration caption: Separate the request document from the actual access records. Show the read, deploy, and consent identities as different actors, with human approval gates before the relevant writes.*
+
+### Real API behavior controls promotion
+
+```text
+[Application check job: no tenant sign-in credentials]
+                              |
+                              | HTTPS request to /graph-access
+                              v
+[Sample app: signs in as service-desk and uses fresh tokens]
+                              |
+              +---------------+------------------+
+              |                                  |
+              v                                  v
+[Graph: read users]                    [Graph: read groups]
+              |                                  |
+              v                                  v
+[ALLOWED: User.Read.All granted]       [REFUSED: no group permission granted]
+              |                                  |
+              +---------------+------------------+
+                              |
+                              v
+[App reports results; check compares them with the file's expectations]
+                              |
+                              v
+[Read-back verification AND every application check pass?]
+              |                                  |
+             yes                                 no
+              |                                  |
+              v                                  v
+[Next tenant may start]                [Release fails; no next tenant]
+[At Prod: release succeeds]            [At Prod: report the failure]
+
+Dev passes --> Test passes --> Prod passes
+```
+
+*Illustration caption: Draw the check job outside Entra, with no tenant credentials, calling the sample app, which makes the Graph calls. Combine configuration verification and behavior checks at the promotion gate. The revocation drill restored the refused group call using a fresh token; older tokens can remain valid until they expire.*
 
 ## 1. The consent identity, and what idac-read can now read
 

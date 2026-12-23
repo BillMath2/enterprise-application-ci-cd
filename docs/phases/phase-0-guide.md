@@ -8,6 +8,7 @@ Use this guide to review everything that was done, or to rebuild it without the 
 
 | # | Section | Status |
 | --- | --- | --- |
+| - | [Phase diagrams](#phase-diagrams) | Visual reference |
 | 1 | [Tenants, domains, and subscriptions](#1-tenants-domains-and-subscriptions) | ✅ |
 | 2 | [Administrator and emergency accounts](#2-administrator-and-emergency-accounts) | ✅ |
 | 3 | [Domain and GitHub account security](#3-domain-and-github-account-security) | ✅ |
@@ -23,6 +24,22 @@ Use this guide to review everything that was done, or to rebuild it without the 
 | 13 | [Test and Prod](#13-test-and-prod) | ✅ |
 | 14 | [Problems found, and how they were fixed](#14-problems-found-and-how-they-were-fixed) | Ongoing |
 | 15 | [How to remove it all](#15-how-to-remove-it-all) | Reference |
+
+## Phase diagrams
+
+Phase 0 delivers one minimal application to three separate environments through a checked, repeatable release.
+
+**Release path and isolation.** Show three separate tenant boxes joined by promotion gates; only the code moves between them.
+
+![Overview](media/phase-0-1.png)
+
+Pull request checks have no tenant credentials. Prod approval is a deliberate pause by the same engineer in solo mode, with no administrator bypass.
+
+**Identity and trust boundaries.** Draw two job lanes inside each environment, with the administrator setting up their trust once.
+
+![Overview2](media/phase-0-2.png)
+
+The pipeline cannot change its own identities. The administrator maintains those identities, and the private storage keeps full plans and deployment records.
 
 ## Values used below
 
