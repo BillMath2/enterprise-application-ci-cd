@@ -12,7 +12,7 @@ Phase 10 gives one AI agent its own identity in Microsoft Entra Agent ID, manage
 | 2 | [The agent files](#2-the-agent-files) | ✅ Merged on December 22, 2026. The agent lists no tenant |
 | 3 | [The agent's identity](#3-the-agents-identity) | ✅ Merged on December 22, 2026. No tenant has `idac-agent` yet |
 | 4 | [The test tool](#4-the-test-tool) | ✅ Merged on December 22, 2026. The tool is closed |
-| 5 | [The agent](#5-the-agent) | 🔧 In review in pull request 84. No tenant has it yet |
+| 5 | [The agent](#5-the-agent) | ✅ Merged on December 22, 2026. No tenant has it yet |
 | 6 | [Still to do](#6-still-to-do) | ⏳ The tenant work |
 | 7 | [Problems found, and how they were fixed](#7-problems-found-and-how-they-were-fixed) | None yet |
 | 8 | [Done when, and where it stands](#8-done-when-and-where-it-stands) | ⏳ |
@@ -256,7 +256,7 @@ The tool offers three synthetic tickets, kept in memory, which start again when 
 
 ## 5. The agent
 
-🔧 **In review in pull request 84.** No tenant has the agent yet, so nothing here has run.
+✅ **Merged on December 22, 2026** (pull request 84). No tenant has the agent yet, so nothing here has run.
 
 **The tool's role.** The agent may call the tool only with `Tools.Use` on `agent-tool`, the application `policies/agent-tools.json` names. `idac-consent` gives it to the agent identity, with the same plan, approval, and checks as a Graph permission:
 

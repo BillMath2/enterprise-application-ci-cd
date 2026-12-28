@@ -152,7 +152,7 @@ Each step that touches a tenant needs the engineer's approval, and starts only o
 | --- | --- | --- |
 | `retiring`: sign-in turned off, grants revoked, the dependency report, and the quarantine | Code | ✅ Section 2 |
 | `retired`: the checks before the soft-delete, which are the quarantine, the target accounts disabled, and no grants, assignments, or Conditional Access policies left; one retirement in each release; and coming back by importing the original IDs, never by creating new ones | Code | ✅ Section 3 |
-| Access packages: no new requests, assignments ended, and pending requests settled while retiring; no pending requests before the soft-delete; empty packages deleted once retired | Code | 🔧 Section 4 |
+| Access packages: no new requests, assignments ended, and pending requests settled while retiring; no pending requests before the soft-delete; empty packages deleted once retired | Code | ✅ Section 4 |
 | Set `RETIREMENT_STARTED` to `True`, and give `service-desk-scim` `"retireWith": "service-desk"` | Code | ⏳ When Phase 9's tenant work starts |
 | Retire `service-desk` and `service-desk-scim`, then restore both | Dev, Test, then Prod | ⏳ Dev and Test inside their trials |
 

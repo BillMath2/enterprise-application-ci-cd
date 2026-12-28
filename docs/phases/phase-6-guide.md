@@ -343,7 +343,7 @@ The first must show `4` enabled and `4` assigned. The second must show `US` and 
 
 ## 8. Still to do
 
-Each needs the engineer's approval before it touches a tenant, and is recorded here as it is done.
+Each needs the engineer's approval before it touches a tenant, and is recorded here as it is done. The [trial checklist](../trial-checklist.md) puts these steps, and those of Phases 7 to 9, in order for the trials, with what each should show.
 
 | Step | Where | Status |
 | --- | --- | --- |
@@ -354,7 +354,7 @@ Each needs the engineer's approval before it touches a tenant, and is recorded h
 | Replace security defaults with the four baseline policies, in a release that changes nothing else, and time the gap | Dev, then Test, then Prod | ⏳ |
 | Register a passkey for test1, then enforce `service-desk-passkey` for the pilot group, then for everyone | Dev, then Test, then Prod | ⏳ |
 | List the Microsoft-managed policies after each cutover, exclude the emergency accounts, and set each on or off on purpose | All three | ⏳ |
-| An emergency account signs in and turns one policy off using the runbook, and the next release puts it back | Dev | ⏳ |
+| An emergency account signs in and turns one policy off using [the runbook](../runbooks/emergency-access.md#the-drill-in-dev), and the next release puts it back | Dev | ⏳ |
 
 What If alone covers test2's sign-in, and the older mail client, which cannot be tried by hand because no tenant has mailboxes. Three tests were dropped on December 21, 2026, to keep the testing small: a check that every covered account can complete MFA, a timed lockout drill with a second administrator, and finding out whether security defaults can be restored. They are in [Tests to consider for later releases](../future-tests.md).
 
@@ -369,7 +369,7 @@ None so far. The plan expected that Prod's directory sync might sign in as a use
 | In all three tenants, the four baseline policies are enforced, and `service-desk`'s policy has been enforced for its pilot group and then for everyone. No account the baseline covers lost MFA for longer than the rehearsed window, and the observation results and any exception are recorded | ⏳ No tenant has a policy yet |
 | Allowed, challenged, blocked, and excluded sign-ins behave as expected, and match the What If results | ⏳ The sign-ins and verify's check are ready: section 6 |
 | A policy without the emergency exclusion fails in CI | ✅ CI refuses it, and so do Terraform and each plan: sections 3 and 5 |
-| In Dev, an emergency account signs in and turns one policy off using the runbook, and the next release puts it back | ⏳ |
+| In Dev, an emergency account signs in and turns one policy off using [the runbook](../runbooks/emergency-access.md#the-drill-in-dev), and the next release puts it back | ⏳ |
 | Every Microsoft-managed policy has a recorded decision | ⏳ |
 
 **Evidence the plan asks for:** the policy files are in `policies/conditional-access/`. The sign-in results, the staged approvals, and the recovery drill are still to come.

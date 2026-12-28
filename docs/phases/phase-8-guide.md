@@ -11,7 +11,7 @@ Phase 8 finds where each tenant differs from the files: a setting changed in the
 | 1 | [Decisions made with the engineer](#1-decisions-made-with-the-engineer) | Ongoing |
 | 2 | [The scan of what the pipeline manages](#2-the-scan-of-what-the-pipeline-manages) | ✅ Merged on December 22, 2026. Nothing runs it yet |
 | 3 | [What the pipeline does not manage](#3-what-the-pipeline-does-not-manage) | ✅ Merged on December 22, 2026. Nothing runs it yet |
-| 4 | [The workflow, the issues, and who made each change](#4-the-workflow-the-issues-and-who-made-each-change) | 🔧 In review in pull request 77. Nothing runs it yet |
+| 4 | [The workflow, the issues, and who made each change](#4-the-workflow-the-issues-and-who-made-each-change) | ✅ Merged on December 22, 2026. Nothing runs it yet |
 | 5 | [Still to do](#5-still-to-do) | ⏳ |
 | 6 | [Problems found, and how they were fixed](#6-problems-found-and-how-they-were-fixed) | None yet |
 | 7 | [Done when, and where it stands](#7-done-when-and-where-it-stands) | ⏳ |
@@ -112,7 +112,7 @@ No tenant has anything known or excepted yet. Phase 8's first scan in each tenan
 
 ## 4. The workflow, the issues, and who made each change
 
-🔧 **In review** in pull request 77. Nothing runs it yet: only a person can start it, and nobody will until Phase 8's tenant work starts.
+✅ **Merged on December 22, 2026** (pull request 77). Nothing runs it yet: only a person can start it, and nobody will until Phase 8's tenant work starts.
 
 **The workflow.** `.github/workflows/drift.yml` scans Dev, Test, and Prod side by side, each through `drift-environment.yml`, which has two jobs:
 
@@ -155,7 +155,7 @@ Each step that touches a tenant needs the engineer's approval, and starts only o
 | The scan of what the pipeline manages | Code | ✅ Section 2 |
 | What the pipeline does not manage: applications and Conditional Access policies no file manages; secrets, trusts, and owners on the pipeline's own identities; every other Graph grant; access given other than through a package; the outside objects the scan knows about, including the Microsoft-managed policies and their states; and exceptions, each with an expiry date | Code | ✅ Section 3 |
 | Record each tenant's known objects in `policies/drift.json`, from its first scan | All three | ⏳ |
-| The workflow, run only by hand until Phase 8 starts; one issue per finding, closed when the drift is gone; who made each change, from the audit log; and the alert for a missing scan | Code | 🔧 Section 4 |
+| The workflow, run only by hand until Phase 8 starts; one issue per finding, closed when the drift is gone; who made each change, from the audit log; and the alert for a missing scan | Code | ✅ Section 4 |
 | Read the directory audit log once in Dev, to learn whether Graph answers it on Free | Dev | ⏳ Waiting for the engineer's approval |
 | Give `idac-read` `AuditLog.Read.All`: add it to `bootstrap/terraform/permissions.json`, and run `entra-iac bootstrap <env> identities` in each tenant. Then add the schedule and the run after each release to `drift.yml` | All three | ⏳ |
 | The done-when items, starting in Dev, with the edited Conditional Access policy inside Dev's trial | All three | ⏳ |
