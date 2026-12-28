@@ -12,7 +12,7 @@ Phase 7 gives access to the sample service desk through access packages. A perso
 | 2 | [The package files](#2-the-package-files) | ✅ Merged on December 21, 2026. No package file yet |
 | 3 | [The package code](#3-the-package-code) | ✅ Merged on December 21, 2026 |
 | 4 | [What the release does](#4-what-the-release-does) | ✅ Merged on December 21, 2026. No tenant has a package yet |
-| 5 | [The catalog](#5-the-catalog) | 🔧 In review in pull request 74. No tenant has a catalog yet |
+| 5 | [The catalog](#5-the-catalog) | ✅ Merged on December 22, 2026. No tenant has a catalog yet |
 | 6 | [Still to do](#6-still-to-do) | ⏳ |
 | 7 | [Problems found, and how they were fixed](#7-problems-found-and-how-they-were-fixed) | One so far |
 | 8 | [Done when, and where it stands](#8-done-when-and-where-it-stands) | ⏳ |
@@ -136,7 +136,7 @@ These steps are checked against the admin center when the catalog exists in Dev.
 
 ## 5. The catalog
 
-🔧 **In review** in pull request 74. No tenant has a catalog yet. Each tenant gets one in Phase 7's tenant work, once it has its licenses: Dev and Test during their trials, and then Prod, which already has its licenses.
+✅ **Merged on December 22, 2026** (pull request 74). No tenant has a catalog yet. Each tenant gets one in Phase 7's tenant work, once it has its licenses: Dev and Test during their trials, and then Prod, which already has its licenses.
 
 **Why by hand.** Entitlement management refuses the Azure CLI's sign-in, which every other setup step uses. The CLI's token for Graph carries no `EntitlementManagement` permission (checked on December 21, 2026), and a report of the same refusal is still open with Terraform's provider ([issue 1069](https://github.com/hashicorp/terraform-provider-azuread/issues/1069)). A script would need another tool, and a new consent for that tool in every tenant, for three steps done once in each. The plan already gives the catalog to the administrator. The pipeline's own identities are not affected: they sign in as applications, with permissions of their own.
 
@@ -177,7 +177,7 @@ Each step that touches a tenant needs the engineer's approval, and starts only o
 | --- | --- | --- |
 | The package code: read the catalog, plan the packages, their roles, their policies, and which packages exclude each other, and make the changes | Code | ✅ Section 3 |
 | Call it from the release: `plan` and `verify` read the catalog, and `deploy` makes the changes, only in a tenant that a package file lists | Code | ✅ Section 4 |
-| Let `idac-read` read the catalog once the tenant records it, through the setup script's identities step | Code | 🔧 Section 5 |
+| Let `idac-read` read the catalog once the tenant records it, through the setup script's identities step | Code | ✅ Section 5 |
 | Make the catalog by hand, with both applications in it and `idac-deploy` as its access package manager. Record its ID, and run the identities step again. Only once the tenant has its licenses | All three | ⏳ |
 | Try the *Access package manager* role from `idac-deploy`, including the two requests Phase 9 adds: cancelling a request, and asking to remove an assignment | Dev | ⏳ |
 | Give `service-desk-scim` its `Agent` and `Administrator` roles, which changes the guardrail that keeps a template's roles and Terraform's rule that leaves them as the template made them. Add the two package files | All three | ⏳ |
